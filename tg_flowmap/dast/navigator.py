@@ -109,78 +109,70 @@ class Navigator:
             return None
 
     # -------------------------------------------------------------- экшены
-    async def send_start(self) -> PressOutcome:
-        # повторный /start не чаще start_cooldown
-        since = time.monotonic() - self._last_start_ts
-        if since < self.cfg.start_cooldown:
-            await asyncio.sleep(self.cfg.start_cooldown - since)
+    async def _handle_action_exception(
+        self, action_id: str, t0: float, exc: Exception,
+    ) -> PressOutcome:
+        fw = self._flood_wait_seconds(exc)
+        if fw is not None:
+            await self.flood_gate.pause(fw + random.uniform(1, 5))
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        await self.logger.finish_action(
+            action_id, self.bot, "error", duration_ms=duration_ms, error=str(exc),
+        )
+        return PressOutcome(
+            kind="error", error=str(exc), duration_ms=duration_ms, action_id=action_id,
+        )
 
-        action_id = await self.logger.start_action(self.bot, "/start", {})
-        t0 = time.monotonic()
-        try:
-            await self._through_limiters()
-            self.router.drain()
-            await self.client.send_message(self.chat, "/start")
-            self._last_start_ts = time.monotonic()
-            primary, extras = await self.router.wait_result(
-                self.cfg.wait_response_timeout, self.cfg.wait_stabilization)
-            if primary is None:
-                out = PressOutcome(kind="timeout", duration_ms=int((time.monotonic() - t0) * 1000))
-                status = "timeout"
-            else:
-                out = PressOutcome(kind=primary[0], message=primary[1],
-                                   extra_messages=extras,
-                                   duration_ms=int((time.monotonic() - t0) * 1000))
-                status = "success"
-            out.action_id = action_id
-            await self.logger.finish_action(
-                action_id, self.bot, status,
-                duration_ms=out.duration_ms,
-                payload={"result": out.kind})
-            return out
-        except Exception as e:  # noqa: BLE001
-            fw = self._flood_wait_seconds(e)
-            if fw is not None:
-                await self.flood_gate.pause(fw + random.uniform(1, 5))
-            await self.logger.finish_action(
-                action_id, self.bot, "error",
-                duration_ms=int((time.monotonic() - t0) * 1000), error=str(e))
-            return PressOutcome(kind="error", error=str(e), action_id=action_id,
-                                duration_ms=int((time.monotonic() - t0) * 1000))
-
-    async def send_text(self, text: str, why: str = "manual_answer") -> PressOutcome:
-        """Отправка разрешённого текста (manual_answers.json) — тот же конвейер."""
-        masked_text = f"[скрыто, длина {len(text or '')}]"
-        action_id = await self.logger.start_action(
-            self.bot, f"text:{why}", {"text": masked_text})
+    async def _send_message_action(
+        self,
+        action_name: str,
+        start_payload: dict,
+        text: str,
+        *,
+        mark_start_ts: bool = False,
+    ) -> PressOutcome:
+        action_id = await self.logger.start_action(self.bot, action_name, start_payload)
         t0 = time.monotonic()
         try:
             await self._through_limiters()
             self.router.drain()
             await self.client.send_message(self.chat, text)
+            if mark_start_ts:
+                self._last_start_ts = time.monotonic()
             primary, extras = await self.router.wait_result(
-                self.cfg.wait_response_timeout, self.cfg.wait_stabilization)
+                self.cfg.wait_response_timeout, self.cfg.wait_stabilization,
+            )
+            duration_ms = int((time.monotonic() - t0) * 1000)
             if primary is None:
-                out = PressOutcome(kind="timeout")
+                out = PressOutcome(kind="timeout", duration_ms=duration_ms, action_id=action_id)
                 status = "timeout"
             else:
-                out = PressOutcome(kind=primary[0], message=primary[1],
-                                   extra_messages=extras)
+                out = PressOutcome(
+                    kind=primary[0],
+                    message=primary[1],
+                    extra_messages=extras,
+                    duration_ms=duration_ms,
+                    action_id=action_id,
+                )
                 status = "success"
-            out.action_id = action_id
             await self.logger.finish_action(
-                action_id, self.bot, status,
-                duration_ms=int((time.monotonic() - t0) * 1000),
-                payload={"result": out.kind})
-            out.duration_ms = int((time.monotonic() - t0) * 1000)
+                action_id, self.bot, status, duration_ms=duration_ms, payload={"result": out.kind},
+            )
             return out
         except Exception as e:  # noqa: BLE001
-            fw = self._flood_wait_seconds(e)
-            if fw is not None:
-                await self.flood_gate.pause(fw + random.uniform(1, 5))
-            await self.logger.finish_action(
-                action_id, self.bot, "error", error=str(e))
-            return PressOutcome(kind="error", error=str(e), action_id=action_id)
+            return await self._handle_action_exception(action_id, t0, e)
+
+    async def send_start(self) -> PressOutcome:
+        # повторный /start не чаще start_cooldown
+        since = time.monotonic() - self._last_start_ts
+        if since < self.cfg.start_cooldown:
+            await asyncio.sleep(self.cfg.start_cooldown - since)
+        return await self._send_message_action("/start", {}, "/start", mark_start_ts=True)
+
+    async def send_text(self, text: str, why: str = "manual_answer") -> PressOutcome:
+        """Отправка разрешённого текста (manual_answers.json) — тот же конвейер."""
+        masked_text = f"[скрыто, длина {len(text or '')}]"
+        return await self._send_message_action(f"text:{why}", {"text": masked_text}, text)
 
     async def press_button(self, button: ButtonRef, message_id: int) -> PressOutcome:
         """Нажатие inline-callback или reply-кнопки. Полный результат
@@ -237,14 +229,7 @@ class Navigator:
                 duration_ms=duration_ms, extra_messages=extras, error=err,
                 action_id=action_id)
         except Exception as e:  # noqa: BLE001
-            fw = self._flood_wait_seconds(e)
-            if fw is not None:
-                await self.flood_gate.pause(fw + random.uniform(1, 5))
-            duration_ms = int((time.monotonic() - t0) * 1000)
-            await self.logger.finish_action(
-                action_id, self.bot, "error", duration_ms=duration_ms, error=str(e))
-            return PressOutcome(kind="error", error=str(e), duration_ms=duration_ms,
-                                action_id=action_id)
+            return await self._handle_action_exception(action_id, t0, e)
 
     async def _press_callback(
         self, button: ButtonRef, message_id: int,

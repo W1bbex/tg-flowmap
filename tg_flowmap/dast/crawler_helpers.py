@@ -17,6 +17,15 @@ def _msg_has_buttons(msg: object) -> bool:
     return any(getattr(r, "buttons", None) for r in rows)
 
 
+def select_nav_index(messages: list[object]) -> int:
+    """Возвращает индекс последнего сообщения с кнопками, либо последнего сообщения."""
+    nav_idx = len(messages) - 1
+    for i, msg in enumerate(messages):
+        if _msg_has_buttons(msg):
+            nav_idx = i
+    return nav_idx
+
+
 def mask_secret(text: str) -> str:
     """Manual answers — секреты: в публичные отчёты только факт и длина."""
     return f"[скрыто, длина {len(text or '')}]"

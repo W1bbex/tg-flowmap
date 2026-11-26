@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 from typing import Any
 
 from .capture import capture_message, extract_buttons
-from .config import Config
+from .config import Config, DEFAULT_BACK_WORDS
 from .fingerprint import (
     button_fingerprint,
     match_button_instance,
@@ -32,7 +32,7 @@ from .fingerprint import (
     screen_id_of,
     stable_action_id,
 )
-from .crawler_helpers import AbortScan, _msg_has_buttons, _outcome_event_type, mask_secret
+from .crawler_helpers import AbortScan, _outcome_event_type, mask_secret, select_nav_index
 from .crawler_recovery import CrawlerRecoveryMixin
 from .models import ButtonRef, CrawlerMetrics, PressOutcome, ScreenRef
 from .navigation_executor import NavigationExecutor
@@ -41,6 +41,8 @@ from .route_planner import RoutePlanner
 from .safety import SafetyFilter
 from .state import State
 from .timeline_log import ActionLogger
+
+_BACK_WORD_SET = frozenset(w.lower() for w in DEFAULT_BACK_WORDS)
 
 
 class BotCrawler(CrawlerRecoveryMixin):
@@ -266,16 +268,13 @@ class BotCrawler(CrawlerRecoveryMixin):
         if self._consecutive_errors >= self.cfg.max_consecutive_errors:
             raise AbortScan("too many consecutive errors")
 
-    async def _process_start_outcome(
-        self, outcome,
+    async def _observe_outcome_messages(
+        self,
+        outcome,
+        depth: int,
+        entry_prefix: str | None = None,
     ) -> tuple[object, ScreenRef, int] | None:
-        """Единая обработка ответа на /start (primary + extras):
-        - принимает PressOutcome;
-        - обрабатывает primary и все extra_messages;
-        - сохраняет каждое сообщение с его реальным event_type через create_route=False;
-        - выбирает навигационное сообщение как последнее сообщение с кнопками, либо последнее;
-        - возвращает (nav_msg, nav_ref, nav_rowid);
-        - не создаёт ложных routes/frontier."""
+        """Наблюдает primary и extra_messages с create_route=False и выбирает навигационный экран."""
         if outcome.message is None:
             return None
         msgs = [(outcome.kind, outcome.message)]
@@ -283,42 +282,31 @@ class BotCrawler(CrawlerRecoveryMixin):
             msgs.append((kind, m))
         observed: list[tuple[object, ScreenRef, bool, int]] = []
         for i, (kind, m) in enumerate(msgs):
-            entry = "/start" if i == 0 else f"/start (+{i})"
+            entry = None
+            if entry_prefix is not None:
+                entry = entry_prefix if i == 0 else f"{entry_prefix} (+{i})"
             ref, created, rowid = await self._observe(
-                m, _outcome_event_type(kind), 0, None, [], entry, None,
+                m, _outcome_event_type(kind), depth, None, [], entry, None,
                 create_route=False)
             observed.append((m, ref, created, rowid))
         if not observed:
             return None
-        # навигационное сообщение: приоритет последнему сообщению с кнопками
-        nav_idx = len(observed) - 1
-        for i, (m, _ref, _c, _r) in enumerate(observed):
-            if _msg_has_buttons(m):
-                nav_idx = i
+        nav_idx = select_nav_index([m for m, _ref, _c, _r in observed])
         nav_msg, nav_ref, _created, nav_rowid = observed[nav_idx]
         return nav_msg, nav_ref, nav_rowid
 
-    async def _observe_outcome_for_step(self, outcome, depth: int = 0) -> tuple[object, ScreenRef, int] | None:
+    async def _process_start_outcome(
+        self, outcome,
+    ) -> tuple[object, ScreenRef, int] | None:
+        """Единая обработка ответа на /start (primary + extras)."""
+        return await self._observe_outcome_messages(outcome, depth=0, entry_prefix="/start")
+
+    async def _observe_outcome_for_step(
+        self, outcome, depth: int = 0
+    ) -> tuple[object | None, ScreenRef | None, int | None]:
         """Обработка multi-message ответа при переходе по графу."""
-        if outcome.message is None:
-            return None, None, None
-        msgs = [(_outcome_event_type(outcome.kind), outcome.message)]
-        for kind, m in (getattr(outcome, "extra_messages", None) or []):
-            msgs.append((_outcome_event_type(kind), m))
-        observed: list[tuple[object, ScreenRef, bool, int]] = []
-        for i, (event_type, m) in enumerate(msgs):
-            ref, created, rowid = await self._observe(
-                m, event_type, depth, None, [], None, None, create_route=False,
-            )
-            observed.append((m, ref, created, rowid))
-        if not observed:
-            return None, None, None
-        nav_idx = len(observed) - 1
-        for i, (m, _ref, _c, _r) in enumerate(observed):
-            if _msg_has_buttons(m):
-                nav_idx = i
-        nav_msg, nav_ref, _created, nav_rowid = observed[nav_idx]
-        return nav_msg, nav_ref, nav_rowid
+        res = await self._observe_outcome_messages(outcome, depth=depth)
+        return res if res is not None else (None, None, None)
 
     # ------------------------------------------------------------- сценарий
     async def _start_conversation(self) -> bool:
@@ -611,7 +599,7 @@ class BotCrawler(CrawlerRecoveryMixin):
                 # Fallback: поиск по совпадению хэша button_fp или кнопки "Назад"
                 act = next(
                     (a for a in actions if edge.action_id in (a.get("action_id", ""), a.get("button_fp", ""))
-                     or (edge.action_id == "act_back" and a.get("label", "").lower() in ("назад", "back", "⬅", "◀", "←"))),
+                     or (edge.action_id == "act_back" and a.get("label", "").lower() in _BACK_WORD_SET)),
                     None,
                 )
             if not act:
@@ -747,10 +735,7 @@ class BotCrawler(CrawlerRecoveryMixin):
             msgs.append((_outcome_event_type(kind), m))
 
         # навигационное сообщение: последнее С кнопками, иначе последнее
-        nav_idx = len(msgs) - 1
-        for i, (_event_type, m) in enumerate(msgs):
-            if _msg_has_buttons(m):
-                nav_idx = i
+        nav_idx = select_nav_index([m for _event_type, m in msgs])
 
         observed: list[tuple[object, ScreenRef, bool, int]] = []
         for i, (event_type, m) in enumerate(msgs):
