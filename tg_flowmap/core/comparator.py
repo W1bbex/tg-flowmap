@@ -119,7 +119,7 @@ class BotComparator:
                     return self.bot_a_name if v_a < v_b else self.bot_b_name
                 return self.bot_a_name if v_a > v_b else self.bot_b_name
             except (ValueError, TypeError):
-                return "Ничья" if val_a == val_b else self.bot_a_name
+                return "Ничья" if val_a == val_b else "—"
 
         s_a, s_b = metrics_a.get('screens_count', 0), metrics_b.get('screens_count', 0)
         b_a, b_b = metrics_a.get('buttons_count', 0), metrics_b.get('buttons_count', 0)

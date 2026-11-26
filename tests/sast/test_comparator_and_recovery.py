@@ -50,6 +50,18 @@ def test_comparator_handles_none_keyboards_and_botmap_object():
     assert "BotB" in md
 
 
+def test_comparator_leader_returns_draw_on_non_numeric_metrics():
+    """Non-numeric unequal metrics must not award victory to bot_a."""
+    a_data = {"metrics": {"screens_count": "N/A", "buttons_count": "N/A", "dead_ends": "unknown", "missing_back": "same"}}
+    b_data = {"metrics": {"screens_count": 5, "buttons_count": "N/A", "dead_ends": 2, "missing_back": "same"}}
+
+    md = BotComparator("BotAlpha", a_data, "BotBeta", b_data).build_comparison_markdown()
+    assert "| Всего экранов в структуре | N/A | 5 | — |" in md
+    assert "| Всего интерактивных действий | N/A | N/A | Ничья |" in md
+    assert "| Тупиковые экраны (Dead-ends) | unknown | 2 | — (меньше = лучше) |" in md
+    assert "| Экраны без кнопки возврата | same | same | Ничья |" in md
+
+
 def test_evaluator_recursion_guard_and_tuples_sets_unary():
     """Tests max recursion depth protection and handling of UnaryOp, Tuple, Set."""
     # Recursive variable resolution
