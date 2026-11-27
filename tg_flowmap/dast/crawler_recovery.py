@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from .crawler_helpers import AbortScan, _outcome_event_type, mask_secret
 from .fingerprint import match_button_instance
@@ -47,7 +46,7 @@ class CrawlerRecoveryMixin:
                 matched_inst, conf, _ = match_button_instance(back_btn, cur_instances)
                 if matched_inst is not None and conf >= 0.8:
                     prev_screen_id = self._current_screen_id
-                    btn_to_press = self.executor._to_button_ref(matched_inst, self._current_msg.id)
+                    btn_to_press = self.executor.to_button_ref(matched_inst, self._current_msg.id)
                     outcome = await self.navigator.press_button(btn_to_press, self._current_msg.id)
                     self._bump_action()
                     if outcome.message is not None:
@@ -168,7 +167,7 @@ class CrawlerRecoveryMixin:
                 matched_inst, conf, _ = match_button_instance(step, cur_instances)
                 btn = None
                 if matched_inst is not None and conf >= 0.8:
-                    btn = self.executor._to_button_ref(matched_inst, self._current_msg.id)
+                    btn = self.executor.to_button_ref(matched_inst, self._current_msg.id)
                 else:
                     # Fallback сопоставление по метке
                     cur_buttons = self.state.buttons_for_screen(self.bot, self._current_screen_id)
@@ -176,7 +175,7 @@ class CrawlerRecoveryMixin:
                         if (cand.label == step.get("action") or cand.label == step.get("label")) and not cand.blocked_reason:
                             m_inst, m_conf, _ = match_button_instance(cand, cur_instances)
                             if m_inst is not None and m_conf >= 0.8:
-                                btn = self.executor._to_button_ref(m_inst, self._current_msg.id)
+                                btn = self.executor.to_button_ref(m_inst, self._current_msg.id)
                             else:
                                 btn = cand
                             break
@@ -229,10 +228,7 @@ class CrawlerRecoveryMixin:
         once_key = f"answered:{screen_id}"
         if self.state.progress_get(self.bot, once_key, "") == "1":
             return
-        msg_row = self.state._query_one(
-            "SELECT raw_text FROM messages WHERE bot=? AND screen_id=? "
-            "ORDER BY id DESC LIMIT 1", (self.bot, screen_id))
-        text = msg_row["raw_text"] if msg_row else ""
+        text = self.state.latest_message_text(self.bot, screen_id)
         answer = self.safety.manual_answer(self.manual_answers, self.bot, text or "")
         if not answer:
             return

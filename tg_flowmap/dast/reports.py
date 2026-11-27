@@ -227,9 +227,7 @@ def build_callbacks_json(state: State, bot: str) -> list[dict]:
                 row["raw"] = json.loads(c["raw_json"])
             except json.JSONDecodeError:
                 row["raw"] = None
-        t = state._query_one(
-            "SELECT to_screen, result_type FROM transitions WHERE bot=? AND button_rowid=?",
-            (bot, c["button_rowid"]))
+        t = state.transition_for_button_rowid(bot, c["button_rowid"])
         if t:
             row["next_screen"] = t["to_screen"]
             row["result"] = t["result_type"]
@@ -277,7 +275,7 @@ def build_report_md(cfg: Config, state: State, bot: str) -> str:
     lines.append(f"- **Переходов:** {len(transitions)} (edit: {result_counts.get('edit', 0)}, new: {result_counts.get('new', 0)}, answer_only: {result_counts.get('answer_only', 0)}, timeout: {result_counts.get('timeout', 0)}, error: {result_counts.get('error', 0)})")
     lines.append(f"- **Кнопок:** {len(buttons)} (заблокировано по безопасности: {sum(1 for b in buttons if b['blocked_reason'])})")
     if blocked_counts:
-        lines.append(f"- **Причины блокировки:** " + ", ".join(f"{k}={v}" for k, v in sorted(blocked_counts.items())))
+        lines.append("- **Причины блокировки:** " + ", ".join(f"{k}={v}" for k, v in sorted(blocked_counts.items())))
     lines.append("")
     lines.append("## Эффективность Graph-First планировщика")
     lines.append(f"- **Всего Telegram-действий:** {actions_total}")

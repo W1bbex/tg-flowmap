@@ -234,9 +234,9 @@ class SafetyFilter:
         а все доступные кнопки — только Cancel/Back (бот ждёт текст,
         предлагая лишь отмену).
         """
-        labels = [_norm(l) for l in (pressable_labels or []) if _norm(l)]
+        labels = [_norm(lbl) for lbl in (pressable_labels or []) if _norm(lbl)]
         exit_like = self.back_words + self.cancel_words
-        has_nav_buttons = any(not any(w and w in l for w in exit_like) for l in labels)
+        has_nav_buttons = any(not any(w and w in lbl for w in exit_like) for lbl in labels)
 
         # Если на экране есть реальные навигационные кнопки выбора — это не блокирующий ввод текста
         if has_nav_buttons and not has_force_reply:
@@ -252,7 +252,7 @@ class SafetyFilter:
             return False
         if not labels:
             return True  # запрос ввода без кнопок
-        return all(any(w and w in l for w in exit_like) for l in labels)
+        return all(any(w and w in lbl for w in exit_like) for lbl in labels)
 
     # -------------------------------------------------------- manual answers
     @staticmethod

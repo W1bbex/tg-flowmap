@@ -6,7 +6,7 @@ regex цен, статистике переходов и заблокирова�
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 from .config import Config
@@ -29,9 +29,9 @@ PRODUCT_WORDS = ("аккаунт", "account", "карта", "card", "gift", "к�
 
 
 def _classify_section(label: str) -> str | None:
-    l = (label or "").strip().lower()
+    normalized = (label or "").strip().lower()
     for key, section in SECTION_SYNONYMS.items():
-        if key in l:
+        if key in normalized:
             return section
     return None
 

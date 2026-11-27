@@ -39,11 +39,11 @@ def generate_maps(state: State, bot: str, output_dir: Path) -> dict[str, Path]:
         # Собираем сообщения и кнопки для инспектора
         s_msgs = [m for m in messages if m.get("screen_id") == sid]
         s_btns = [b for b in buttons if b.get("screen_id") == sid]
-        
+
         # Определяем тип узла
         is_checkout = any(b.get("blocked_reason") for b in s_btns)
         is_input = bool(s.get("requires_input"))
-        
+
         node_type = "normal"
         if is_input:
             node_type = "input"
@@ -185,7 +185,7 @@ svg {{ width: 100%; height: 100%; }}
     <div class="legend-item"><span class="dot dot-blocked"></span> Заблокировано</div>
     <div class="legend-item"><span class="dot dot-unstable"></span> Нестабильный</div>
   </div>
-  
+
   <div id="inspector">
     <div class="detail-box">Нажмите на любой экран или стрелку перехода на схеме для детального анализа.</div>
   </div>

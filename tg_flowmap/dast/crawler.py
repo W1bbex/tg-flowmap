@@ -32,9 +32,9 @@ from .fingerprint import (
     screen_id_of,
     stable_action_id,
 )
-from .crawler_helpers import AbortScan, _outcome_event_type, mask_secret, select_nav_index
+from .crawler_helpers import AbortScan, _outcome_event_type, select_nav_index
 from .crawler_recovery import CrawlerRecoveryMixin
-from .models import ButtonRef, CrawlerMetrics, PressOutcome, ScreenRef
+from .models import ButtonRef, CrawlerMetrics, ScreenRef
 from .navigation_executor import NavigationExecutor
 from .navigation_graph import NavigationGraph
 from .route_planner import RoutePlanner
@@ -539,11 +539,9 @@ class BotCrawler(CrawlerRecoveryMixin):
         )
 
         # Сохраняем в таблицы transitions и callbacks
-        b_row = self.state._query_one(
-            "SELECT id FROM buttons WHERE bot=? AND screen_id=? AND row=? AND col=?",
-            (self.bot, screen_id, act.get("row"), act.get("col"))
+        b_db_id = self.state.button_db_id(
+            self.bot, screen_id, act.get("row"), act.get("col")
         )
-        b_db_id = b_row["id"] if b_row else None
         self.state.add_transition(
             self.bot, screen_id, dest_sid, act.get("label", ""), act.get("button_type", ""),
             exec_res.outcome.kind if exec_res.outcome else "edit", b_db_id, None,
@@ -693,7 +691,7 @@ class BotCrawler(CrawlerRecoveryMixin):
                 )
                 self._bump_errors()
                 continue
-            btn_to_press = self.executor._to_button_ref(matched_inst, self._current_msg.id)
+            btn_to_press = self.executor.to_button_ref(matched_inst, self._current_msg.id)
             btn_to_press.db_id = b.db_id
 
             outcome = await self.navigator.press_button(btn_to_press, self._current_msg.id)

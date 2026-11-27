@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from tg_flowmap.core.models import Button, Keyboard, MessageNode
+from tg_flowmap.core.models import Keyboard, MessageNode
 from tg_flowmap.sast.command_parser import CommandParserMixin
 from tg_flowmap.sast.dispatch_parser import DispatchParserMixin
 from tg_flowmap.sast.evaluator import extract_module_constants

@@ -85,6 +85,37 @@ class State:
         with self._lock:
             return self._conn.execute(sql, params).fetchone()
 
+    def button_db_id(
+        self,
+        bot: str,
+        screen_id: str,
+        row: int | None,
+        col: int | None,
+    ) -> int | None:
+        """Возвращает первичный ключ кнопки по координатам на экране."""
+        btn_row = self._query_one(
+            "SELECT id FROM buttons WHERE bot=? AND screen_id=? AND row=? AND col=?",
+            (bot, screen_id, row, col),
+        )
+        return btn_row["id"] if btn_row else None
+
+    def latest_message_text(self, bot: str, screen_id: str) -> str:
+        """Возвращает последний зафиксированный текст сообщения для экрана."""
+        msg_row = self._query_one(
+            "SELECT raw_text FROM messages WHERE bot=? AND screen_id=? ORDER BY id DESC LIMIT 1",
+            (bot, screen_id),
+        )
+        return msg_row["raw_text"] if msg_row else ""
+
+    def transition_for_button_rowid(
+        self, bot: str, button_rowid: int | None
+    ) -> sqlite3.Row | None:
+        """Возвращает целевой экран и тип результата последнего перехода для кнопки."""
+        return self._query_one(
+            "SELECT to_screen, result_type FROM transitions WHERE bot=? AND button_rowid=?",
+            (bot, button_rowid),
+        )
+
     @contextmanager
     def transaction(self):
         """BEGIN IMMEDIATE … COMMIT / ROLLBACK. Внутри использовать

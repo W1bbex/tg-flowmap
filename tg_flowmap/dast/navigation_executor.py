@@ -66,7 +66,7 @@ class NavigationExecutor:
 
         # 3. Подготовка ButtonRef для навигатора
         msg_id = getattr(current_msg, "id", 0)
-        btn_ref = self._to_button_ref(btn_inst, msg_id)
+        btn_ref = self.to_button_ref(btn_inst, msg_id)
 
         # 4. Нажатие кнопки
         outcome = await self.navigator.press_button(btn_ref, msg_id)
@@ -99,6 +99,9 @@ class NavigationExecutor:
         )
 
     def _to_button_ref(self, inst: dict | Any, msg_id: int) -> ButtonRef:
+        return self.to_button_ref(inst, msg_id)
+
+    def to_button_ref(self, inst: dict | Any, msg_id: int) -> ButtonRef:
         if isinstance(inst, ButtonRef):
             inst.message_id = msg_id
             return inst

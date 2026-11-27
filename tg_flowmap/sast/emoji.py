@@ -60,7 +60,7 @@ def fetch_custom_emojis(
     timeout: float = 8.0,
 ) -> Dict[str, str]:
     """Fetches Telegram Premium custom emojis by IDs using Telegram Bot API.
-    
+
     Caches downloaded WebP files locally so subsequent runs do not perform
     repeated network requests. Returns mapping of {emoji_id: data_url}.
     """

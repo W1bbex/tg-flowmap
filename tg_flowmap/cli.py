@@ -219,8 +219,8 @@ def run_dast_scan(
     import importlib.util
     if importlib.util.find_spec("telethon") is None:
         print(
-            f"[ERROR] Для DAST режима требуется Telethon.\n"
-            f'Установите зависимость: pip install "tg-flowmap[dast]"',
+            "[ERROR] Для DAST режима требуется Telethon.\n"
+            'Установите зависимость: pip install "tg-flowmap[dast]"',
             file=sys.stderr,
         )
         return 1
@@ -380,7 +380,7 @@ def run_compare(
     )
 
     exported = comparator.export(out_dir)
-    print(f"\n✅ Сравнение успешно завершено!")
+    print("\n✅ Сравнение успешно завершено!")
     print(f"📊 Отчёт сравнения сохранён: {exported['comparison'].resolve()}")
     print(f"🤖 Промпт для нейросети (ChatGPT / Claude) готов: {exported['llm_prompt'].resolve()}")
     return 0

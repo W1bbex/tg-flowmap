@@ -208,7 +208,7 @@ def match_button_instance(
     instances: list[dict | Any],
 ) -> tuple[Any | None, float, str]:
     """Сопоставляет целевое действие с доступными button instances текущего сообщения.
-    
+
     Возвращает (matched_instance, confidence, match_reason).
     Confidence:
       1.0 — точное совпадение по row, col, label, button_type

@@ -237,7 +237,6 @@ class Navigator:
         """Raw GetBotCallbackAnswerRequest: полный разбор ответа/исключения."""
         from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
 
-        t0 = time.monotonic()
         try:
             res = await self.client(
                 GetBotCallbackAnswerRequest(

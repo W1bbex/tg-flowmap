@@ -9,7 +9,8 @@ import time
 from pathlib import Path
 
 from tg_flowmap.dast.config import Config
-from tg_flowmap.dast.crawler import BotCrawler, mask_secret
+from tg_flowmap.dast.crawler import BotCrawler
+from tg_flowmap.dast.crawler_helpers import mask_secret
 from tg_flowmap.dast.models import ButtonRef, PressOutcome
 from tg_flowmap.dast.navigator import EventRouter, Navigator
 from tg_flowmap.dast.ratelimit import FloodGate

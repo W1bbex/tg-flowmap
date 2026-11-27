@@ -7,9 +7,6 @@ explorer.screen_identity и реэкспортируются отсюда для
 from __future__ import annotations
 
 import hashlib
-import json
-import re
-from typing import Any, Iterable
 
 from .screen_identity import (
     buttons_signature,

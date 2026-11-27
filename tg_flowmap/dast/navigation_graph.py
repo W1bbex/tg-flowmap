@@ -13,7 +13,6 @@ import heapq
 import itertools
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
 
 
 def _utcnow() -> str:
@@ -76,7 +75,7 @@ class NavigationGraph:
         screens = self.state.screens_all(self.bot)
         for s in screens:
             self.nodes.add(s["screen_id"])
-        
+
         edges_data = self.state.graph_edges_all(self.bot)
         for e in edges_data:
             obs_raw = e.get("observations_count")
@@ -214,12 +213,12 @@ class NavigationGraph:
             for edge in self.outgoing.get(current_sid, []):
                 if edge.confidence < min_confidence:
                     continue
-                
+
                 # Стоимость шага: базовая 1.0 + штраф за нестабильность и низкий confidence
                 step_cost = 1.0 + (1.0 - edge.confidence) * 2.0
                 if not edge.is_stable:
                     step_cost += 2.0
-                
+
                 next_sid = edge.destination_screen_id
                 next_cost = cost + step_cost
                 if next_cost < visited_costs.get(next_sid, float("inf")):
