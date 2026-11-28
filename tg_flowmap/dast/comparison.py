@@ -1,8 +1,4 @@
-"""comparison.md — сравнительный анализ всех обойдённых ботов (эвристики).
-
-Анализ честно помечен как эвристический: выводы строятся по ключевым словам,
-regex цен, статистике переходов и заблокированным кнопкам.
-"""
+"""comparison.md — heuristic comparative analysis across crawled bots."""
 
 from __future__ import annotations
 
@@ -10,7 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from .config import Config
-from .reports import _find_prices, _screen_texts
+from .report_formatters import find_prices
 from .state import State
 
 SECTION_SYNONYMS = {
@@ -23,8 +19,15 @@ SECTION_SYNONYMS = {
     "баланс": "Баланс/кошелёк", "balance": "Баланс/кошелёк", "wallet": "Баланс/кошелёк",
     "пополнить": "Баланс/кошелёк", "FAQ": "FAQ", "faq": "FAQ", "инфо": "Инфо", "about": "Инфо",
 }
-NO_STOCK_PHRASES = ["нет в наличии", "out of stock", "закончились", "распродано",
-                    "недоступен", "not available", "sold out"]
+NO_STOCK_PHRASES = [
+    "нет в наличии",
+    "out of stock",
+    "закончились",
+    "распродано",
+    "недоступен",
+    "not available",
+    "sold out",
+]
 PRODUCT_WORDS = ("аккаунт", "account", "карта", "card", "gift", "ключ", "key", "товар")
 
 
@@ -37,53 +40,40 @@ def _classify_section(label: str) -> str | None:
 
 
 def collect_bot_stats(cfg: Config, state: State, bot: str) -> dict:
+    """Aggregates per-bot crawl statistics through State repository queries."""
     price_re = cfg.compiled_price()
     screens = state.screens_all(bot)
     transitions = state.transitions_all(bot)
     buttons = state.buttons_all(bot)
-    texts = _screen_texts(state, bot)
+    texts = state.screen_texts_map(bot)
     result_counts = Counter(t["result_type"] or "?" for t in transitions)
-    blocked = Counter(
-        (b["blocked_reason"] or "").split(":")[0]
-        for b in buttons if b["blocked_reason"])
+    blocked = Counter((b["blocked_reason"] or "").split(":")[0] for b in buttons if b["blocked_reason"])
 
-    # разделы главного меню (кнопки корневых экранов)
     root_ids = {s["screen_id"] for s in screens if s["depth_min"] == 0}
-    root_sections: list[str] = []
-    for b in buttons:
-        if b["screen_id"] in root_ids:
-            root_sections.append(b["label"])
+    root_sections = [b["label"] for b in buttons if b["screen_id"] in root_ids]
 
-    # сколько экранов похожи на карточку товара (цена + слово-товар + медиа)
     product_screens = 0
     photo_product_screens = 0
     price_examples: list[str] = []
     no_stock_hits = 0
     checkout_zone_screens: list[str] = []
 
-    # Предзагрузка медиа и группировка кнопок для исключения N+1 и O(S*B)
-    screens_with_media = {
-        row["screen_id"]
-        for row in state._query(
-            "SELECT DISTINCT msg.screen_id FROM media m JOIN messages msg ON msg.id=m.message_rowid WHERE msg.bot=? AND m.kind IN ('photo', 'image')",
-            (bot,),
-        )
-    }
+    screens_with_media = state.screens_with_photo_media(bot)
     buttons_by_screen: dict[str, list[dict]] = {}
     for b in buttons:
         buttons_by_screen.setdefault(b["screen_id"], []).append(b)
 
     for s in screens:
         sid = s["screen_id"]
-        text = (texts.get(sid) or "").lower()
-        prices = _find_prices(texts.get(sid) or "", price_re)
+        raw_text = texts.get(sid) or ""
+        text = raw_text.lower()
+        prices = find_prices(raw_text, price_re)
         if prices:
             price_examples.extend(prices[:3])
         is_product = bool(prices) and any(w in text for w in PRODUCT_WORDS)
-        has_media = sid in screens_with_media
         if is_product:
             product_screens += 1
-            if has_media:
+            if sid in screens_with_media:
                 photo_product_screens += 1
         if any(p in text for p in NO_STOCK_PHRASES):
             no_stock_hits += 1
@@ -93,7 +83,6 @@ def collect_bot_stats(cfg: Config, state: State, bot: str) -> dict:
 
     catalog_depth = max((s["depth_min"] for s in screens), default=0)
     timeouts = result_counts.get("timeout", 0) + result_counts.get("error", 0)
-    metrics = state.metrics_all(bot)
     return {
         "bot": bot,
         "screens": len(screens),
@@ -110,44 +99,42 @@ def collect_bot_stats(cfg: Config, state: State, bot: str) -> dict:
         "checkout_zone_screens": checkout_zone_screens,
         "max_depth": catalog_depth,
         "timeouts_errors": timeouts,
-        "metrics": metrics,
+        "metrics": state.metrics_all(bot),
     }
 
 
-def generate_comparison(cfg: Config, state: State, bots: list[str]) -> Path:
-    stats = [collect_bot_stats(cfg, state, b) for b in bots]
-    stats = [s for s in stats if s["screens"] > 0]
-    lines: list[str] = []
-    lines.append("# Сравнение ботов (эвристический анализ)")
-    lines.append("")
-    lines.append("> Выводы построены на ключевых словах, regex цен, статистике "
-                 "переходов и заблокированным кнопкам — это эвристики, не гарантии.")
-    lines.append("")
+def build_comparison_md(stats: list[dict]) -> str:
+    """Formats comparative heuristic Markdown report from aggregated per-bot stats."""
+    lines: list[str] = [
+        "# Сравнение ботов (эвристический анализ)",
+        "",
+        "> Выводы построены на ключевых словах, regex цен, статистике "
+        "переходов и заблокированным кнопкам — это эвристики, не гарантии.",
+        "",
+    ]
     if not stats:
         lines.append("Нет данных: сначала выполните обход.")
-        path = cfg.output_dir / "comparison.md"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("\n".join(lines), encoding="utf-8")
-        return path
+        return "\n".join(lines)
 
-    # сводная таблица
-    lines.append("## Факты (собранные данные)")
-    lines.append("")
-    lines.append("| Бот | Экранов | Кнопок | Заблок. | Карточек товара | "
-                 "С фото | Макс. глубина | Таймауты/ошибки |")
-    lines.append("|---|---|---|---|---|---|---|---|")
+    lines.extend([
+        "## Факты (собранные данные)",
+        "",
+        "| Бот | Экранов | Кнопок | Заблок. | Карточек товара | С фото | Макс. глубина | Таймауты/ошибки |",
+        "|---|---|---|---|---|---|---|---|",
+    ])
     for s in stats:
         lines.append(
             f"| {s['bot']} | {s['screens']} | {s['buttons']} | {s['blocked_buttons']} "
             f"| {s['product_screens']} | {s['photo_product_screens']} "
-            f"| {s['max_depth']} | {s['timeouts_errors']} |")
-    lines.append("")
-
-    # Эффективность Graph-First планировщика
-    lines.append("## Эффективность Graph-First планировщика")
-    lines.append("")
-    lines.append("| Бот | Действий | /start | Recovery /start | Локальных возвратов | Предотвращено replay | Сэкономлено действий |")
-    lines.append("|---|---|---|---|---|---|---|")
+            f"| {s['max_depth']} | {s['timeouts_errors']} |"
+        )
+    lines.extend([
+        "",
+        "## Эффективность Graph-First планировщика",
+        "",
+        "| Бот | Действий | /start | Recovery /start | Локальных возвратов | Предотвращено replay | Сэкономлено действий |",
+        "|---|---|---|---|---|---|---|",
+    ])
     for s in stats:
         m = s.get("metrics", {})
         act = m.get("telegram_actions", s["transitions"])
@@ -159,15 +146,13 @@ def generate_comparison(cfg: Config, state: State, bots: list[str]) -> Path:
         lines.append(f"| {s['bot']} | {act} | {st} | {rst} | {lr} | {av} | ~{sav} |")
     lines.append("")
 
-    # частые разделы
     section_counter: Counter = Counter()
     for s in stats:
         for label in s["root_sections"]:
             section = _classify_section(label)
             if section:
                 section_counter[section] += 1
-    lines.append("## Часто встречающиеся разделы главного меню")
-    lines.append("")
+    lines.extend(["## Часто встречающиеся разделы главного меню", ""])
     if section_counter:
         total = len(stats)
         for section, cnt in section_counter.most_common():
@@ -176,9 +161,7 @@ def generate_comparison(cfg: Config, state: State, bots: list[str]) -> Path:
         lines.append("- Разделы не распознаны по словарю (см. отчёты по ботам)")
     lines.append("")
 
-    # структура каталога
-    lines.append("## Типовая структура каталога (эвристика по глубине)")
-    lines.append("")
+    lines.extend(["## Типовая структура каталога (эвристика по глубине)", ""])
     for s in stats:
         edit = s["result_counts"].get("edit", 0)
         new = s["result_counts"].get("new", 0)
@@ -187,103 +170,90 @@ def generate_comparison(cfg: Config, state: State, bots: list[str]) -> Path:
         lines.append(
             f"- **{s['bot']}**: глубина до {s['max_depth']}, карточек товара "
             f"~{s['product_screens']} (с фото {s['photo_product_screens']}); "
-            f"edit_message {edit_share:.0f}% vs новые сообщения {100 - edit_share:.0f}%")
-    lines.append("")
-
-    # карточки товара и цены
-    lines.append("## Оформление карточек товара и цены")
-    lines.append("")
+            f"edit_message {edit_share:.0f}% vs новые сообщения {100 - edit_share:.0f}%"
+        )
+    lines.extend(["", "## Оформление карточек товара и цены", ""])
     for s in stats:
         prices = ", ".join(s["price_examples"][:6]) if s["price_examples"] else "не найдены"
-        lines.append(
-            f"- **{s['bot']}**: примеры цен: {prices}; экранов с «нет в наличии»: "
-            f"{s['no_stock_hits']}")
-    lines.append("")
-
-    # checkout
-    lines.append("## Зона checkout")
-    lines.append("")
-    lines.append("Кнопки покупки/оплаты не нажимались (политика безопасности) — "
-                 "зона checkout определена по заблокированным кнопкам:")
-    lines.append("")
+        lines.append(f"- **{s['bot']}**: примеры цен: {prices}; экранов с «нет в наличии»: {s['no_stock_hits']}")
+    lines.extend([
+        "",
+        "## Зона checkout",
+        "",
+        "Кнопки покупки/оплаты не нажимались (политика безопасности) — "
+        "зона checkout определена по заблокированным кнопкам:",
+        "",
+    ])
     any_checkout = False
     for s in stats:
-        reasons = {k: v for k, v in s["blocked_reasons"].items()
-                   if k in ("danger_word", "price_with_action_word", "checkout_screen",
-                            "payment_screen")}
+        reasons = {
+            k: v
+            for k, v in s["blocked_reasons"].items()
+            if k in ("danger_word", "price_with_action_word", "checkout_screen", "payment_screen")
+        }
         if reasons or s["checkout_zone_screens"]:
             any_checkout = True
             lines.append(
                 f"- **{s['bot']}**: экранов в зоне оплаты ~{len(s['checkout_zone_screens'])}; "
-                f"заблокировано: {reasons or 'есть'}")
+                f"заблокировано: {reasons or 'есть'}"
+            )
     if not any_checkout:
-        lines.append("- Явных признаков checkout не встретилось (либо каталог "
-                     "защищён вводом)")
-    lines.append("")
-
-    # edit vs new
-    lines.append("## edit_message против новых сообщений")
-    lines.append("")
+        lines.append("- Явных признаков checkout не встретилось (либо каталог защищён вводом)")
+    lines.extend(["", "## edit_message против новых сообщений", ""])
     for s in stats:
         rc = s["result_counts"]
         lines.append(
             f"- **{s['bot']}**: edit={rc.get('edit', 0)}, new={rc.get('new', 0)}, "
             f"answer_only (callback без смены экрана)={rc.get('answer_only', 0)}, "
-            f"timeout={rc.get('timeout', 0)}, error={rc.get('error', 0)}")
-    lines.append("")
-
-    # лучшие/худшие
-    lines.append("## Наблюдения (эвристики)")
-    lines.append("")
+            f"timeout={rc.get('timeout', 0)}, error={rc.get('error', 0)}"
+        )
+    lines.extend(["", "## Наблюдения (эвристики)", ""])
     ranked = sorted(stats, key=lambda s: (-s["screens"], s["timeouts_errors"]))
     if ranked:
         best = ranked[0]
-        lines.append(
-            f"- Самый подробный интерфейс: **{best['bot']}** "
-            f"({best['screens']} экранов, {best['buttons']} кнопок)")
+        lines.append(f"- Самый подробный интерфейс: **{best['bot']}** ({best['screens']} экранов, {best['buttons']} кнопок)")
     broken = [s for s in stats if s["timeouts_errors"] > 0]
     if broken:
-        lines.append("- Возможные проблемы (таймауты/ошибки): "
-                     + ", ".join(f"{s['bot']} ({s['timeouts_errors']})" for s in broken))
+        lines.append("- Возможные проблемы (таймауты/ошибки): " + ", ".join(f"{s['bot']} ({s['timeouts_errors']})" for s in broken))
     photo_users = [s["bot"] for s in stats if s["photo_product_screens"] > 0]
     if photo_users:
         lines.append("- Фото в карточках товара используют: " + ", ".join(photo_users))
-    lines.append("")
+    lines.extend(["", "## Рекомендации (шаблон — не факты, проверяйте по report.md)", ""])
 
-    # рекомендация
-    lines.append("## Рекомендации (шаблон — не факты, проверяйте по report.md)")
-    lines.append("")
-    use_edit = any(
-        (s["result_counts"].get("edit", 0) >= s["result_counts"].get("new", 0))
-        for s in stats)
-    # иерархия каталога — только если данные её действительно показывают
-    hierarchy_seen = any(s["max_depth"] >= 2 and s["product_screens"] > 0
-                         for s in stats)
+    use_edit = any((s["result_counts"].get("edit", 0) >= s["result_counts"].get("new", 0)) for s in stats)
+    hierarchy_seen = any(s["max_depth"] >= 2 and s["product_screens"] > 0 for s in stats)
     catalog_line = (
         "Каталог: у обойдённых ботов встречается иерархия уровней "
-        "(категории → подкатегории → карточка товара) — судя по глубине и "
-        "карточкам в данных."
-        if hierarchy_seen else
-        "Каталог: иерархия глубже 2 уровней НЕ подтверждена собранными "
-        "данными; безопасный старт — плоский список разделов с карточками.")
-    lines.append("1. Главное меню: " + (
-        ", ".join(f"{sec}" for sec, _ in section_counter.most_common(6))
-        if section_counter else "Каталог, Профиль, Поддержка") + ".")
-    lines.append(f"2. {catalog_line} "
-                 "В карточке: фото + название + цена + кнопки «В корзину»/«Назад».")
-    lines.append("3. Навигация: " + (
-        "переключение экранов через edit_message — не плодит ленту сообщений"
-        if use_edit else
-        "новые сообщения на каждый экран (проще для пользователя вернуться назад), "
-        "но лучше комбинировать с edit"))
-    lines.append("4. Кнопка «Назад» на каждом экране каталога; возврат в главное "
-                 "меню не глубже 2 нажатий.")
-    lines.append("5. Отсутствие товара показывать прямо в карточке "
-                 "(«нет в наличии» + скрыть кнопку покупки), не отдельным тупиком.")
-    lines.append("")
-    lines.append("_Сформировано автоматически; проверьте выводы по report.md каждого бота._")
+        "(категории → подкатегории → карточка товара) — судя по глубине и карточкам в данных."
+        if hierarchy_seen
+        else "Каталог: иерархия глубже 2 уровней НЕ подтверждена собранными данными; безопасный старт — плоский список разделов с карточками."
+    )
+    lines.append(
+        "1. Главное меню: "
+        + (", ".join(f"{sec}" for sec, _ in section_counter.most_common(6)) if section_counter else "Каталог, Профиль, Поддержка")
+        + "."
+    )
+    lines.append(f"2. {catalog_line} В карточке: фото + название + цена + кнопки «В корзину»/«Назад».")
+    lines.append(
+        "3. Навигация: "
+        + (
+            "переключение экранов через edit_message — не плодит ленту сообщений"
+            if use_edit
+            else "новые сообщения на каждый экран (проще для пользователя вернуться назад), но лучше комбинировать с edit"
+        )
+    )
+    lines.append("4. Кнопка «Назад» на каждом экране каталога; возврат в главное меню не глубже 2 нажатий.")
+    lines.append("5. Отсутствие товара показывать прямо в карточке («нет в наличии» + скрыть кнопку покупки), не отдельным тупиком.")
+    lines.extend(["", "_Сформировано автоматически; проверьте выводы по report.md каждого бота._"])
+    return "\n".join(lines)
 
+
+def generate_comparison(cfg: Config, state: State, bots: list[str]) -> Path:
+    """Collects stats for all bots and writes comparison.md."""
+    stats = [collect_bot_stats(cfg, state, b) for b in bots]
+    active_stats = [s for s in stats if s["screens"] > 0]
+    content = build_comparison_md(active_stats)
     path = cfg.output_dir / "comparison.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines), encoding="utf-8")
+    path.write_text(content, encoding="utf-8")
     return path

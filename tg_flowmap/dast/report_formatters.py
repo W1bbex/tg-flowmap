@@ -1,0 +1,341 @@
+"""Pure Markdown and HTML preview formatters for DAST reports (no SQLite or disk I/O)."""
+
+from __future__ import annotations
+
+import html
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+PRICE_WORDS_HINT = ("товар", "аккаунт", "карта", "gift", "account", "card", "ключ", "key")
+
+_PREVIEW_TMPL = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>{screen_id}</title>
+<style>
+body{{font-family:-apple-system,Segoe UI,sans-serif;background:#0f0f0f;display:flex;justify-content:center;padding:24px}}
+.phone{{width:380px;background:#17212b;border-radius:16px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.5)}}
+.hdr{{padding:10px 14px;color:#fff;background:#231f34;font-weight:600}}
+.msg{{padding:14px;color:#fff;background:#2b5278;margin:10px;border-radius:12px;white-space:pre-wrap;font-size:14px}}
+.btns{{padding:6px}}
+.btnrow{{display:flex;gap:6px;margin:4px 6px}}
+.btn{{flex:1;background:#231f34;color:#8ed7ff;padding:10px;border-radius:8px;text-align:center;font-size:14px}}
+.btn.blocked{{color:#ff8a8a;background:#3a1f24}}
+.meta{{color:#7f91a4;font-size:11px;padding:8px 14px}}
+</style></head><body>
+<div class="phone">
+  <div class="hdr">{bot}</div>
+  <div class="msg">{text}</div>
+  <div class="btns">{buttons}</div>
+  <div class="meta">{screen_id} · depth {depth}</div>
+</div></body></html>
+"""
+
+
+def escape_html(s: Any) -> str:
+    return html.escape(str(s if s is not None else ""), quote=True)
+
+
+def find_prices(text: str, price_re) -> list[str]:
+    return [m.group(0) for m in price_re.finditer(text or "")]
+
+
+def format_button_style(b: dict) -> str:
+    """Formats Telethon KeyboardButtonStyle attributes into compact readable labels."""
+    parts = []
+    if b.get("style_bg_success"):
+        parts.append("bg:success")
+    if b.get("style_bg_danger"):
+        parts.append("bg:danger")
+    if b.get("style_bg_primary"):
+        parts.append("bg:primary")
+    if b.get("style_icon_id"):
+        parts.append(f"icon:{b['style_icon_id']}")
+    if b.get("style_requires_password"):
+        parts.append("requires_password")
+    return ",".join(parts)
+
+
+def render_tree(screens: list[dict], transitions: list[dict], routes: list[dict] | None = None) -> str:
+    """Renders hierarchical ASCII screen tree marking cycles as `(повтор)`."""
+    if not screens:
+        return "(экранов нет)"
+    children: dict[str, list[dict]] = defaultdict(list)
+    for t in transitions:
+        if t["from_screen"] and t["to_screen"]:
+            children[t["from_screen"]].append(t)
+
+    root_sids = [r["screen_id"] for r in routes if r.get("parent_route") is None] if routes is not None else []
+    if root_sids:
+        seen_sids: set[str] = set()
+        roots = []
+        for sid in root_sids:
+            if sid not in seen_sids:
+                seen_sids.add(sid)
+                matching = [s for s in screens if s["screen_id"] == sid]
+                if matching:
+                    roots.append(matching[0])
+    else:
+        roots = [s for s in screens if s["depth_min"] == 0]
+    if not roots and screens:
+        roots = [screens[0]]
+
+    reachable: set[str] = set()
+    stack = [s["screen_id"] for s in roots]
+    while stack:
+        sid = stack.pop()
+        if sid in reachable:
+            continue
+        reachable.add(sid)
+        stack.extend(t["to_screen"] for t in children.get(sid, []))
+
+    lines: list[str] = []
+
+    def walk(screen_id: str, prefix: str, seen: set[str]) -> None:
+        kids = children.get(screen_id, [])
+        for i, t in enumerate(kids):
+            last = i == len(kids) - 1
+            connector = "└── " if last else "├── "
+            to = t["to_screen"]
+            repeat = " (повтор)" if to in seen else ""
+            res = t["result_type"] or ""
+            lines.append(f"{prefix}{connector}{t['action']}{repeat}  [{res}]")
+            if to not in seen:
+                walk(to, prefix + ("    " if last else "│   "), seen | {to})
+
+    for r_i, root in enumerate(roots):
+        if r_i > 0:
+            lines.append("")
+        lines.append(f"Root {r_i + 1}: {root['screen_id']} (/start)")
+        walk(root["screen_id"], "", {root["screen_id"]})
+
+    isolated = [s for s in screens if s["screen_id"] not in reachable]
+    if isolated:
+        lines.append("")
+        lines.append("Несвязанные экраны (не достигнуты от корней):")
+        for s in isolated:
+            lines.append(f"  - {s['screen_id']} (depth {s['depth_min']})")
+    return "\n".join(lines)
+
+
+def _format_summary_section(
+    bot: str,
+    screens: list[dict],
+    transitions: list[dict],
+    routes: list[dict],
+    buttons: list[dict],
+    metrics: dict[str, int],
+    actions_total: int,
+    starts_total: int,
+) -> list[str]:
+    result_counts: dict[str, int] = defaultdict(int)
+    for t in transitions:
+        result_counts[t["result_type"] or "?"] += 1
+    blocked_counts: dict[str, int] = defaultdict(int)
+    for b in buttons:
+        if b["blocked_reason"]:
+            blocked_counts[b["blocked_reason"].split(":")[0]] += 1
+
+    rec_starts = metrics.get("recovery_start_count", 0)
+    local_returns = metrics.get("successful_local_returns", 0)
+    avoided = metrics.get("avoided_replays", 0)
+    saved_actions = metrics.get("estimated_actions_saved", 0)
+    replans = metrics.get("replans", 0)
+    unstable_e = metrics.get("unstable_edges", 0)
+
+    lines = [
+        f"# Отчёт обхода: {bot}",
+        "",
+        "## Общая статистика",
+        f"- **Экранов (Canonical):** {len(screens)}",
+        f"- **Переходов:** {len(transitions)} (edit: {result_counts.get('edit', 0)}, new: {result_counts.get('new', 0)}, answer_only: {result_counts.get('answer_only', 0)}, timeout: {result_counts.get('timeout', 0)}, error: {result_counts.get('error', 0)})",
+        f"- **Кнопок:** {len(buttons)} (заблокировано по безопасности: {sum(1 for b in buttons if b['blocked_reason'])})",
+    ]
+    if blocked_counts:
+        lines.append("- **Причины блокировки:** " + ", ".join(f"{k}={v}" for k, v in sorted(blocked_counts.items())))
+    lines.extend([
+        "",
+        "## Эффективность Graph-First планировщика",
+        f"- **Всего Telegram-действий:** {actions_total}",
+        f"- **Первоначальных /start:** {starts_total - rec_starts if starts_total >= rec_starts else starts_total}",
+        f"- **Восстановительных /start (Recovery):** {rec_starts}",
+        f"- **Локальных возвратов по графу:** {local_returns}",
+        f"- **Предотвращено повторных /start с корня:** {avoided}",
+        f"- **Сэкономлено действий навигации:** ~{saved_actions}",
+        f"- **Нестабильных рёбер / перепланирований:** {unstable_e} / {replans}",
+        "",
+        "## Интерактивные схемы",
+        "- [Интерактивная офлайн-карта интерфейса (map.html)](map.html)",
+        "- [Векторная диаграмма переходов (map.svg)](map.svg)",
+        "- [Исходная схема Mermaid (map.mmd)](map.mmd)",
+        "",
+        "## Карта экранов",
+        "",
+        "```",
+        render_tree(screens, transitions, routes),
+        "```",
+        "",
+    ])
+    return lines
+
+
+def _format_screen_section(
+    screen: dict,
+    text: str,
+    route: dict | None,
+    buttons: list[dict],
+    transitions: list[dict],
+    premium_emojis: set[str],
+    msg_rows: list[dict],
+    medias: list[dict],
+    price_re: Any,
+) -> list[str]:
+    sid = screen["screen_id"]
+    path_str = " → ".join(["/start"] + [step["action"] for step in (route["path"] if route else [])]) or "/start"
+    lines = [
+        f"## Экран `{sid}` (depth {screen['depth_min']})",
+        "",
+        f"**Полный путь:** {path_str}",
+    ]
+    prices = find_prices(text, price_re)
+    is_product = bool(prices) and any(w in text.lower() for w in PRICE_WORDS_HINT)
+    if prices:
+        lines.append(f"**Цена:** {', '.join(prices[:10])}" + ("  _(похоже на карточку товара)_" if is_product else ""))
+    if screen["requires_input"]:
+        lines.append("**requires_input:** бот запросил ввод текста")
+    if premium_emojis:
+        lines.append(f"**Premium emoji:** {', '.join(sorted(premium_emojis))}")
+    lines.extend([
+        "",
+        "**Текст сообщения (последняя версия, без изменений):**",
+        "",
+        "```",
+        text[:4000] if text else "(пусто)",
+        "```",
+    ])
+    if buttons:
+        lines.extend([
+            "",
+            "**Кнопки:**",
+            "",
+            "| ряд | поз | метка | тип | callback (hex) | стиль | статус |",
+            "|---|---|---|---|---|---|---|",
+        ])
+        for b in sorted(buttons, key=lambda x: (x["row"], x["col"])):
+            status = "OK" if not b["blocked_reason"] else f"BLOCKED: {b['blocked_reason']}"
+            hexv = (b["callback_hex"] or "")[:24]
+            safe_label = str(b["label"] or "").replace("|", "\\|").replace("\n", " ")
+            lines.append(
+                f"| {b['row']} | {b['col']} | {safe_label} | {b['button_type']} "
+                f"| `{hexv}` | {format_button_style(b) or '—'} | {status} |"
+            )
+    if transitions:
+        lines.append("")
+        lines.append(
+            "**Переходы:** "
+            + "; ".join(
+                f"`{t['action']}` → {t['to_screen'] or '(без экрана)'} ({t['action_type']}/{t['result_type']})"
+                for t in transitions
+            )
+        )
+    if len(msg_rows) > 1:
+        lines.append("")
+        lines.append(
+            f"**Версии сообщения** ({len(msg_rows)}): "
+            + ", ".join(f"v{r['version']} ({r['event_type']})" for r in msg_rows)
+        )
+        if len(msg_rows) >= 2:
+            lines.extend([
+                "",
+                "До/после последнего изменения:",
+                "",
+                "```diff",
+                "- " + (msg_rows[-2]["raw_text"] or "").replace("\n", "\n- "),
+                "+ " + (msg_rows[-1]["raw_text"] or "").replace("\n", "\n+ "),
+                "```",
+            ])
+    if medias:
+        lines.append("")
+        media_items = [
+            f"[{m['kind']}](media/{Path(m['file_path']).name})" if m["file_path"] else f"[{m['kind']}](не скачано)"
+            for m in medias
+        ]
+        lines.append("**Медиа:** " + "; ".join(media_items))
+    lines.append("")
+    return lines
+
+
+def format_report_markdown(
+    bot: str,
+    screens: list[dict],
+    transitions: list[dict],
+    routes: list[dict],
+    buttons: list[dict],
+    texts: dict[str, str],
+    metrics: dict[str, int],
+    actions_total: int,
+    starts_total: int,
+    premium_by_screen: dict[str, set[str]],
+    versions_by_screen: dict[str, list[dict]],
+    media_by_screen: dict[str, list[dict]],
+    price_re: Any,
+) -> str:
+    """Formats full crawl audit Markdown report from pre-loaded data DTOs."""
+    by_screen: dict[str, list[dict]] = defaultdict(list)
+    for b in buttons:
+        by_screen[b["screen_id"]].append(b)
+    route_of: dict[str, dict] = {}
+    for r in routes:
+        route_of.setdefault(r["screen_id"], r)
+
+    lines = _format_summary_section(
+        bot=bot,
+        screens=screens,
+        transitions=transitions,
+        routes=routes,
+        buttons=buttons,
+        metrics=metrics,
+        actions_total=actions_total,
+        starts_total=starts_total,
+    )
+    for s in sorted(screens, key=lambda x: (x["depth_min"], x["id"])):
+        sid = s["screen_id"]
+        lines.extend(
+            _format_screen_section(
+                screen=s,
+                text=texts.get(sid) or "",
+                route=route_of.get(sid),
+                buttons=by_screen.get(sid, []),
+                transitions=[t for t in transitions if t["from_screen"] == sid],
+                premium_emojis=premium_by_screen.get(sid, set()),
+                msg_rows=versions_by_screen.get(sid, []),
+                medias=media_by_screen.get(sid, []),
+                price_re=price_re,
+            )
+        )
+    return "\n".join(lines)
+
+
+def render_screen_preview_html(
+    bot: str,
+    screen_id: str,
+    depth: int,
+    text: str,
+    button_rows: dict[int, list[Any]],
+) -> str:
+    """Renders standalone phone-card HTML preview for a single crawled screen."""
+    btn_html = []
+    for r in sorted(button_rows):
+        cells = "".join(
+            f'<div class="btn{" blocked" if b.blocked_reason else ""}">'
+            f"{escape_html(b.label)}{' 🔒' if b.blocked_reason else ''}</div>"
+            for b in sorted(button_rows[r], key=lambda x: x.col)
+        )
+        btn_html.append(f'<div class="btnrow">{cells}</div>')
+    safe_text = escape_html((text or "(пусто)")[:3000])
+    return _PREVIEW_TMPL.format(
+        screen_id=escape_html(screen_id),
+        bot=escape_html(bot),
+        text=safe_text,
+        buttons="".join(btn_html),
+        depth=escape_html(depth),
+    )
