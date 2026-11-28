@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+
+from tg_flowmap.dast.models import ButtonRef, CallbackResult
+from tg_flowmap.dast.screen_identity import normalize_text, stable_action_id
+from tg_flowmap.dast.storage.db import Database, utcnow
+from tg_flowmap.dast.storage.screens_repo import upsert_emoji_in_tx
+from tg_flowmap.dast.tl_serial import clean
+
+
+class ActionsRepository:
+    """Repository for buttons, button instances, stable actions, callbacks, and transitions."""
+
+    def __init__(self, db: Database):
+        self._db = db
+
+    def button_db_id(
+        self,
+        bot: str,
+        screen_id: str,
+        row: int | None,
+        col: int | None,
+    ) -> int | None:
+        btn_row = self._db.query_one(
+            "SELECT id FROM buttons WHERE bot=? AND screen_id=? AND row=? AND col=?",
+            (bot, screen_id, row, col),
+        )
+        return btn_row["id"] if btn_row else None
+
+    def transition_for_button_rowid(self, bot: str, button_rowid: int | None) -> sqlite3.Row | None:
+        return self._db.query_one(
+            "SELECT to_screen, result_type FROM transitions WHERE bot=? AND button_rowid=?",
+            (bot, button_rowid),
+        )
+
+    def insert_buttons(
+        self,
+        bot: str,
+        screen_id: str,
+        message_rowid: int,
+        buttons: list[ButtonRef],
+        button_fps: list[str],
+    ) -> list[int]:
+        ids = []
+        ts = utcnow()
+        with self._db.transaction() as conn:
+            for b, fp in zip(buttons, button_fps):
+                cur = conn.execute(
+                    "INSERT INTO buttons(bot, screen_id, message_rowid, message_id, row, "
+                    "col, label, button_type, callback_data, callback_b64, callback_hex, "
+                    "url, custom_emoji_id, button_fp, blocked_reason, created_at, "
+                    "style_bg_primary, style_bg_success, style_bg_danger, style_icon_id, "
+                    "style_requires_password) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        bot,
+                        screen_id,
+                        message_rowid,
+                        b.message_id,
+                        b.row,
+                        b.col,
+                        b.label,
+                        b.button_type,
+                        b.callback_data,
+                        b.callback_b64,
+                        b.callback_hex,
+                        b.url,
+                        b.custom_emoji_id,
+                        fp,
+                        b.blocked_reason,
+                        ts,
+                        int(b.style_bg_primary),
+                        int(b.style_bg_success),
+                        int(b.style_bg_danger),
+                        b.style_icon_id,
+                        int(b.requires_password),
+                    ),
+                )
+                b.db_id = cur.lastrowid
+                ids.append(b.db_id)
+                if b.custom_emoji_id:
+                    upsert_emoji_in_tx(conn, bot, b.custom_emoji_id, b.message_id, b.label)
+        return ids
+
+    def buttons_for_screen(self, bot: str, screen_id: str) -> list[ButtonRef]:
+        rows = self._db.query(
+            "SELECT * FROM buttons WHERE bot=? AND screen_id=? ORDER BY row, col",
+            (bot, screen_id),
+        )
+        return [
+            ButtonRef(
+                row=r["row"],
+                col=r["col"],
+                label=r["label"] or "",
+                button_type=r["button_type"] or "other",
+                callback_data=bytes(r["callback_data"]) if r["callback_data"] else None,
+                url=r["url"],
+                custom_emoji_id=r["custom_emoji_id"],
+                message_id=r["message_id"],
+                blocked_reason=r["blocked_reason"],
+                db_id=r["id"],
+                button_fp=r["button_fp"],
+                style_bg_primary=bool(r["style_bg_primary"]),
+                style_bg_success=bool(r["style_bg_success"]),
+                style_bg_danger=bool(r["style_bg_danger"]),
+                style_icon_id=r["style_icon_id"],
+                requires_password=bool(r["style_requires_password"]),
+            )
+            for r in rows
+        ]
+
+    def buttons_all(self, bot: str) -> list[dict]:
+        return [
+            dict(r)
+            for r in self._db.query("SELECT * FROM buttons WHERE bot=? ORDER BY screen_id, row, col", (bot,))
+        ]
+
+    def insert_button_instances(
+        self,
+        bot: str,
+        screen_id: str,
+        message_rowid: int,
+        buttons: list[ButtonRef],
+    ) -> list[int]:
+        ids = []
+        ts = utcnow()
+        with self._db.transaction() as conn:
+            for b in buttons:
+                act_id = stable_action_id(
+                    source_screen_id=screen_id,
+                    row=b.row,
+                    col=b.col,
+                    label=b.label,
+                    button_type=b.button_type,
+                    style_icon_id=b.style_icon_id,
+                    requires_password=b.requires_password,
+                    url=b.url,
+                )
+                b.button_fp = act_id
+
+                conn.execute(
+                    """
+                    INSERT INTO stable_actions(
+                        bot, action_id, source_screen_id, row, col, label, label_norm,
+                        button_type, style_bg_primary, style_bg_success, style_bg_danger,
+                        style_icon_id, style_requires_password, url, blocked_reason,
+                        explored, created_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)
+                    ON CONFLICT(bot, source_screen_id, row, col, label_norm, button_type)
+                    DO UPDATE SET
+                        action_id=excluded.action_id,
+                        blocked_reason=excluded.blocked_reason,
+                        style_icon_id=excluded.style_icon_id,
+                        style_bg_primary=excluded.style_bg_primary,
+                        style_bg_success=excluded.style_bg_success,
+                        style_bg_danger=excluded.style_bg_danger,
+                        style_requires_password=excluded.style_requires_password
+                    """,
+                    (
+                        bot,
+                        act_id,
+                        screen_id,
+                        b.row,
+                        b.col,
+                        b.label,
+                        normalize_text(b.label),
+                        b.button_type,
+                        int(b.style_bg_primary),
+                        int(b.style_bg_success),
+                        int(b.style_bg_danger),
+                        b.style_icon_id,
+                        int(b.requires_password),
+                        b.url,
+                        b.blocked_reason,
+                        ts,
+                    ),
+                )
+
+                cur = conn.execute(
+                    """
+                    INSERT INTO button_instances(
+                        bot, message_rowid, action_id, row, col, label, button_type,
+                        callback_data, callback_b64, callback_hex, url, custom_emoji_id,
+                        blocked_reason, style_bg_primary, style_bg_success, style_bg_danger,
+                        style_icon_id, style_requires_password, created_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        bot,
+                        message_rowid,
+                        act_id,
+                        b.row,
+                        b.col,
+                        b.label,
+                        b.button_type,
+                        b.callback_data,
+                        b.callback_b64,
+                        b.callback_hex,
+                        b.url,
+                        b.custom_emoji_id,
+                        b.blocked_reason,
+                        int(b.style_bg_primary),
+                        int(b.style_bg_success),
+                        int(b.style_bg_danger),
+                        b.style_icon_id,
+                        int(b.requires_password),
+                        ts,
+                    ),
+                )
+                b.db_id = cur.lastrowid
+                ids.append(b.db_id)
+
+                if b.custom_emoji_id:
+                    upsert_emoji_in_tx(conn, bot, b.custom_emoji_id, b.message_id, b.label)
+        return ids
+
+    def button_instances_for_message(self, message_rowid: int) -> list[dict]:
+        return [
+            dict(r)
+            for r in self._db.query(
+                "SELECT * FROM button_instances WHERE message_rowid=? ORDER BY row, col",
+                (message_rowid,),
+            )
+        ]
+
+    def button_instances_for_screen(self, bot: str, screen_id: str) -> list[dict]:
+        msg_row = self._db.query_one(
+            "SELECT id FROM messages WHERE bot=? AND screen_id=? ORDER BY id DESC LIMIT 1",
+            (bot, screen_id),
+        )
+        if not msg_row:
+            return []
+        return self.button_instances_for_message(msg_row["id"])
+
+    def actions_for_screen(self, bot: str, source_screen_id: str) -> list[dict]:
+        return [
+            dict(r)
+            for r in self._db.query(
+                "SELECT * FROM stable_actions WHERE bot=? AND source_screen_id=? ORDER BY row, col",
+                (bot, source_screen_id),
+            )
+        ]
+
+    def unexplored_actions_all(self, bot: str) -> dict[str, list[dict]]:
+        rows = self._db.query(
+            """
+            SELECT * FROM stable_actions
+            WHERE bot=? AND explored=0 AND (blocked_reason IS NULL OR blocked_reason='')
+              AND button_type IN ('callback', 'reply')
+              AND source_screen_id NOT IN (
+                  SELECT screen_id FROM routes WHERE bot=? AND status='stale'
+              )
+            ORDER BY source_screen_id, row, col
+            """,
+            (bot, bot),
+        )
+        out: dict[str, list[dict]] = {}
+        for r in rows:
+            d = dict(r)
+            out.setdefault(d["source_screen_id"], []).append(d)
+        return out
+
+    def mark_action_explored(self, bot: str, action_id: str) -> None:
+        self._db.exec(
+            "UPDATE stable_actions SET explored=1 WHERE bot=? AND action_id=?",
+            (bot, action_id),
+        )
+
+    def action_is_explored(self, bot: str, action_id: str) -> bool:
+        row = self._db.query_one(
+            "SELECT explored FROM stable_actions WHERE bot=? AND action_id=?",
+            (bot, action_id),
+        )
+        return bool(row["explored"]) if row else False
+
+    def add_callback(
+        self,
+        bot: str,
+        button_rowid: int,
+        action_id: str,
+        res: CallbackResult,
+    ) -> int:
+        cur = self._db.exec(
+            "INSERT INTO callbacks(bot, button_rowid, action_id, answer_message, "
+            "is_alert, url, cache_time, duration_ms, exception, raw_json) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                bot,
+                button_rowid,
+                action_id,
+                res.message,
+                int(res.alert),
+                res.url,
+                res.cache_time,
+                res.duration_ms,
+                res.exception,
+                json.dumps(clean(res.raw), ensure_ascii=False) if res.raw is not None else None,
+            ),
+        )
+        return cur.lastrowid
+
+    def callbacks_all(self, bot: str) -> list[dict]:
+        return [
+            dict(r)
+            for r in self._db.query(
+                "SELECT c.*, b.label, b.screen_id AS from_screen_id, b.callback_hex, "
+                "b.callback_b64 FROM callbacks c LEFT JOIN buttons b ON b.id=c.button_rowid "
+                "WHERE c.bot=? ORDER BY c.id",
+                (bot,),
+            )
+        ]
+
+    def button_explored(self, bot: str, button_rowid: int) -> bool:
+        row = self._db.query_one(
+            "SELECT 1 FROM transitions WHERE bot=? AND button_rowid=?",
+            (bot, button_rowid),
+        )
+        return row is not None
+
+    def add_transition(
+        self,
+        bot: str,
+        from_screen: str,
+        to_screen: str,
+        action: str,
+        action_type: str,
+        result_type: str,
+        button_rowid: int | None,
+        route_id: str | None,
+        from_message_rowid: int | None,
+        to_message_rowid: int | None,
+    ) -> int:
+        cur = self._db.exec(
+            "INSERT OR REPLACE INTO transitions(bot, from_screen, to_screen, action, "
+            "action_type, result_type, button_rowid, route_id, from_message_rowid, "
+            "to_message_rowid, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                bot,
+                from_screen,
+                to_screen,
+                action,
+                action_type,
+                result_type,
+                button_rowid,
+                route_id,
+                from_message_rowid,
+                to_message_rowid,
+                utcnow(),
+            ),
+        )
+        return cur.lastrowid
+
+    def transitions_all(self, bot: str) -> list[dict]:
+        return [dict(r) for r in self._db.query("SELECT * FROM transitions WHERE bot=? ORDER BY id", (bot,))]
