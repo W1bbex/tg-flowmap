@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import ast
+from typing import Any
+
+from tg_flowmap.core.models import Button
+from tg_flowmap.sast.evaluator import _ast_to_value
+
+_IGNORED_CALLBACK_FACTORY_NAMES = ("str", "int", "float", "len", "bool", "range", "pack")
+
+
+def deduplicate_rows(rows: list[list[Button]]) -> list[list[Button]]:
+    """Removes duplicate buttons within each keyboard row while preserving order."""
+    deduped: list[list[Button]] = []
+    for row in rows:
+        clean_row: list[Button] = []
+        seen_in_row: set[tuple[str | None, str | None, str | None]] = set()
+        for btn in row:
+            key = (btn.text, btn.callback_data, btn.url)
+            if key not in seen_in_row:
+                seen_in_row.add(key)
+                clean_row.append(btn)
+        if clean_row:
+            deduped.append(clean_row)
+    return deduped
+
+
+def parse_helper_call(call_node: ast.Call, active_constants: dict[str, Any]) -> Button | None:
+    """Detects helper back-button calls such as `back_button('menu')`."""
+    func_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "")
+    f_lower = func_name.lower()
+    is_back = (
+        f_lower.startswith("back")
+        or f_lower.endswith(("_back", "_back_btn", "_back_button"))
+        or f_lower in ("back", "back_button", "back_btn", "btn_back", "get_back_button")
+    )
+    if not is_back:
+        return None
+    target = "menu"
+    if call_node.args:
+        val = _ast_to_value(call_node.args[0], {}, active_constants)
+        if val:
+            target = str(val).strip("'\"")
+    return Button(text="« Назад", callback_data=target, line_number=getattr(call_node, "lineno", None))
+
+
+def parse_button_dict(
+    elt_node: ast.Dict,
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+    custom_emoji_ids: set[str],
+) -> Button:
+    """Parses a dict literal button representation like `{'text': '...', 'callback_data': '...'}`."""
+    d: dict[str, Any] = {}
+    for k, v in zip(elt_node.keys, elt_node.values):
+        if isinstance(k, ast.Constant):
+            d[str(k.value)] = _ast_to_value(v, local_vars, active_constants)
+    d_text = d.get("text")
+    text = str(d_text) if (d_text is not None and d_text != "") else "Button"
+    cb_val = d.get("callback_data")
+    cb = str(cb_val) if (cb_val is not None and str(cb_val) != "") else None
+    url_val = d.get("url")
+    url = str(url_val) if (url_val is not None and str(url_val) != "") else None
+    icon_emoji = d.get("icon_custom_emoji_id")
+    if icon_emoji:
+        custom_emoji_ids.add(str(icon_emoji))
+    style = d.get("style")
+    return Button(
+        text=text,
+        callback_data=cb,
+        url=url,
+        icon_custom_emoji_id=str(icon_emoji) if icon_emoji is not None else None,
+        style=str(style) if style else None,
+        line_number=getattr(elt_node, "lineno", None),
+    )
+
+
+def _extract_callback_factory_value(
+    value_node: ast.Call,
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+) -> str | None:
+    call_node = value_node
+    if isinstance(call_node.func, ast.Attribute) and call_node.func.attr == "pack":
+        if isinstance(call_node.func.value, ast.Call):
+            call_node = call_node.func.value
+    call_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "")
+    if not call_name or call_name in _IGNORED_CALLBACK_FACTORY_NAMES:
+        return None
+    action_val = ""
+    for inner_kw in call_node.keywords:
+        if inner_kw.arg in ("action", "act", "type"):
+            inner_v = _ast_to_value(inner_kw.value, local_vars, active_constants)
+            action_val = f":{inner_v}" if inner_v else ""
+    return f"{call_name}{action_val}"
+
+
+def parse_button_call(
+    elt_node: ast.Call,
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+    custom_emoji_ids: set[str],
+) -> Button:
+    """Parses `InlineKeyboardButton(...)` / `KeyboardButton(...)` / `CallbackData.pack()`."""
+    kwargs: dict[str, Any] = {}
+    for kw in elt_node.keywords:
+        val = _ast_to_value(kw.value, local_vars, active_constants)
+        if val is None and isinstance(kw.value, ast.Call):
+            val = _extract_callback_factory_value(kw.value, local_vars, active_constants)
+        kwargs[kw.arg] = val
+
+    text_val = kwargs.get("text")
+    if text_val is None and elt_node.args:
+        text_val = _ast_to_value(elt_node.args[0], local_vars, active_constants)
+
+    cb_val = kwargs.get("callback_data")
+    if cb_val is None and len(elt_node.args) > 1:
+        cb_val = _ast_to_value(elt_node.args[1], local_vars, active_constants)
+
+    icon_emoji = kwargs.get("icon_custom_emoji_id")
+    if icon_emoji:
+        custom_emoji_ids.add(str(icon_emoji))
+    style_val = kwargs.get("style")
+
+    text = str(text_val) if (text_val is not None and text_val != "") else "Button"
+    cb = str(cb_val) if cb_val is not None else None
+    web_app_val = kwargs.get("web_app")
+    switch_inline_val = kwargs.get("switch_inline_query") or kwargs.get("switch_inline_query_current_chat")
+    pay_val = bool(kwargs.get("pay")) if "pay" in kwargs else None
+
+    return Button(
+        text=text,
+        callback_data=cb,
+        url=str(kwargs.get("url", "")) if kwargs.get("url") else None,
+        web_app=str(web_app_val) if web_app_val else None,
+        switch_inline_query=str(switch_inline_val) if switch_inline_val else None,
+        pay=pay_val,
+        icon_custom_emoji_id=str(icon_emoji) if icon_emoji is not None else None,
+        style=str(style_val) if style_val else None,
+        line_number=getattr(elt_node, "lineno", None),
+    )
+
+
+def parse_button_element(
+    elt_node: ast.AST,
+    local_vars: dict[str, Any] | None,
+    active_constants: dict[str, Any],
+    custom_emoji_ids: set[str],
+) -> Button | None:
+    """Parses a button AST node from dict literal or constructor call."""
+    vars_map = local_vars or {}
+    if isinstance(elt_node, ast.Dict):
+        return parse_button_dict(elt_node, vars_map, active_constants, custom_emoji_ids)
+    if isinstance(elt_node, ast.Call):
+        return parse_button_call(elt_node, vars_map, active_constants, custom_emoji_ids)
+    return None

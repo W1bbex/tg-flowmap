@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from pathlib import Path
+
+from tg_flowmap.core.models import Button, Edge, Issue, Keyboard, MessageNode
+
+ROOT_NODE_IDS = ("cb:menu", "cmd:/start", "cb:start", "cmd:/menu")
+_SPA_ACTION_TOKENS = (
+    "_toggle",
+    "_add",
+    "_back",
+    "_clear",
+    "_reset",
+    "_save",
+    "_cancel",
+    "_close",
+    "_delete",
+    "_remove",
+    "_on",
+    "_off",
+    "_set",
+    "_switch",
+    "_refresh",
+    "_retry",
+)
+
+
+def lint_skipped_files(skipped_files: list[tuple[Path, str]]) -> list[Issue]:
+    return [
+        Issue(
+            severity="warning",
+            issue_type="syntax_error",
+            message=f"Файл пропущен из-за ошибки: {err}",
+            source_file=str(filepath),
+        )
+        for filepath, err in skipped_files
+    ]
+
+
+def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
+    """Checks Telegram Bot API button constraints (custom emoji ID, missing action, >64B callback)."""
+    issues: list[Issue] = []
+    btn_source = (
+        node.keyboard.source_file
+        if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
+        else node.source_file
+    )
+    line_no = btn.line_number or node.line_number
+
+    if btn.icon_custom_emoji_id is not None:
+        val = str(btn.icon_custom_emoji_id).strip()
+        if not val.startswith("$") and (val.lower() in ("none", "null", "") or not val.isdigit()):
+            issues.append(
+                Issue(
+                    severity="error",
+                    issue_type="null_emoji",
+                    message=(
+                        f"В кнопке '{btn.text}' поле icon_custom_emoji_id='{btn.icon_custom_emoji_id}' "
+                        f"(невалидное числовое значение). Telegram API вернёт 400 Bad Request!"
+                    ),
+                    node_id=node.id,
+                    source_file=btn_source,
+                    line_number=line_no,
+                )
+            )
+
+    is_reply = bool(node.keyboard and getattr(node.keyboard, "keyboard_type", "inline") == "reply")
+    has_action = bool(
+        btn.callback_data
+        or btn.url
+        or getattr(btn, "web_app", None)
+        or getattr(btn, "switch_inline_query", None)
+        or getattr(btn, "pay", None)
+    )
+    if not is_reply and not has_action:
+        issues.append(
+            Issue(
+                severity="error",
+                issue_type="invalid_button",
+                message=f"Кнопка '{btn.text}' не имеет ни callback_data, ни url, ни web_app. Telegram отклонит такую кнопку!",
+                node_id=node.id,
+                source_file=btn_source,
+                line_number=line_no,
+            )
+        )
+
+    cb_str = str(btn.callback_data) if btn.callback_data is not None else ""
+    if cb_str and len(cb_str.encode("utf-8")) > 64:
+        issues.append(
+            Issue(
+                severity="error",
+                issue_type="callback_too_long",
+                message=(
+                    f"Кнопка '{btn.text}' имеет callback_data длиннее 64 байт "
+                    f"({len(cb_str.encode('utf-8'))} байт). Telegram API вернёт 400 BUTTON_DATA_INVALID!"
+                ),
+                node_id=node.id,
+                source_file=btn_source,
+                line_number=line_no,
+            )
+        )
+    return issues
+
+
+def is_callback_in_project_keyboards(node_id: str, all_project_callbacks: set[str]) -> bool:
+    """Checks if a callback node matches any button defined across project keyboards."""
+    if not node_id.startswith("cb:"):
+        return False
+    cb = node_id[3:]
+    clean_cb = cb.rstrip("*")
+    for pcb in all_project_callbacks:
+        if pcb == cb:
+            return True
+        if clean_cb and (pcb.startswith(clean_cb) or clean_cb.startswith(pcb.rstrip("*"))):
+            return True
+        if pcb.endswith("*") and cb.startswith(pcb[:-1]):
+            return True
+        for sep in (":", "_"):
+            if sep in pcb and sep in cb and pcb.split(sep, 1)[0] == cb.split(sep, 1)[0]:
+                return True
+    return False
+
+
+def lint_dangling_handlers(
+    nodes: dict[str, MessageNode],
+    edges: list[Edge],
+    keyboards: dict[str, Keyboard],
+) -> list[Issue]:
+    called_targets = {e.to_node_id for e in edges}
+    all_project_callbacks = {
+        str(btn.callback_data)
+        for kb in keyboards.values()
+        for btn in kb.all_buttons()
+        if btn.callback_data
+    }
+
+    issues: list[Issue] = []
+    for node_id, node in nodes.items():
+        if node_id in called_targets or node_id in ROOT_NODE_IDS or node_id.startswith("cmd:"):
+            continue
+        if is_callback_in_project_keyboards(node_id, all_project_callbacks):
+            continue
+        issues.append(
+            Issue(
+                severity="info",
+                issue_type="dangling_handler",
+                message=f"Обработчик '{node.title}' определён в коде, но ни одна кнопка на него не ссылается.",
+                node_id=node_id,
+                source_file=node.source_file,
+                line_number=node.line_number,
+            )
+        )
+    return issues
+
+
+def lint_duplicate_screens(nodes: dict[str, MessageNode]) -> list[Issue]:
+    kb_groups: dict[str, list[MessageNode]] = defaultdict(list)
+    for n in nodes.values():
+        if not n.keyboard or not n.keyboard.rows or not n.keyboard.name:
+            continue
+        total_btns = len(n.keyboard.all_buttons())
+        kb_name_lower = n.keyboard.name.lower()
+        is_generic_back = any(k in kb_name_lower for k in ("back", "cancel", "close", "nav", "назад", "отмена"))
+        if is_generic_back and total_btns <= 1:
+            continue
+        n_id_low = n.id.lower()
+        if n_id_low.startswith("cb:") and (
+            n_id_low.endswith("*") or any(tok in n_id_low for tok in _SPA_ACTION_TOKENS)
+        ):
+            continue
+        if n_id_low.startswith("cmd:/exit"):
+            continue
+        kb_groups[n.keyboard.name].append(n)
+
+    issues: list[Issue] = []
+    for kb_name, group_nodes in kb_groups.items():
+        if len(group_nodes) <= 1:
+            continue
+        first = group_nodes[0]
+        others = ", ".join(f"'{n.title}'" for n in group_nodes[1:4])
+        if len(group_nodes) > 4:
+            others += f" и ещё {len(group_nodes) - 4}"
+        issues.append(
+            Issue(
+                severity="warning",
+                issue_type="duplicate_screen",
+                message=(
+                    f"Экраны '{first.title}' и {others} используют одинаковую клавиатуру '{kb_name}'. "
+                    f"Рекомендуется объединить обработчики или сделать редирект."
+                ),
+                node_id=first.id,
+                source_file=first.source_file,
+                line_number=first.line_number,
+            )
+        )
+    return issues
+
+
+def lint_orphan_commands(
+    nodes: dict[str, MessageNode],
+    registered_commands: set[str],
+    has_set_my_commands: bool,
+) -> list[Issue]:
+    if not has_set_my_commands:
+        return []
+
+    handled_commands: dict[str, MessageNode] = {}
+    for nid, node in nodes.items():
+        if nid.startswith("cmd:/") or nid.startswith("cmd:"):
+            clean = nid.split("cmd:/", 1)[-1] if "cmd:/" in nid else nid.split("cmd:", 1)[-1]
+            handled_commands[clean.strip().lstrip("/")] = node
+        elif getattr(node, "trigger_type", "") == "command":
+            clean = getattr(node, "trigger_pattern", "").strip().lstrip("/")
+            if clean:
+                handled_commands[clean] = node
+
+        for alias in getattr(node, "aliases", []):
+            if alias.startswith("/"):
+                clean_alias = alias.strip().lstrip("/")
+                handled_commands.setdefault(clean_alias, node)
+
+    issues: list[Issue] = []
+    for cmd, node in sorted(handled_commands.items()):
+        if cmd not in registered_commands:
+            issues.append(
+                Issue(
+                    severity="warning",
+                    issue_type="orphan_command",
+                    message=(
+                        f"Команда /{cmd} объявлена в коде бота, но не зарегистрирована в set_my_commands "
+                        f"(скрыта из системного меню Telegram)."
+                    ),
+                    node_id=node.id,
+                    source_file=node.source_file,
+                    line_number=node.line_number,
+                )
+            )
+
+    for reg_cmd in sorted(registered_commands):
+        if reg_cmd not in handled_commands:
+            issues.append(
+                Issue(
+                    severity="error",
+                    issue_type="orphan_command",
+                    message=(
+                        f"Команда /{reg_cmd} зарегистрирована в set_my_commands, "
+                        f"но не имеет обработчика в коде бота (вызовет тупик у пользователя при клике в меню)."
+                    ),
+                    node_id=f"cmd:/{reg_cmd}",
+                )
+            )
+    return issues
+
+
+def compute_map_stats(
+    nodes: dict[str, MessageNode],
+    edges: list[Edge],
+    issues: list[Issue],
+) -> dict[str, int]:
+    return {
+        "total_nodes": len(nodes),
+        "total_edges": len(edges),
+        "total_issues": len(issues),
+        "dead_ends": sum(1 for i in issues if i.issue_type == "dead_end"),
+        "broken_emojis": sum(1 for i in issues if i.issue_type == "null_emoji"),
+        "missing_backs": sum(1 for i in issues if i.issue_type == "missing_back"),
+        "orphan_commands": sum(1 for i in issues if i.issue_type == "orphan_command"),
+        "duplicate_screens": sum(1 for i in issues if i.issue_type == "duplicate_screen"),
+    }

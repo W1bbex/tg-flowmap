@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
 import ssl
-import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Dict, Iterable, Optional, Set
+from typing import Any, Dict, Iterable, Optional, Set
+
+logger = logging.getLogger(__name__)
 
 
 def get_default_cache_dir() -> Path:
@@ -53,6 +54,83 @@ def load_cached_emoji(emoji_id: str, cache_dir: Path) -> Optional[str]:
     return None
 
 
+def _download_sticker_asset(
+    token: str,
+    sticker: dict[str, Any],
+    cache_path: Path,
+    ctx: ssl.SSLContext,
+    timeout: float,
+) -> tuple[str, str] | None:
+    custom_id = str(sticker.get("custom_emoji_id") or "")
+    if not custom_id:
+        return None
+
+    file_id = None
+    if sticker.get("thumbnail") and sticker["thumbnail"].get("file_id"):
+        file_id = sticker["thumbnail"]["file_id"]
+    elif sticker.get("file_id"):
+        file_id = sticker["file_id"]
+    if not file_id:
+        return None
+
+    get_file_url = f"https://api.telegram.org/bot{token}/getFile?file_id={file_id}"
+    file_req = urllib.request.Request(get_file_url, headers={"User-Agent": "tg-flowmap/0.1.0"})
+    with urllib.request.urlopen(file_req, context=ctx, timeout=timeout) as f_resp:
+        f_data = json.loads(f_resp.read().decode("utf-8"))
+    if not f_data.get("ok"):
+        return None
+
+    file_path_str = f_data["result"]["file_path"]
+    dl_url = f"https://api.telegram.org/file/bot{token}/{file_path_str}"
+    dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "tg-flowmap/0.1.0"})
+    with urllib.request.urlopen(dl_req, context=ctx, timeout=timeout) as dl_resp:
+        raw_bytes = dl_resp.read()
+
+    ext = Path(file_path_str).suffix.lower() or ".webp"
+    safe_id = re.sub(r"[^0-9a-zA-Z_-]", "", custom_id) or "emoji"
+    target_file = cache_path / f"{safe_id}{ext}"
+    target_file.write_bytes(raw_bytes)
+
+    mime = "image/svg+xml" if ext == ".svg" else f"image/{ext.lstrip('.')}"
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    return custom_id, f"data:{mime};base64,{b64}"
+
+
+def _fetch_sticker_batch(
+    token: str,
+    batch: list[str],
+    cache_path: Path,
+    ctx: ssl.SSLContext,
+    timeout: float,
+) -> Dict[str, str]:
+    api_url = f"https://api.telegram.org/bot{token}/getCustomEmojiStickers"
+    req_body = json.dumps({"custom_emoji_ids": batch}).encode("utf-8")
+    req = urllib.request.Request(
+        api_url,
+        data=req_body,
+        headers={"Content-Type": "application/json", "User-Agent": "tg-flowmap/0.1.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+        resp_data = json.loads(resp.read().decode("utf-8"))
+
+    if not resp_data.get("ok"):
+        desc = resp_data.get("description", "Unknown error")
+        logger.warning("Telegram API error: %s", desc)
+        return {}
+
+    fetched: Dict[str, str] = {}
+    for sticker in resp_data.get("result", []):
+        try:
+            res = _download_sticker_asset(token, sticker, cache_path, ctx, timeout)
+            if res:
+                custom_id, data_url = res
+                fetched[custom_id] = data_url
+        except Exception:
+            continue
+    return fetched
+
+
 def fetch_custom_emojis(
     token: str,
     emoji_ids: Iterable[str],
@@ -61,8 +139,7 @@ def fetch_custom_emojis(
 ) -> Dict[str, str]:
     """Fetches Telegram Premium custom emojis by IDs using Telegram Bot API.
 
-    Caches downloaded WebP files locally so subsequent runs do not perform
-    repeated network requests. Returns mapping of {emoji_id: data_url}.
+    Caches downloaded assets locally and returns mapping `{emoji_id: data_url}`.
     """
     clean_token = token.strip()
     if not clean_token or not emoji_ids:
@@ -73,7 +150,6 @@ def fetch_custom_emojis(
 
     result_map: Dict[str, str] = {}
     missing_ids: Set[str] = set()
-
     for eid in emoji_ids:
         eid_str = str(eid).strip()
         if not eid_str:
@@ -84,87 +160,17 @@ def fetch_custom_emojis(
         else:
             missing_ids.add(eid_str)
 
-    if not missing_ids:
-        return result_map
-
-    ctx = ssl.create_default_context()
-
     missing_list = [eid for eid in missing_ids if eid.isdigit()]
     if not missing_list:
         return result_map
-    batches = [missing_list[i : i + 100] for i in range(0, len(missing_list), 100)]
 
-    for batch in batches:
-        api_url = f"https://api.telegram.org/bot{clean_token}/getCustomEmojiStickers"
-        req_body = json.dumps({"custom_emoji_ids": batch}).encode("utf-8")
-
+    ctx = ssl.create_default_context()
+    for i in range(0, len(missing_list), 100):
+        batch = missing_list[i : i + 100]
         try:
-            req = urllib.request.Request(
-                api_url,
-                data=req_body,
-                headers={"Content-Type": "application/json", "User-Agent": "tg-flowmap/0.1.0"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
-                resp_data = json.loads(resp.read().decode("utf-8"))
-
-            if not resp_data.get("ok"):
-                desc = resp_data.get("description", "Unknown error")
-                print(f"[WARN] Telegram API error: {desc}", file=sys.stderr)
-                continue
-
-            stickers = resp_data.get("result", [])
-            for sticker in stickers:
-                custom_id = str(sticker.get("custom_emoji_id") or "")
-                if not custom_id:
-                    continue
-
-                # Pick thumbnail if available for compact size, otherwise main file
-                file_id = None
-                if sticker.get("thumbnail") and sticker["thumbnail"].get("file_id"):
-                    file_id = sticker["thumbnail"]["file_id"]
-                elif sticker.get("file_id"):
-                    file_id = sticker["file_id"]
-
-                if not file_id:
-                    continue
-
-                # Call getFile to resolve file_path
-                try:
-                    get_file_url = f"https://api.telegram.org/bot{clean_token}/getFile?file_id={file_id}"
-                    file_req = urllib.request.Request(
-                        get_file_url,
-                        headers={"User-Agent": "tg-flowmap/0.1.0"},
-                    )
-                    with urllib.request.urlopen(file_req, context=ctx, timeout=timeout) as f_resp:
-                        f_data = json.loads(f_resp.read().decode("utf-8"))
-
-                    if not f_data.get("ok"):
-                        continue
-
-                    file_path_str = f_data["result"]["file_path"]
-                    dl_url = f"https://api.telegram.org/file/bot{clean_token}/{file_path_str}"
-
-                    dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "tg-flowmap/0.1.0"})
-                    with urllib.request.urlopen(dl_req, context=ctx, timeout=timeout) as dl_resp:
-                        raw_bytes = dl_resp.read()
-
-                    # Determine extension
-                    ext = Path(file_path_str).suffix.lower() or ".webp"
-                    safe_id = re.sub(r"[^0-9a-zA-Z_-]", "", str(custom_id)) or "emoji"
-                    target_file = cache_path / f"{safe_id}{ext}"
-                    target_file.write_bytes(raw_bytes)
-
-                    mime = "image/svg+xml" if ext == ".svg" else f"image/{ext.lstrip('.')}"
-                    b64 = base64.b64encode(raw_bytes).decode("ascii")
-                    data_url = f"data:{mime};base64,{b64}"
-                    result_map[custom_id] = data_url
-
-                except Exception:
-                    continue
-
+            result_map.update(_fetch_sticker_batch(clean_token, batch, cache_path, ctx, timeout))
         except Exception as e:
             err_msg = str(e).replace(clean_token, "[REDACTED_TOKEN]")
-            print(f"[WARN] Не удалось загрузить стикеры Telegram: {err_msg}", file=sys.stderr)
+            logger.warning("Failed to fetch Telegram emoji stickers: %s", err_msg)
 
     return result_map

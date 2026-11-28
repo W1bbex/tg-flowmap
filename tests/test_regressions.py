@@ -26,7 +26,7 @@ from tg_flowmap.dast.tl_serial import clean
 from tg_flowmap.dast.utf16 import utf16_length, utf16_offset_of_char
 from tg_flowmap.sast.analyzer import GraphAnalyzer
 from tg_flowmap.sast.emoji import fetch_custom_emojis, load_cached_emoji
-from tg_flowmap.sast.keyboard_parser import _unwind_call_chain
+from tg_flowmap.sast.builder_utils import unwind_call_chain
 from tg_flowmap.sast.parser import AstParser
 import run
 
@@ -409,11 +409,11 @@ async def on_startup(bot):
 
 
 def test_keyboard_parser_chained_builder_call():
-    """Verifies _unwind_call_chain extracts method calls from anonymous builder expressions."""
+    """Verifies unwind_call_chain extracts method calls from anonymous builder expressions."""
     import ast
     code = ast.parse("InlineKeyboardBuilder().button(text='OK', callback_data='ok').as_markup()")
     call_node = code.body[0].value
-    root_id, chain = _unwind_call_chain(call_node.func.value)
+    root_id, chain = unwind_call_chain(call_node.func.value)
     assert root_id is not None
     assert "InlineKeyboardBuilder" in root_id
     assert len(chain) == 1
