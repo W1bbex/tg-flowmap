@@ -9,7 +9,7 @@ import ast
 import pytest
 from pathlib import Path
 
-from tg_flowmap.models import Button
+from tg_flowmap.core.models import Button
 from tg_flowmap.sast.evaluator import evaluate_ast_node
 from tg_flowmap.sast.parser import AstParser
 

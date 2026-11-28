@@ -4,11 +4,11 @@ import tempfile
 from pathlib import Path
 import pytest
 
-from tg_flowmap.analyzer import GraphAnalyzer
-from tg_flowmap.ast_evaluator import evaluate_ast_node, extract_module_constants
-from tg_flowmap.models import Button, Keyboard, MessageNode
-from tg_flowmap.parser import AstParser
-from tg_flowmap.visualizer import HtmlVisualizer
+from tg_flowmap.core.models import Button, Keyboard, MessageNode
+from tg_flowmap.sast.analyzer import GraphAnalyzer
+from tg_flowmap.sast.evaluator import evaluate_ast_node, extract_module_constants
+from tg_flowmap.sast.parser import AstParser
+from tg_flowmap.visualizer.html_builder import HtmlVisualizer
 
 
 def test_local_vars_button_text_not_raw_ast():
@@ -506,8 +506,8 @@ async def on_order_confirm(call):
 
 
 def test_xss_payload_escaped_in_html_output():
-    from tg_flowmap.models import BotMap
-    from tg_flowmap.visualizer import HtmlVisualizer
+    from tg_flowmap.core.models import BotMap
+    from tg_flowmap.visualizer.html_builder import HtmlVisualizer
 
     nodes = {
         "cmd:/xss": MessageNode(

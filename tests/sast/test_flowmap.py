@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from tg_flowmap.analyzer import GraphAnalyzer
 from tg_flowmap.cli import run_analysis
-from tg_flowmap.models import Button, Keyboard, MessageNode
-from tg_flowmap.parser import AstParser
-from tg_flowmap.visualizer import HtmlVisualizer
+from tg_flowmap.core.models import Button, Keyboard, MessageNode
+from tg_flowmap.sast.analyzer import GraphAnalyzer
+from tg_flowmap.sast.parser import AstParser
+from tg_flowmap.visualizer.html_builder import HtmlVisualizer
 
 
 SAMPLE_BOT_CODE = '''

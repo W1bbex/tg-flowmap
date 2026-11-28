@@ -9,12 +9,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tg_flowmap.cli import load_env_token
-from tg_flowmap.emoji_fetcher import (
+from tg_flowmap.sast.emoji import (
     fetch_custom_emojis,
     get_default_cache_dir,
     load_cached_emoji,
 )
-from tg_flowmap.parser import AstParser
+from tg_flowmap.sast.parser import AstParser
 
 
 EMOJI_TEST_CODE = '''

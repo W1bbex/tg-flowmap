@@ -6,9 +6,9 @@ import tracemalloc
 from pathlib import Path
 import pytest
 
-from tg_flowmap.analyzer import GraphAnalyzer
-from tg_flowmap.parser import AstParser
-from tg_flowmap.visualizer import HtmlVisualizer
+from tg_flowmap.sast.analyzer import GraphAnalyzer
+from tg_flowmap.sast.parser import AstParser
+from tg_flowmap.visualizer.html_builder import HtmlVisualizer
 
 
 def generate_benchmark_module(mod_idx: int) -> str:
