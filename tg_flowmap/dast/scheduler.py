@@ -93,6 +93,117 @@ async def _progress_monitor(state: State, bots: list[str], interval: float) -> N
             logger.info(" | ".join(lines))
 
 
+async def _setup_bot_runner(
+    client,
+    events,
+    cfg: Config,
+    state: State,
+    safety: SafetyFilter,
+    manual_answers: dict,
+    global_limiter: GlobalLimiter,
+    flood_gate: FloodGate,
+    semaphore: asyncio.Semaphore,
+    username: str,
+    resume: bool,
+    writers: list[TimelineWriter],
+    crawlers: dict[str, BotCrawler],
+    handlers: list,
+) -> tuple[asyncio.Task | None, str | None]:
+    """Разрешает сущность бота, настраивает обработчики и запускает task обхода."""
+    bot_dir = bot_output_dir(cfg, username)
+    bot_dir.mkdir(parents=True, exist_ok=True)
+    (bot_dir / "media").mkdir(exist_ok=True)
+
+    try:
+        entity = await _resolve_entity(client, username, global_limiter, flood_gate)
+        state.register_bot(username, entity.id)
+    except Exception as e:  # noqa: BLE001
+        logger.error("Ошибка разрешения бота %s: %s", username, e, exc_info=True)
+        state.register_bot(username)
+        state.set_bot_status(username, "error", f"resolve failed: {e}")
+        return None, f"error: resolve failed: {e}"
+
+    router = EventRouter()
+    writer = TimelineWriter(bot_dir / "timeline.jsonl")
+    writers.append(writer)
+    act_logger = ActionLogger(state, writer)
+
+    h_new = _make_event_handler(router, "new")
+    h_edit = _make_event_handler(router, "edit")
+    client.add_event_handler(h_new, events.NewMessage(chats=entity))
+    client.add_event_handler(h_edit, events.MessageEdited(chats=entity))
+    handlers.extend([(h_new,), (h_edit,)])
+
+    navigator = Navigator(
+        client,
+        username,
+        entity,
+        router,
+        cfg,
+        state,
+        act_logger,
+        PerBotLimiter(cfg.delay_min, cfg.delay_max),
+        global_limiter,
+        flood_gate,
+    )
+    crawler = BotCrawler(
+        cfg,
+        state,
+        act_logger,
+        safety,
+        navigator,
+        manual_answers,
+        username,
+        media_dir=bot_dir / "media",
+    )
+    crawlers[username] = crawler
+
+    async def _runner(c: BotCrawler = crawler, uname: str = username) -> str:
+        async with semaphore:
+            try:
+                return await c.run(resume=resume)
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Ошибка обходчика для %s: %s", uname, exc, exc_info=True)
+                state.set_bot_status(uname, "error", str(exc))
+                return "error"
+
+    return asyncio.create_task(_runner(), name=f"crawl:{username}"), None
+
+
+async def _teardown_scan(
+    client,
+    progress_task: asyncio.Task,
+    tasks: list[asyncio.Task],
+    crawlers: dict[str, BotCrawler],
+    handlers: list,
+    writers: list[TimelineWriter],
+    state: State,
+) -> None:
+    """Корректно отменяет задачи, снимает обработчики событий и закрывает ресурсы."""
+    progress_task.cancel()
+    for crawler in crawlers.values():
+        crawler.stop()
+    pending_tasks = [t for t in tasks if not t.done()]
+    if not progress_task.done():
+        pending_tasks.append(progress_task)
+    for task in pending_tasks:
+        task.cancel()
+    if pending_tasks:
+        await asyncio.gather(*pending_tasks, return_exceptions=True)
+    for (h,) in handlers:
+        try:
+            client.remove_event_handler(h)
+        except Exception:  # noqa: BLE001
+            pass
+    for w in writers:
+        w.close()
+    state.close()
+    try:
+        await client.disconnect()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[str, str]:
     """Обходит список ботов. Возвращает {username: финальный статус}."""
     from telethon import events
@@ -128,7 +239,6 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
     tasks: list[asyncio.Task] = []
     handlers: list = []
 
-    # Фоновый монитор прогресса
     progress_task = asyncio.create_task(
         _progress_monitor(state, bots, getattr(cfg, "progress_interval_seconds", 3.0))
     )
@@ -137,52 +247,27 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
         scheduled_bots: list[str] = []
         statuses: dict[str, str] = {}
         for username in bots:
-            bot_dir = bot_output_dir(cfg, username)
-            bot_dir.mkdir(parents=True, exist_ok=True)
-            (bot_dir / "media").mkdir(exist_ok=True)
-
-            try:
-                entity = await _resolve_entity(client, username, global_limiter, flood_gate)
-                state.register_bot(username, entity.id)
-            except Exception as e:  # noqa: BLE001
-                logger.error("Ошибка разрешения бота %s: %s", username, e, exc_info=True)
-                state.register_bot(username)
-                state.set_bot_status(username, "error", f"resolve failed: {e}")
-                statuses[username] = f"error: resolve failed: {e}"
+            task, err_status = await _setup_bot_runner(
+                client,
+                events,
+                cfg,
+                state,
+                safety,
+                manual_answers,
+                global_limiter,
+                flood_gate,
+                semaphore,
+                username,
+                resume,
+                writers,
+                crawlers,
+                handlers,
+            )
+            if err_status is not None or task is None:
+                if err_status is not None:
+                    statuses[username] = err_status
                 continue
-
-            router = EventRouter()
-            writer = TimelineWriter(bot_dir / "timeline.jsonl")
-            writers.append(writer)
-            act_logger = ActionLogger(state, writer)
-
-            h_new = _make_event_handler(router, "new")
-            h_edit = _make_event_handler(router, "edit")
-            client.add_event_handler(h_new, events.NewMessage(chats=entity))
-            client.add_event_handler(h_edit, events.MessageEdited(chats=entity))
-            handlers.extend([(h_new,), (h_edit,)])
-
-            navigator = Navigator(
-                client, username, entity, router, cfg, state, act_logger,
-                PerBotLimiter(cfg.delay_min, cfg.delay_max),
-                global_limiter, flood_gate,
-            )
-            crawler = BotCrawler(
-                cfg, state, act_logger, safety, navigator, manual_answers, username,
-                media_dir=bot_dir / "media",
-            )
-            crawlers[username] = crawler
-
-            async def _runner(c: BotCrawler = crawler, uname: str = username) -> str:
-                async with semaphore:
-                    try:
-                        return await c.run(resume=resume)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.error("Ошибка обходчика для %s: %s", uname, exc, exc_info=True)
-                        state.set_bot_status(uname, "error", str(exc))
-                        return "error"
-
-            tasks.append(asyncio.create_task(_runner(), name=f"crawl:{username}"))
+            tasks.append(task)
             scheduled_bots.append(username)
 
         if tasks:
@@ -193,28 +278,6 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
                     state.set_bot_status(bot, "error", str(res))
                 else:
                     statuses[bot] = str(res)
-            return statuses
         return statuses
     finally:
-        progress_task.cancel()
-        for crawler in crawlers.values():
-            crawler.stop()
-        pending_tasks = [t for t in tasks if not t.done()]
-        if not progress_task.done():
-            pending_tasks.append(progress_task)
-        for task in pending_tasks:
-            task.cancel()
-        if pending_tasks:
-            await asyncio.gather(*pending_tasks, return_exceptions=True)
-        for (h,) in handlers:
-            try:
-                client.remove_event_handler(h)
-            except Exception:  # noqa: BLE001
-                pass
-        for w in writers:
-            w.close()
-        state.close()
-        try:
-            await client.disconnect()
-        except Exception:  # noqa: BLE001
-            pass
+        await _teardown_scan(client, progress_task, tasks, crawlers, handlers, writers, state)

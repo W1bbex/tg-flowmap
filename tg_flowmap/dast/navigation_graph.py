@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -185,17 +186,15 @@ class NavigationGraph:
     def get_outgoing(self, screen_id: str) -> list[EdgeInfo]:
         return self.outgoing.get(screen_id, [])
 
-    def find_shortest_path(
+    def _dijkstra(
         self,
         start_screen_id: str,
-        target_screen_id: str,
+        is_goal: Callable[[str], bool],
         min_confidence: float = 0.2,
-    ) -> list[EdgeInfo] | None:
-        """Находит кратчайший надёжный путь в графе от start до target с помощью Дейкстры."""
-        if start_screen_id == target_screen_id:
-            return []
-        if start_screen_id not in self.nodes or target_screen_id not in self.nodes:
-            return None
+    ) -> tuple[str, list[EdgeInfo], float] | None:
+        """Выполняет поиск Дейкстры от start до первого экрана, удовлетворяющего is_goal."""
+        if is_goal(start_screen_id):
+            return start_screen_id, [], 0.0
 
         # Очередь с приоритетом: (total_cost, counter, current_sid, path_edges)
         counter = itertools.count()
@@ -204,8 +203,8 @@ class NavigationGraph:
 
         while pq:
             cost, _, current_sid, path = heapq.heappop(pq)
-            if current_sid == target_screen_id:
-                return path
+            if is_goal(current_sid):
+                return current_sid, path, cost
 
             if cost > visited_costs.get(current_sid, float("inf")):
                 continue
@@ -227,6 +226,25 @@ class NavigationGraph:
 
         return None
 
+    def find_shortest_path(
+        self,
+        start_screen_id: str,
+        target_screen_id: str,
+        min_confidence: float = 0.2,
+    ) -> list[EdgeInfo] | None:
+        """Находит кратчайший надёжный путь в графе от start до target с помощью Дейкстры."""
+        if start_screen_id == target_screen_id:
+            return []
+        if start_screen_id not in self.nodes or target_screen_id not in self.nodes:
+            return None
+
+        result = self._dijkstra(
+            start_screen_id,
+            lambda sid: sid == target_screen_id,
+            min_confidence=min_confidence,
+        )
+        return result[1] if result is not None else None
+
     def find_nearest_screen_with_targets(
         self,
         start_screen_id: str,
@@ -236,33 +254,8 @@ class NavigationGraph:
         """Находит ближайший экран из target_screen_ids и путь к нему."""
         if not target_screen_ids:
             return None
-        if start_screen_id in target_screen_ids:
-            return start_screen_id, [], 0.0
-
-        counter = itertools.count()
-        pq: list[tuple[float, int, str, list[EdgeInfo]]] = [(0.0, next(counter), start_screen_id, [])]
-        visited_costs: dict[str, float] = {start_screen_id: 0.0}
-
-        while pq:
-            cost, _, current_sid, path = heapq.heappop(pq)
-            if current_sid in target_screen_ids:
-                return current_sid, path, cost
-
-            if cost > visited_costs.get(current_sid, float("inf")):
-                continue
-
-            for edge in self.outgoing.get(current_sid, []):
-                if edge.confidence < min_confidence:
-                    continue
-
-                step_cost = 1.0 + (1.0 - edge.confidence) * 2.0
-                if not edge.is_stable:
-                    step_cost += 2.0
-
-                next_sid = edge.destination_screen_id
-                next_cost = cost + step_cost
-                if next_cost < visited_costs.get(next_sid, float("inf")):
-                    visited_costs[next_sid] = next_cost
-                    heapq.heappush(pq, (next_cost, next(counter), next_sid, path + [edge]))
-
-        return None
+        return self._dijkstra(
+            start_screen_id,
+            lambda sid: sid in target_screen_ids,
+            min_confidence=min_confidence,
+        )
