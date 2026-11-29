@@ -91,7 +91,7 @@ class Navigator:
         self.per_bot = per_bot_limiter
         self.global_limiter = global_limiter
         self.flood_gate = flood_gate
-        self._last_start_ts = 0.0
+        self._last_start_ts: float | None = None
 
     # ------------------------------------------------------------- конвейер
     async def _through_limiters(self) -> None:
@@ -159,14 +159,18 @@ class Navigator:
                 action_id, self.bot, status, duration_ms=duration_ms, payload={"result": out.kind},
             )
             return out
+        except asyncio.CancelledError:
+            await self.logger.finish_action(action_id, self.bot, "interrupted", error="cancelled")
+            raise
         except Exception as e:  # noqa: BLE001
             return await self._handle_action_exception(action_id, t0, e)
 
     async def send_start(self) -> PressOutcome:
         # повторный /start не чаще start_cooldown
-        since = time.monotonic() - self._last_start_ts
-        if since < self.cfg.start_cooldown:
-            await asyncio.sleep(self.cfg.start_cooldown - since)
+        if self._last_start_ts is not None:
+            since = time.monotonic() - self._last_start_ts
+            if since < self.cfg.start_cooldown:
+                await asyncio.sleep(self.cfg.start_cooldown - since)
         return await self._send_message_action("/start", {}, "/start", mark_start_ts=True)
 
     async def send_text(self, text: str, why: str = "manual_answer") -> PressOutcome:
@@ -228,6 +232,9 @@ class Navigator:
                 kind=kind, message=message, callback=cb,
                 duration_ms=duration_ms, extra_messages=extras, error=err,
                 action_id=action_id)
+        except asyncio.CancelledError:
+            await self.logger.finish_action(action_id, self.bot, "interrupted", error="cancelled")
+            raise
         except Exception as e:  # noqa: BLE001
             return await self._handle_action_exception(action_id, t0, e)
 

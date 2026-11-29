@@ -93,7 +93,10 @@ class BotCrawler:
                 self.state.mark_stale_pending(self.bot)
                 self.state.requeue_running_frontier(self.bot)
             has_screens = bool(self.state.screens_all(self.bot))
-            if not has_screens or not resume:
+            need_start = not has_screens or not resume or (
+                self.planner.frontier_strategy == "graph_only" and self._current_screen_id is None
+            )
+            if need_start:
                 started = await self._start_conversation()
                 if not started:
                     self.state.set_bot_status(self.bot, "error", "нет ответа на /start")
@@ -304,6 +307,7 @@ class BotCrawler:
             fails = self.planner.record_replan_failure(plan.target_screen_id)
             self.metrics.replans += 1
             self.state.metric_incr(self.bot, "replans", 1)
+            self._bump_errors()
             if fails >= self.cfg.max_replans_per_target:
                 failed_targets.add(plan.target_screen_id)
                 self.state.errors_add(
@@ -316,7 +320,7 @@ class BotCrawler:
         if plan.plan_type == "recovery_start":
             self.metrics.recovery_start_count += 1
             self.state.metric_incr(self.bot, "recovery_start_count", 1)
-            ok = await self._replay_path(plan.target_screen_id, plan.recovery_path_steps, None)
+            ok = await self._replay_path(plan.target_screen_id, plan.recovery_path_steps, plan.recovery_route_id)
             if ok:
                 self.planner.clear_replan_failures(plan.target_screen_id)
                 await self._execute_direct_action(plan.target_screen_id, plan.target_action_id)

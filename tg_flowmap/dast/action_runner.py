@@ -74,6 +74,8 @@ class ActionRunner:
             lambda out: c._observe_outcome_for_step(out, depth=depth + 1),
         )
         if not exec_res.success:
+            if exec_res.outcome is not None:
+                c._bump_action()
             self._handle_failed_direct_action(screen_id, action_id, exec_res.reason)
             return
 
@@ -213,13 +215,24 @@ class ActionRunner:
                 else []
             ) or c.state.button_instances_for_screen(c.bot, edge.source_screen_id)
 
+            src_screen = c.state.get_screen(c.bot, edge.source_screen_id)
+            next_depth = (src_screen["depth_min"] if src_screen else 0) + 1
             res = await c.executor.execute_action_by_id(
                 act,
                 c._current_msg,
                 instances,
-                lambda out: c._observe_outcome_for_step(out, depth=0),
+                lambda out: c._observe_outcome_for_step(out, depth=next_depth),
             )
-            if not res.success or (res.actual_screen_ref is None and res.reason != "answer_only"):
+            if not res.success:
+                if res.outcome is not None:
+                    c._bump_action()
+                self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
+                return False
+
+            if res.actual_screen_ref is None and (
+                res.reason != "answer_only" or edge.source_screen_id != edge.destination_screen_id
+            ):
+                c._bump_action()
                 self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
                 return False
 
@@ -230,6 +243,12 @@ class ActionRunner:
             c._set_position(next_sid, next_msg, next_rowid)
 
             if next_sid != edge.destination_screen_id:
+                existing_routes = [
+                    r for r in c.state.routes_all(c.bot)
+                    if r.get("screen_id") == next_sid and r.get("status") != "stale"
+                ]
+                if not existing_routes:
+                    self._record_direct_route(edge.source_screen_id, next_sid, edge.action_id, act, next_depth - 1)
                 self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
                 return False
 
@@ -283,6 +302,22 @@ class ActionRunner:
                 continue
             btn_to_press = c.executor.to_button_ref(matched_inst, c._current_msg.id)
             btn_to_press.db_id = b.db_id
+
+            if getattr(c, "safety", None) is not None:
+                scr_row = c.state.get_screen(c.bot, screen_id)
+                scr_txt = (scr_row["text_norm"] or "") if scr_row else ""
+                can_press, block_reason = c.safety.button_verdict(
+                    label=btn_to_press.label,
+                    button_type=btn_to_press.button_type,
+                    screen_text=scr_txt,
+                    callback_data=btn_to_press.callback_data,
+                    requires_password=btn_to_press.requires_password,
+                )
+                if not can_press:
+                    logger.warning(
+                        f"Пропуск нажатия кнопки {btn_to_press.label!r} по live SafetyFilter: {block_reason}"
+                    )
+                    continue
 
             outcome = await c.navigator.press_button(btn_to_press, c._current_msg.id)
             await c._record_press(btn_to_press, item, outcome, depth)
@@ -383,7 +418,8 @@ class ActionRunner:
                 result_type=outcome.kind,
                 success=(outcome.kind in ("edit", "new", "answer_only")),
             )
-        c.state.mark_action_explored(c.bot, act_id)
+        if outcome.kind in ("edit", "new", "answer_only"):
+            c.state.mark_action_explored(c.bot, act_id)
 
         if nav_created and to_screen_id:
             await c._maybe_answer_input(to_screen_id, item)

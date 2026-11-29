@@ -20,7 +20,7 @@ WALLET_REGEXES = [
 ]
 PAYMENT_INSTRUCTION_WORDS = [
     "переведите", "перевод на", "send the exact amount", "scan the qr", "отсканируй",
-    "отсканируйте", "сканируйте", "oplatite в течение", "оплатите в течение",
+    "отсканируйте", "сканируйте", "оплатите в течение",
     "payment instructions", "инструкция по оплате", "реквизиты для оплаты",
 ]
 QUANTITY_WORDS = ["количество", "кол-во", "quantity", "штук", "шт.", "шт:"]
@@ -41,6 +41,7 @@ _EMOJI_CHARS = re.compile(
     "\u2705\u274C\u2764\u2B50"   # часто используемые
     "]+"
 )
+_DESTRUCTIVE_EMOJIS = frozenset({"🗑", "❌", "✖", "✕", "🚫", "⛔"})
 
 
 def is_emoji_only(label: str) -> bool:
@@ -175,6 +176,14 @@ class SafetyFilter:
             return True, None
 
         # --- мягкие блоки ------------------------------------------------------
+        stripped_emoji = re.sub(r"[\s\ufe0f]+", "", label or "")
+        if (
+            is_emoji_only(label)
+            and stripped_emoji
+            and all(ch in _DESTRUCTIVE_EMOJIS for ch in stripped_emoji)
+        ):
+            return False, "destructive_emoji_button"
+
         danger_hit = self.find_danger_word(lnorm)
         if danger_hit:
             return False, f"danger_word:{danger_hit}"

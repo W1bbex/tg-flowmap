@@ -23,6 +23,7 @@ class NavigationPlan:
     target_action_id: str | None = None
     path_edges: list[EdgeInfo] = field(default_factory=list)
     recovery_path_steps: list[dict] = field(default_factory=list)
+    recovery_route_id: str | None = None
     estimated_cost: float = 0.0
     reason: str = ""
 
@@ -103,14 +104,19 @@ class RoutePlanner:
         # 4. Локальный путь не найден или превышает recovery_start_cost -> recovery через /start
         # Сортируем экраны-кандидаты в зависимости от frontier_strategy
         candidate_sids = list(screens_with_work.keys())
-        route_depth_map = {}
-        route_path_map = {}
+        route_depth_map: dict[str, int] = {}
+        route_path_map: dict[str, list[dict]] = {}
+        route_id_map: dict[str, str | None] = {}
         if known_routes:
             for r in known_routes:
+                r_status = r.get("status") if isinstance(r, dict) else getattr(r, "status", "ok")
+                if r_status == "stale":
+                    continue
                 r_sid = r.get("screen_id") if isinstance(r, dict) else getattr(r, "screen_id", None)
-                if r_sid:
+                if r_sid and r_sid not in route_path_map:
                     route_depth_map[r_sid] = r.get("depth", 0) if isinstance(r, dict) else getattr(r, "depth", 0)
                     route_path_map[r_sid] = r.get("path", []) if isinstance(r, dict) else getattr(r, "path", [])
+                    route_id_map[r_sid] = r.get("route_id") if isinstance(r, dict) else getattr(r, "route_id", None)
 
         if self.frontier_strategy == "bfs":
             candidate_sids.sort(key=lambda s: route_depth_map.get(s, 0))
@@ -127,6 +133,7 @@ class RoutePlanner:
             target_screen_id=target_sid,
             target_action_id=act_id,
             recovery_path_steps=path_steps or [],
+            recovery_route_id=route_id_map.get(target_sid),
             estimated_cost=self.recovery_start_cost,
             reason="восстановление позиции через /start",
         )

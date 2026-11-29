@@ -193,7 +193,8 @@ def stable_action_id(
 
 def _extract_field(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, dict):
-        return obj.get(key, default)
+        val = obj.get(key)
+        return val if val is not None else default
     try:
         val = obj[key]
         return val if val is not None else default

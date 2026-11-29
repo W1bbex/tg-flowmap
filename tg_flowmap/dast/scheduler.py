@@ -49,6 +49,7 @@ def _make_event_handler(router: EventRouter, kind: str):
 
 
 async def _resolve_entity(client, bot: str, global_limiter: GlobalLimiter, flood_gate: FloodGate):
+    await flood_gate.wait_open()
     await global_limiter.acquire()
     await flood_gate.wait_open()
     try:
@@ -172,36 +173,40 @@ async def _setup_bot_runner(
 
 async def _teardown_scan(
     client,
-    progress_task: asyncio.Task,
+    progress_task: asyncio.Task | None,
     tasks: list[asyncio.Task],
     crawlers: dict[str, BotCrawler],
     handlers: list,
     writers: list[TimelineWriter],
-    state: State,
+    state: State | None,
 ) -> None:
     """Корректно отменяет задачи, снимает обработчики событий и закрывает ресурсы."""
-    progress_task.cancel()
+    pending_tasks = [t for t in tasks if not t.done()]
+    if progress_task is not None:
+        progress_task.cancel()
+        if not progress_task.done():
+            pending_tasks.append(progress_task)
     for crawler in crawlers.values():
         crawler.stop()
-    pending_tasks = [t for t in tasks if not t.done()]
-    if not progress_task.done():
-        pending_tasks.append(progress_task)
-    for task in pending_tasks:
-        task.cancel()
-    if pending_tasks:
-        await asyncio.gather(*pending_tasks, return_exceptions=True)
-    for (h,) in handlers:
+    try:
+        for task in pending_tasks:
+            task.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+    finally:
+        for (h,) in handlers:
+            try:
+                client.remove_event_handler(h)
+            except Exception:  # noqa: BLE001
+                pass
+        for w in writers:
+            w.close()
+        if state is not None:
+            state.close()
         try:
-            client.remove_event_handler(h)
+            await client.disconnect()
         except Exception:  # noqa: BLE001
             pass
-    for w in writers:
-        w.close()
-    state.close()
-    try:
-        await client.disconnect()
-    except Exception:  # noqa: BLE001
-        pass
 
 
 async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[str, str]:
@@ -220,30 +225,30 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
         return {}
 
     client = await create_client(cfg)
-    if not await ensure_authorized(client):
-        await client.disconnect()
-        raise RuntimeError(
-            "Не удалось авторизоваться в Telegram. Запустите ещё раз и пройдите "
-            "вход (телефон → код → 2FA)."
-        )
-
-    state = State(cfg.db_path)
-    global_limiter = GlobalLimiter(cfg.global_min_interval)
-    flood_gate = FloodGate()
-    semaphore = asyncio.Semaphore(cfg.max_parallel_bots)
-    manual_answers = load_manual_answers(cfg.root / "manual_answers.json")
-    safety = SafetyFilter(cfg)
-
+    state: State | None = None
     writers: list[TimelineWriter] = []
     crawlers: dict[str, BotCrawler] = {}
     tasks: list[asyncio.Task] = []
     handlers: list = []
-
-    progress_task = asyncio.create_task(
-        _progress_monitor(state, bots, getattr(cfg, "progress_interval_seconds", 3.0))
-    )
+    progress_task: asyncio.Task | None = None
 
     try:
+        if not await ensure_authorized(client):
+            raise RuntimeError(
+                "Не удалось авторизоваться в Telegram. Запустите ещё раз и пройдите "
+                "вход (телефон → код → 2FA)."
+            )
+
+        state = State(cfg.db_path)
+        global_limiter = GlobalLimiter(cfg.global_min_interval)
+        flood_gate = FloodGate()
+        semaphore = asyncio.Semaphore(cfg.max_parallel_bots)
+        manual_answers = load_manual_answers(cfg.root / "manual_answers.json")
+        safety = SafetyFilter(cfg)
+
+        progress_task = asyncio.create_task(
+            _progress_monitor(state, bots, getattr(cfg, "progress_interval_seconds", 3.0))
+        )
         scheduled_bots: list[str] = []
         statuses: dict[str, str] = {}
         for username in bots:

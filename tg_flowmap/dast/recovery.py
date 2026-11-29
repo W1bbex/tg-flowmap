@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from .crawler_helpers import AbortScan, _outcome_event_type, mask_secret
+from .crawler_helpers import AbortScan, _outcome_event_type, mask_secret, select_nav_index
 from .fingerprint import match_button_instance
 
 if TYPE_CHECKING:
@@ -41,7 +41,6 @@ class RecoveryService:
                 m_inst, m_conf, _ = match_button_instance(cand, cur_instances)
                 if m_inst is not None and m_conf >= 0.8:
                     return c.executor.to_button_ref(m_inst, c._current_msg.id)
-                return cand
         return None
 
     async def return_to_screen(
@@ -95,21 +94,30 @@ class RecoveryService:
 
         prev_screen_id = c._current_screen_id
         btn_to_press = c.executor.to_button_ref(matched_inst, c._current_msg.id)
+        if getattr(c, "safety", None) is not None:
+            scr_row = c.state.get_screen(c.bot, prev_screen_id) if prev_screen_id else None
+            scr_txt = (scr_row["text_norm"] or "") if scr_row else ""
+            can_press, block_reason = c.safety.button_verdict(
+                label=btn_to_press.label,
+                button_type=btn_to_press.button_type,
+                screen_text=scr_txt,
+                callback_data=btn_to_press.callback_data,
+                requires_password=btn_to_press.requires_password,
+            )
+            if not can_press:
+                logger.warning(
+                    f"Пропуск возврата по кнопке {btn_to_press.label!r} по live SafetyFilter: {block_reason}"
+                )
+                return False
         outcome = await c.navigator.press_button(btn_to_press, c._current_msg.id)
         c._bump_action()
         if outcome.message is None:
             return False
 
-        ref, _, rowid = await c._observe(
-            outcome.message,
-            _outcome_event_type(outcome.kind),
-            target["depth_min"],
-            None,
-            [],
-            None,
-            None,
-            create_route=False,
-        )
+        nav_res = await c._observe_outcome_messages(outcome, depth=target["depth_min"])
+        if nav_res is None:
+            return False
+        nav_msg, ref, rowid = nav_res
         act_candidates = c.state.actions_for_screen(c.bot, prev_screen_id)
         matched_act = next(
             (a for a in act_candidates if a["row"] == back_btn.row and a["col"] == back_btn.col),
@@ -117,7 +125,7 @@ class RecoveryService:
         )
         rec_action_id = matched_act["action_id"] if matched_act else (btn_to_press.button_fp or "act_back")
         c.graph.record_transition(prev_screen_id, rec_action_id, ref.screen_id, outcome.kind, success=True)
-        c._set_position(ref.screen_id, outcome.message, rowid)
+        c._set_position(ref.screen_id, nav_msg, rowid)
 
         if ref.fingerprint == target["fingerprint"]:
             self._record_local_return(max(0, len(path) + 1 - 1))
@@ -189,16 +197,11 @@ class RecoveryService:
             if outcome.message is None:
                 await c._mark_stale(route_id, action_id, f"шаг {index}: нет ответа на текст")
                 return False
-            ref, _, rowid = await c._observe(
-                outcome.message,
-                _outcome_event_type(outcome.kind),
-                index + 1,
-                None,
-                path[:index],
-                step.get("action"),
-                None,
-                create_route=False,
-            )
+            nav_res = await c._observe_outcome_messages(outcome, depth=index + 1)
+            if nav_res is None:
+                await c._mark_stale(route_id, action_id, f"шаг {index}: нет валидного ответа на текст")
+                return False
+            nav_msg, ref, rowid = nav_res
             if ref.screen_id != expected_screen:
                 await c._mark_stale(
                     route_id,
@@ -206,7 +209,7 @@ class RecoveryService:
                     f"шаг {index}: несовпадение экрана после текста ({ref.screen_id} != {expected_screen})",
                 )
                 return False
-            c._set_position(ref.screen_id, outcome.message, rowid)
+            c._set_position(ref.screen_id, nav_msg, rowid)
             return True
 
         cur_instances = (
@@ -221,6 +224,24 @@ class RecoveryService:
             )
             return False
 
+        if getattr(c, "safety", None) is not None:
+            scr_row = c.state.get_screen(c.bot, c._current_screen_id) if c._current_screen_id else None
+            scr_txt = (scr_row["text_norm"] or "") if scr_row else ""
+            can_press, block_reason = c.safety.button_verdict(
+                label=btn.label,
+                button_type=btn.button_type,
+                screen_text=scr_txt,
+                callback_data=btn.callback_data,
+                requires_password=btn.requires_password,
+            )
+            if not can_press:
+                await c._mark_stale(
+                    route_id,
+                    action_id,
+                    f"шаг {index}: кнопка {btn.label!r} заблокирована live SafetyFilter ({block_reason})",
+                )
+                return False
+
         c._bump_action()
         if btn.button_type == "callback":
             c.metrics.callbacks_pressed += 1
@@ -233,16 +254,11 @@ class RecoveryService:
         if outcome.message is None:
             await c._mark_stale(route_id, action_id, f"шаг {index}: нет ответа на нажатие")
             return False
-        ref, _, rowid = await c._observe(
-            outcome.message,
-            _outcome_event_type(outcome.kind),
-            index + 1,
-            None,
-            path[:index],
-            step.get("action"),
-            step.get("button_fp"),
-            create_route=False,
-        )
+        nav_res = await c._observe_outcome_messages(outcome, depth=index + 1)
+        if nav_res is None:
+            await c._mark_stale(route_id, action_id, f"шаг {index}: нет валидного ответа на нажатие")
+            return False
+        nav_msg, ref, rowid = nav_res
         if ref.screen_id != expected_screen:
             await c._mark_stale(
                 route_id,
@@ -250,7 +266,7 @@ class RecoveryService:
                 f"шаг {index}: несовпадение экрана ({ref.screen_id} != {expected_screen})",
             )
             return False
-        c._set_position(ref.screen_id, outcome.message, rowid)
+        c._set_position(ref.screen_id, nav_msg, rowid)
         return True
 
     async def mark_stale(self, route_id: str | None, action_id: str, why: str) -> None:
@@ -273,40 +289,52 @@ class RecoveryService:
         answer = c.safety.manual_answer(c.manual_answers, c.bot, text or "")
         if not answer:
             return
-        c.state.progress_set(c.bot, once_key, "1")
         route_id = (item or {}).get("route_id")
         base_path = list((item or {}).get("path") or [])
         for r in c.state.routes_all(c.bot):
-            if r["screen_id"] == screen_id:
+            if r["screen_id"] == screen_id and r.get("status") != "stale":
                 base_path = list(r["path"])
                 break
+        from_rowid = c._current_msg_rowid
         outcome = await c.navigator.send_text(answer, why="manual_answer")
         c._bump_action()
         c.metrics.text_answers_sent += 1
         c.state.metric_incr(c.bot, "text_answers_sent", 1)
         if outcome.message is not None:
+            c.state.progress_set(c.bot, once_key, "1")
             masked = f"manual answer: {mask_secret(answer)}"
-            ref, _, rowid = await c._observe(
-                outcome.message,
-                _outcome_event_type(outcome.kind),
-                row["depth_min"] + 1,
-                route_id,
-                base_path,
-                masked,
-                None,
-                create_route=True,
-                entry_extra={"step_type": "text", "text": answer},
-            )
+            msgs = [(_outcome_event_type(outcome.kind), outcome.message)]
+            for kind, m in (getattr(outcome, "extra_messages", None) or []):
+                msgs.append((_outcome_event_type(kind), m))
+            nav_idx = select_nav_index([m for _et, m in msgs])
+            observed = []
+            for i, (et, m) in enumerate(msgs):
+                is_nav = i == nav_idx
+                entry = masked if is_nav else f"{masked} (+{i})"
+                extra = {"step_type": "text", "text": answer} if is_nav else None
+                ref, _created, rowid = await c._observe(
+                    m,
+                    et,
+                    row["depth_min"] + 1,
+                    route_id,
+                    base_path,
+                    entry,
+                    None,
+                    create_route=is_nav,
+                    entry_extra=extra,
+                )
+                observed.append((m, ref, rowid))
+            nav_msg, nav_ref, nav_rowid = observed[nav_idx]
             c.state.add_transition(
                 c.bot,
                 screen_id,
-                ref.screen_id,
+                nav_ref.screen_id,
                 masked,
                 "manual_answer",
                 outcome.kind,
                 None,
                 route_id,
-                None,
-                rowid,
+                from_rowid,
+                nav_rowid,
             )
-            c._set_position(ref.screen_id, outcome.message, rowid)
+            c._set_position(nav_ref.screen_id, nav_msg, nav_rowid)

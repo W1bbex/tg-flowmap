@@ -10,10 +10,15 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_DANGER_WORDS = [
-    "buy", "purchase", "pay", "confirm", "checkout", "deposit", "top up", "topup",
-    "купить", "оплатить", "подтвердить", "пополнить", "оплата", "покупка", "оформить заказ",
-    "delete", "remove", "clear", "reset", "ban", "kick", "wipe", "destroy", "erase",
-    "стереть", "сбросить", "удалить", "забанить", "очистить", "вытереть",
+    "buy", "buying", "bought", "purchase", "purchased", "purchasing",
+    "pay", "paying", "paid", "payment", "confirm", "confirmed", "confirming",
+    "checkout", "deposit", "top up", "topup", "withdraw", "withdrawal", "transfer",
+    "купить", "купите", "куплю", "оплатить", "оплатите", "оплачу", "подтвердить", "подтвердите",
+    "подтверждаю", "пополнить", "пополните", "оплата", "покупка", "оформить заказ", "оформите заказ",
+    "заказать", "закажите", "вывести", "вывод", "выведите", "перевести", "переведите", "перевод",
+    "delete", "deleted", "deleting", "remove", "removed", "removing",
+    "clear", "cleared", "clearing", "reset", "ban", "kick", "wipe", "destroy", "erase",
+    "стереть", "сбросить", "сбросьте", "удалить", "удалите", "забанить", "очистить", "очистите", "вытереть",
 ]
 
 DEFAULT_CHECKOUT_WORDS = [

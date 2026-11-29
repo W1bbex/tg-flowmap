@@ -16,7 +16,7 @@ from typing import Any
 
 from .models import ButtonRef, PressOutcome, ScreenRef
 from .navigation_graph import NavigationGraph
-from .screen_identity import match_button_instance
+from .screen_identity import _extract_field, match_button_instance
 
 
 @dataclass
@@ -56,13 +56,34 @@ class NavigationExecutor:
                 reason=f"button_match_failed (confidence={confidence}, reason={match_reason})",
             )
 
-        # 2. Проверка блокировки по безопасности
-        blocked = getattr(btn_inst, "blocked_reason", None) if not isinstance(btn_inst, dict) else btn_inst.get("blocked_reason")
+        # 2. Проверка блокировки по безопасности (включая актуальный SafetyFilter при resume)
+        blocked = _extract_field(btn_inst, "blocked_reason", None)
         if blocked:
             return StepExecutionResult(
                 success=False,
                 reason=f"button_blocked_by_safety: {blocked}",
             )
+        if self.safety is not None:
+            lbl = _extract_field(btn_inst, "label", "")
+            btype = _extract_field(btn_inst, "button_type", "callback")
+            cb_raw = _extract_field(btn_inst, "callback_data", None)
+            req_pwd = bool(
+                _extract_field(btn_inst, "requires_password", False)
+                or _extract_field(btn_inst, "style_requires_password", False)
+            )
+            scr_txt = getattr(current_msg, "raw_text", None) or getattr(current_msg, "message", "") or ""
+            can_press, safety_reason = self.safety.button_verdict(
+                label=str(lbl or ""),
+                button_type=str(btype or "callback"),
+                screen_text=str(scr_txt),
+                callback_data=cb_raw,
+                requires_password=req_pwd,
+            )
+            if not can_press:
+                return StepExecutionResult(
+                    success=False,
+                    reason=f"button_blocked_by_safety: {safety_reason}",
+                )
 
         # 3. Подготовка ButtonRef для навигатора
         msg_id = getattr(current_msg, "id", 0)

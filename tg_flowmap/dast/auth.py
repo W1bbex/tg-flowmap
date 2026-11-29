@@ -13,14 +13,25 @@ async def create_client(cfg: Config):
     api_id = cfg.api_id or os.getenv("TELEGRAM_API_ID") or os.getenv("API_ID")
     api_hash = cfg.api_hash or os.getenv("TELEGRAM_API_HASH") or os.getenv("API_HASH")
 
-    if not api_id or not api_hash or "PUT_YOUR" in str(api_hash) or "PUT_YOUR" in str(api_id):
+    placeholder_markers = ("PUT_YOUR", "YOUR_TELEGRAM_API_HASH")
+    try:
+        api_id_num = int(api_id) if api_id is not None else 0
+    except (TypeError, ValueError):
+        api_id_num = 0
+
+    if (
+        api_id_num <= 0
+        or not api_hash
+        or any(m in str(api_hash) for m in placeholder_markers)
+        or any(m in str(api_id) for m in placeholder_markers)
+    ):
         raise RuntimeError(
             "API credentials не настроены: укажите api_id и api_hash в config.json "
             "или через переменные окружения TELEGRAM_API_ID / TELEGRAM_API_HASH "
             "(получить на my.telegram.org → API development tools). "
             "См. README.md."
         )
-    return TelegramClient(str(cfg.session_path), int(api_id), str(api_hash))
+    return TelegramClient(str(cfg.session_path), api_id_num, str(api_hash))
 
 
 async def ensure_authorized(client) -> bool:
