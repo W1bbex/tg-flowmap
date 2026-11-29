@@ -510,12 +510,14 @@ const ICON_SYMBOLS = {
     }
 
     // 4. Place Main Tree
-    placeTreeNode(rootId, 0, 0);
-    if (isStartHubPair && nodePositions.has(rootId) && nodePositions.has(hubId)) {
-      nodePositions.get(rootId).x = nodePositions.get(hubId).x;
+    if (rootId) {
+      placeTreeNode(rootId, 0, 0);
+      if (isStartHubPair && nodePositions.has(rootId) && nodePositions.has(hubId)) {
+        nodePositions.get(rootId).x = nodePositions.get(hubId).x;
+      }
     }
 
-    const mainTreeWidth = computeSubtreeWidth(rootId);
+    const mainTreeWidth = rootId ? computeSubtreeWidth(rootId) : 0;
 
     function estimateCardHeight(nodeId) {
       const node = rawData.nodes[nodeId];
@@ -699,6 +701,17 @@ const ICON_SYMBOLS = {
       return maxY;
     }
 
+    function renderEmojiMarkup(dataUrl, altText) {
+      const safeSrc = escapeHtml(dataUrl || "");
+      if (safeSrc.startsWith("data:video/webm")) {
+        return `<video class="tg-premium-emoji" src="${safeSrc}" autoplay loop muted playsinline></video>`;
+      }
+      if (safeSrc.startsWith("data:application/x-tgsticker")) {
+        return `<span class="tg-premium-emoji-fallback" title="${escapeHtml(altText || 'TGS')}">✨</span>`;
+      }
+      return `<img class="tg-premium-emoji" src="${safeSrc}" alt="${escapeHtml(altText || 'emoji')}" />`;
+    }
+
     function formatMessageText(text) {
       if (!text) return "";
       let res = String(text);
@@ -720,8 +733,7 @@ const ICON_SYMBOLS = {
       // Restore cached Telegram premium emojis with verified data URIs
       if (rawData.custom_emojis) {
         res = res.replace(/__TG_EMOJI_(\d+)__/g, (match, id) => {
-          const safeSrc = escapeHtml(rawData.custom_emojis[id] || "");
-          return `<img class="tg-premium-emoji" src="${safeSrc}" alt="emoji" />`;
+          return renderEmojiMarkup(rawData.custom_emojis[id] || "", "emoji");
         });
       }
       return res;

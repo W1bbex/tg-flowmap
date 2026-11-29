@@ -718,7 +718,7 @@
       color: #64748b;
     }
     .hide-orphans .is-orphan-card,
-    .hide-orphans .canvas-zone {
+    .hide-orphans .canvas-zone.zone-handlers {
       display: none !important;
     }
 
@@ -748,3 +748,15 @@
       transition: background 0.15s;
     }
     .hud-btn:hover { background: #334155; }
+    @media (max-width: 768px) {
+      header {
+        height: auto;
+        min-height: 48px;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 8px 12px;
+      }
+      .toolbar-actions {
+        flex-wrap: wrap;
+      }
+    }

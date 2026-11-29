@@ -158,7 +158,11 @@
             if (btnStyle) btnEl.classList.add(btnStyle);
 
             // Dead end
-            const isDead = rawData.edges.some(e => e.from_node_id === nodeId && e.button_text === btn.text && e.status === "dead_end");
+            const isDead = rawData.edges.some(e =>
+              e.from_node_id === nodeId &&
+              e.status === "dead_end" &&
+              (btn.callback_data ? e.callback_data === btn.callback_data : e.button_text === btn.text)
+            );
             if (isDead) {
               btnEl.classList.add("dead-end-btn");
               btnEl.title = `❌ ТУПИК: коллбек '${btn.callback_data}' не найден!`;
@@ -167,7 +171,7 @@
             let iconHtml = "";
             const customEmojiUrl = (rawData.custom_emojis && btn.icon_custom_emoji_id && rawData.custom_emojis[btn.icon_custom_emoji_id]);
             if (customEmojiUrl) {
-              iconHtml = `<img class="tg-premium-emoji" src="${escapeHtml(customEmojiUrl)}" alt="icon" />`;
+              iconHtml = renderEmojiMarkup(customEmojiUrl, "icon");
             } else if (btn.icon_custom_emoji_id && ICON_SYMBOLS[btn.icon_custom_emoji_id]) {
               iconHtml = `<span>${ICON_SYMBOLS[btn.icon_custom_emoji_id]} </span>`;
             } else {
@@ -259,6 +263,7 @@
     // ==========================================
     const renderedEdgePaths = [];
     let showBackEdges = false;
+    let showOrphans = true;
     let tempReturnPath = null;
 
     function isReturnOrCross(edge, fromPos, toPos) {
@@ -311,6 +316,7 @@
         const fromPos = nodePositions.get(edge.from_node_id);
         const toPos = nodePositions.get(edge.to_node_id);
         if (!fromPos || !toPos) continue;
+        if (!showOrphans && (unvisited.includes(edge.from_node_id) || unvisited.includes(edge.to_node_id))) continue;
 
         const isRet = isReturnOrCross(edge, fromPos, toPos);
         if (isRet && !showBackEdges) continue;
@@ -408,7 +414,10 @@
             fromY = fromCardBottom;
           }
 
-          let portEl = fromCard.querySelector(`.card-edge-port[data-btn-id="${btnEl.id}"]`);
+          const escBtnId = (typeof CSS !== "undefined" && typeof CSS.escape === "function")
+            ? CSS.escape(btnEl.id)
+            : String(btnEl.id).replace(/"/g, '\\"');
+          let portEl = fromCard.querySelector(`.card-edge-port[data-btn-id="${escBtnId}"]`);
           if (!portEl) {
             portEl = document.createElement("div");
             portEl.className = `card-edge-port port-${portDirection}`;
@@ -819,11 +828,15 @@
       let matchedCount = 0;
 
       document.querySelectorAll(".tg-card").forEach(c => {
+        const nodeId = c.id.replace(/^card-/, "");
+        if (!showOrphans && unvisited.includes(nodeId)) {
+          c.classList.remove("type-highlighted", "dimmed");
+          return;
+        }
         if (c.dataset.nodeType === type) {
           c.classList.remove("dimmed");
           c.classList.add("type-highlighted");
           matchedCount++;
-          const nodeId = c.id.replace(/^card-/, "");
           const pos = nodePositions.get(nodeId);
           if (pos) {
             minX = Math.min(minX, pos.x);
@@ -862,7 +875,6 @@
     });
 
     // Toggle Orphans
-    let showOrphans = true;
     const btnOrphans = document.getElementById("btn-orphans");
     if (btnOrphans) {
       btnOrphans.addEventListener("click", function() {
