@@ -104,6 +104,15 @@ class State:
     def screens_with_photo_media(self, bot: str) -> set[str]:
         return self.screens.screens_with_photo_media(bot)
 
+    def latest_messages_details_map(self, bot: str) -> dict[str, dict]:
+        return self.screens.latest_messages_details_map(bot)
+
+    def screen_message_versions_map(self, bot: str) -> dict[str, list[dict]]:
+        return self.screens.screen_message_versions_map(bot)
+
+    def screen_media_rows_map(self, bot: str) -> dict[str, list[dict]]:
+        return self.screens.screen_media_rows_map(bot)
+
     def upsert_emoji_document(self, document_id: str, symbol: str | None) -> None:
         self.screens.upsert_emoji_document(document_id, symbol)
 
@@ -152,6 +161,12 @@ class State:
 
     def actions_for_screen(self, bot: str, source_screen_id: str) -> list[dict]:
         return self.actions.actions_for_screen(bot, source_screen_id)
+
+    def actions_all(self, bot: str) -> dict[str, dict]:
+        return self.actions.actions_all(bot)
+
+    def transitions_by_button_rowid(self, bot: str) -> dict[int, dict]:
+        return self.actions.transitions_by_button_rowid(bot)
 
     def unexplored_actions_all(self, bot: str) -> dict[str, list[dict]]:
         return self.actions.unexplored_actions_all(bot)

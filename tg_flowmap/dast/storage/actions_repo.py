@@ -79,8 +79,6 @@ class ActionsRepository:
                 )
                 b.db_id = cur.lastrowid
                 ids.append(b.db_id)
-                if b.custom_emoji_id:
-                    upsert_emoji_in_tx(conn, bot, b.custom_emoji_id, b.message_id, b.label)
         return ids
 
     def buttons_for_screen(self, bot: str, screen_id: str) -> list[ButtonRef]:
@@ -149,7 +147,7 @@ class ActionsRepository:
                     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)
                     ON CONFLICT(bot, source_screen_id, row, col, label_norm, button_type)
                     DO UPDATE SET
-                        action_id=excluded.action_id,
+                        url=excluded.url,
                         blocked_reason=excluded.blocked_reason,
                         style_icon_id=excluded.style_icon_id,
                         style_bg_primary=excluded.style_bg_primary,
@@ -176,6 +174,13 @@ class ActionsRepository:
                         ts,
                     ),
                 )
+                existing_act = conn.execute(
+                    "SELECT action_id FROM stable_actions "
+                    "WHERE bot=? AND source_screen_id=? AND row=? AND col=? AND label_norm=? AND button_type=?",
+                    (bot, screen_id, b.row, b.col, normalize_text(b.label), b.button_type),
+                ).fetchone()
+                effective_act_id = existing_act["action_id"] if existing_act else act_id
+                b.button_fp = effective_act_id
 
                 cur = conn.execute(
                     """
@@ -189,7 +194,7 @@ class ActionsRepository:
                     (
                         bot,
                         message_rowid,
-                        act_id,
+                        effective_act_id,
                         b.row,
                         b.col,
                         b.label,
@@ -241,6 +246,28 @@ class ActionsRepository:
                 (bot, source_screen_id),
             )
         ]
+
+    def actions_all(self, bot: str) -> dict[str, dict]:
+        return {
+            r["action_id"]: dict(r)
+            for r in self._db.query(
+                "SELECT * FROM stable_actions WHERE bot=? ORDER BY source_screen_id, row, col",
+                (bot,),
+            )
+        }
+
+    def transitions_by_button_rowid(self, bot: str) -> dict[int, dict]:
+        rows = self._db.query(
+            "SELECT button_rowid, to_screen, result_type FROM transitions "
+            "WHERE bot=? AND button_rowid IS NOT NULL ORDER BY id DESC",
+            (bot,),
+        )
+        out: dict[int, dict] = {}
+        for r in rows:
+            bid = r["button_rowid"]
+            if bid not in out:
+                out[bid] = {"to_screen": r["to_screen"], "result_type": r["result_type"]}
+        return out
 
     def unexplored_actions_all(self, bot: str) -> dict[str, list[dict]]:
         rows = self._db.query(

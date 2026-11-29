@@ -197,17 +197,6 @@ CREATE TABLE IF NOT EXISTS graph_edges(
   last_success_at TEXT,
   UNIQUE(bot, source_screen_id, action_id, destination_screen_id)
 );
-CREATE TABLE IF NOT EXISTS navigation_plans(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  bot TEXT NOT NULL,
-  target_screen_id TEXT NOT NULL,
-  strategy TEXT NOT NULL,
-  plan_json TEXT NOT NULL,
-  status TEXT DEFAULT 'pending',
-  created_at TEXT,
-  completed_at TEXT,
-  error TEXT
-);
 CREATE TABLE IF NOT EXISTS metrics(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   bot TEXT NOT NULL,
@@ -221,6 +210,7 @@ CREATE INDEX IF NOT EXISTS idx_buttons_screen ON buttons(bot, screen_id);
 CREATE INDEX IF NOT EXISTS idx_trans_from ON transitions(bot, from_screen);
 CREATE INDEX IF NOT EXISTS idx_frontier_status ON frontier(bot, status);
 CREATE INDEX IF NOT EXISTS idx_timeline_bot ON timeline(bot, ts);
+CREATE INDEX IF NOT EXISTS idx_timeline_action_id ON timeline(action_id);
 CREATE INDEX IF NOT EXISTS idx_entities_msg ON entities(message_rowid);
 CREATE INDEX IF NOT EXISTS idx_media_msg ON media(message_rowid);
 CREATE INDEX IF NOT EXISTS idx_routes_screen ON routes(bot, screen_id);

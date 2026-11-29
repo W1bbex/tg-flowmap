@@ -94,7 +94,6 @@ class ScreensRepository:
                 "stable_actions",
                 "button_instances",
                 "graph_edges",
-                "navigation_plans",
                 "metrics",
             ):
                 conn.execute(f"DELETE FROM {table} WHERE bot=?", (username,))
@@ -115,10 +114,15 @@ class ScreensRepository:
     ) -> tuple[int, bool]:
         with self._db.transaction() as conn:
             row = conn.execute(
-                "SELECT id FROM screens WHERE bot=? AND fingerprint=?",
+                "SELECT id, depth_min FROM screens WHERE bot=? AND fingerprint=?",
                 (bot, fingerprint),
             ).fetchone()
             if row:
+                if row["depth_min"] is None or depth < row["depth_min"]:
+                    conn.execute(
+                        "UPDATE screens SET depth_min=? WHERE id=?",
+                        (depth, row["id"]),
+                    )
                 return row["id"], False
             cur = conn.execute(
                 "INSERT INTO screens(bot, screen_id, fingerprint, depth_min, "
@@ -317,6 +321,43 @@ class ScreensRepository:
         )
         return {row["screen_id"] for row in rows if row["screen_id"]}
 
+    def latest_messages_details_map(self, bot: str) -> dict[str, dict]:
+        latest_by_screen: dict[str, dict] = {}
+        for r in self.messages_all(bot):
+            sid = r.get("screen_id")
+            if sid:
+                latest_by_screen[sid] = r
+        return latest_by_screen
+
+    def screen_message_versions_map(self, bot: str) -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = defaultdict(list)
+        for r in self._db.query(
+            "SELECT screen_id, version, event_type, captured_at, raw_text FROM messages "
+            "WHERE bot=? AND screen_id IS NOT NULL ORDER BY id",
+            (bot,),
+        ):
+            out[r["screen_id"]].append(
+                {
+                    "version": r["version"],
+                    "event_type": r["event_type"],
+                    "captured_at": r["captured_at"],
+                    "raw_text": r["raw_text"],
+                }
+            )
+        return dict(out)
+
+    def screen_media_rows_map(self, bot: str) -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = defaultdict(list)
+        for r in self._db.query(
+            "SELECT msg.screen_id AS _sid, m.* FROM media m JOIN messages msg ON msg.id=m.message_rowid "
+            "WHERE msg.bot=? AND msg.screen_id IS NOT NULL",
+            (bot,),
+        ):
+            d = dict(r)
+            sid = d.pop("_sid")
+            out[sid].append(d)
+        return dict(out)
+
     def upsert_emoji_document(self, document_id: str, symbol: str | None) -> None:
         self._db.exec(
             "INSERT INTO emoji_documents(document_id, first_seen_at, example_symbol) "
@@ -346,15 +387,16 @@ class ScreensRepository:
             return []
 
         row_ids = [r["id"] for r in rows]
-        placeholders = ",".join("?" for _ in row_ids)
-
         entities_by_rowid: dict[int, list[dict]] = {}
-        for e in self._db.query(f"SELECT * FROM entities WHERE message_rowid IN ({placeholders})", tuple(row_ids)):
-            entities_by_rowid.setdefault(e["message_rowid"], []).append(dict(e))
-
         media_by_rowid: dict[int, list[dict]] = {}
-        for m in self._db.query(f"SELECT * FROM media WHERE message_rowid IN ({placeholders})", tuple(row_ids)):
-            media_by_rowid.setdefault(m["message_rowid"], []).append(dict(m))
+        chunk_size = 900
+        for i in range(0, len(row_ids), chunk_size):
+            chunk = row_ids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            for e in self._db.query(f"SELECT * FROM entities WHERE message_rowid IN ({placeholders})", tuple(chunk)):
+                entities_by_rowid.setdefault(e["message_rowid"], []).append(dict(e))
+            for m in self._db.query(f"SELECT * FROM media WHERE message_rowid IN ({placeholders})", tuple(chunk)):
+                media_by_rowid.setdefault(m["message_rowid"], []).append(dict(m))
 
         for r in rows:
             r["entities"] = entities_by_rowid.get(r["id"], [])

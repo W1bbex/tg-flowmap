@@ -80,11 +80,12 @@ class NavigationRepository:
 
     def metric_get(self, bot: str, key: str, default: int = 0) -> int:
         row = self._db.query_one("SELECT value FROM metrics WHERE bot=? AND key=?", (bot, key))
-        return int(row["value"]) if row else default
+        val = row["value"] if row else None
+        return int(val) if val is not None else default
 
     def metrics_all(self, bot: str) -> dict[str, int]:
         rows = self._db.query("SELECT key, value FROM metrics WHERE bot=?", (bot,))
-        return {r["key"]: int(r["value"]) for r in rows}
+        return {r["key"]: int(r["value"]) for r in rows if r["value"] is not None}
 
     def upsert_route(
         self,
@@ -173,7 +174,8 @@ class NavigationRepository:
 
     def progress_get(self, bot: str, key: str, default: str = "0") -> str:
         row = self._db.query_one("SELECT value FROM scan_progress WHERE bot=? AND key=?", (bot, key))
-        return row["value"] if row else default
+        val = row["value"] if row else None
+        return str(val) if val is not None else default
 
     def progress_set(self, bot: str, key: str, value: str) -> None:
         self._db.exec(
@@ -185,7 +187,8 @@ class NavigationRepository:
     def progress_incr(self, bot: str, key: str, by: int = 1) -> int:
         with self._db.transaction() as conn:
             row = conn.execute("SELECT value FROM scan_progress WHERE bot=? AND key=?", (bot, key)).fetchone()
-            new = (int(row["value"]) if row else 0) + by
+            cur_val = row["value"] if row else None
+            new = (int(cur_val) if cur_val is not None else 0) + by
             conn.execute(
                 "INSERT INTO scan_progress(bot, key, value) VALUES(?,?,?) "
                 "ON CONFLICT(bot, key) DO UPDATE SET value=excluded.value",

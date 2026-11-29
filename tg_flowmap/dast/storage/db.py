@@ -20,17 +20,22 @@ class Database:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self._tx_depth = 0
         self.conn = sqlite3.connect(
             str(self.db_path), check_same_thread=False, timeout=10.0, isolation_level=None
         )
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA busy_timeout=5000")
-        self.conn.execute("PRAGMA foreign_keys=ON")
-        with self.lock:
-            self.conn.executescript(SCHEMA)
-            self._migrate()
-            self.conn.commit()
+        try:
+            self.conn.row_factory = sqlite3.Row
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA busy_timeout=10000")
+            self.conn.execute("PRAGMA foreign_keys=ON")
+            with self.lock:
+                self.conn.executescript(SCHEMA)
+                self._migrate()
+                self.conn.commit()
+        except BaseException:
+            self.conn.close()
+            raise
 
     def _migrate(self) -> None:
         """Idempotently adds missing columns without modifying existing data."""
@@ -47,6 +52,8 @@ class Database:
 
     def exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self.lock:
+            if self._tx_depth > 0:
+                return self.conn.execute(sql, params)
             try:
                 cur = self.conn.execute(sql, params)
                 self.conn.commit()
@@ -65,13 +72,32 @@ class Database:
 
     @contextmanager
     def transaction(self):
-        """Executes a block inside `BEGIN IMMEDIATE ... COMMIT / ROLLBACK`."""
+        """Executes a block inside `BEGIN IMMEDIATE ... COMMIT / ROLLBACK` with savepoint nesting."""
         with self.lock:
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
-                yield self.conn
-            except BaseException:
-                self.conn.rollback()
-                raise
+            depth = self._tx_depth
+            if depth == 0:
+                self.conn.execute("BEGIN IMMEDIATE")
+                self._tx_depth = 1
+                try:
+                    yield self.conn
+                except BaseException:
+                    self.conn.rollback()
+                    raise
+                else:
+                    self.conn.commit()
+                finally:
+                    self._tx_depth = 0
             else:
-                self.conn.commit()
+                sp_name = f"sp_{depth}"
+                self.conn.execute(f"SAVEPOINT {sp_name}")
+                self._tx_depth = depth + 1
+                try:
+                    yield self.conn
+                except BaseException:
+                    self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                    self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    raise
+                else:
+                    self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                finally:
+                    self._tx_depth = depth
