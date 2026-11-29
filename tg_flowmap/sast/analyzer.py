@@ -53,7 +53,7 @@ class GraphAnalyzer:
         btn_is_back = any(k in btn_text_low for k in ("назад", "back", "«", "‹", "↩"))
         text_target = btn.text.strip()
         cmd_candidate = f"cmd:/{text_target.lstrip('/')}"
-        matched_id = cmd_candidate if cmd_candidate in self.nodes else None
+        matched_id = cmd_candidate if cmd_candidate in self.nodes else self.screen_aliases.get(cmd_candidate)
         if not matched_id:
             for nid, n in self.nodes.items():
                 if hasattr(n, "aliases") and text_target in n.aliases:
@@ -204,35 +204,23 @@ class GraphAnalyzer:
         if exact_id in self.nodes:
             return exact_id, "ok"
 
-        for alias_key in (cb, f"cmd:/{cb}", f"cb:{cb}"):
-            if alias_key in self.screen_aliases:
-                return self.screen_aliases[alias_key], "ok"
-
-        cmd_candidate = f"cmd:/{cb.lstrip('/')}"
-        if cmd_candidate in self.nodes:
-            return cmd_candidate, "ok"
-
+        wildcard_target = None
         for node_id, node in self.nodes.items():
-            if hasattr(node, "aliases") and (cb in node.aliases or f"/{cb}" in node.aliases or f"cb:{cb}" in node.aliases):
+            is_callback = node_id.startswith("cb:")
+            aliases = node.callback_aliases
+            if aliases is None:
+                aliases = node.aliases if is_callback else []
+            if cb in aliases:
                 return node_id, "ok"
 
-        for node_id in self.nodes:
-            if node_id.startswith("cb:") and node_id.endswith("*"):
-                prefix = node_id[3:-1]
-                if prefix and cb.startswith(prefix):
-                    return node_id, "dynamic"
-
-        for sep in (":", "_"):
-            if sep in cb:
-                prefix = cb.split(sep, 1)[0]
-                for cand in (f"cb:{prefix}:*", f"cb:{prefix}{sep}*", f"cb:{prefix}_*", f"cb:{prefix}"):
-                    if cand in self.nodes:
-                        return cand, "dynamic"
-
-        if cb in ("menu", "main", "dashboard"):
-            for hub_id in ("cb:menu", "cmd:/start", "cmd:/menu"):
-                if hub_id in self.nodes:
-                    return hub_id, "ok"
+            patterns = (node_id[3:], *aliases) if is_callback else aliases
+            if wildcard_target is None and any(
+                len(pattern) > 1 and pattern.endswith("*") and cb.startswith(pattern[:-1])
+                for pattern in patterns
+            ):
+                wildcard_target = node_id
+        if wildcard_target is not None:
+            return wildcard_target, "dynamic"
 
         if cb.startswith("$"):
             return f"dynamic:{cb}", "dynamic"

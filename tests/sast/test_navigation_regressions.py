@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
 from tg_flowmap.dast.config import Config
-from tg_flowmap.dast.models import ButtonRef, CallbackResult, PressOutcome
+from tg_flowmap.dast.models import CallbackResult, PressOutcome
 from tg_flowmap.dast.navigation_executor import NavigationExecutor
 from tg_flowmap.dast.safety import SafetyFilter
 from tg_flowmap.dast.screen_identity import match_button_instance
@@ -188,24 +188,18 @@ def test_safety_menu_with_colon_not_requires_input():
     assert is_input_cancel is True
 
 
-def test_resolve_target_matches_registered_command():
-    """Verify _resolve_target resolves buttons with callback_data matching registered commands."""
-    from tg_flowmap.core.models import MessageNode
+def test_reply_keyboard_resolves_command_buttons():
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
     from tg_flowmap.sast.analyzer import GraphAnalyzer
 
+    keyboard = Keyboard(name="reply_menu", rows=[[Button(text="/help")]], keyboard_type="reply")
     nodes = {
-        "cmd:/start": MessageNode(id="cmd:/start", title="Start", text_template="Welcome"),
+        "cmd:/start": MessageNode(id="cmd:/start", title="Start", keyboard=keyboard),
         "cmd:/help": MessageNode(id="cmd:/help", title="Help", text_template="Help text"),
     }
-    analyzer = GraphAnalyzer(nodes=nodes, keyboards={})
+    bot_map = GraphAnalyzer(nodes=nodes, keyboards={}).build_map()
 
-    target_start, status_start = analyzer._resolve_target("start")
-    assert target_start == "cmd:/start"
-    assert status_start == "ok"
-
-    target_slash_help, status_help = analyzer._resolve_target("/help")
-    assert target_slash_help == "cmd:/help"
-    assert status_help == "ok"
+    assert [(edge.to_node_id, edge.status) for edge in bot_map.edges] == [("cmd:/help", "ok")]
 
 
 def test_consolidate_preserves_source_keyboard():

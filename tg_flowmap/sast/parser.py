@@ -266,6 +266,7 @@ class AstParser(
         kb_ref: Optional[str],
         inline_kb: Optional[Keyboard] = None,
         aliases: Optional[List[str]] = None,
+        callback_aliases: Optional[List[str]] = None,
     ) -> None:
         node = MessageNode(
             id=node_id,
@@ -276,6 +277,7 @@ class AstParser(
             trigger_type=trigger_type,
             trigger_pattern=trigger_pattern,
             aliases=aliases or [],
+            callback_aliases=callback_aliases if callback_aliases is not None else [],
         )
 
         if text_template:

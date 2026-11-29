@@ -66,6 +66,7 @@ class MessageNode:
     node_type: str = "message"  # "command", "message", "callback", "popup"
     is_alert: bool = False
     popup_text: Optional[str] = None
+    callback_aliases: Optional[List[str]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {

@@ -370,6 +370,10 @@ class RouteExtractorMixin:
             kb_ref=kb_ref,
             inline_kb=inline_kb,
             aliases=aliases,
+            callback_aliases=[
+                key for key, kind in route_keys
+                if kind == "callback" and (key, kind) != (canonical_key, trigger_type)
+            ],
         )
 
     def _extract_route_conditions(self, test_node: ast.AST) -> List[Tuple[str, str]]:
