@@ -157,7 +157,7 @@ def fetch_custom_emojis(
     cache_path.mkdir(parents=True, exist_ok=True)
 
     result_map: Dict[str, str] = {}
-    missing_ids: Set[str] = set()
+    missing_ids: set[str] = set()
     for eid in emoji_ids:
         eid_str = str(eid).strip()
         if not eid_str:
