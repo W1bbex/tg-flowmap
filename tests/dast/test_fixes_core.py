@@ -407,10 +407,13 @@ def test_manual_answer_not_repeated_and_replay_text_step(cfg, state, tmp_path):
     manual = {BOT: {"screens": [
         {"match": "Введите код:", "match_type": "exact", "answer": "12345"}]}}
     writer = TimelineWriter(tmp_path / "manual.jsonl")
-    logger = ActionLogger(state, writer)
-    crawler = BotCrawler(cfg, state, logger, SafetyFilter(cfg), nav,
-                         manual, BOT, media_dir=tmp_path / "media")
-    status = asyncio.run(crawler.run())
+    try:
+        logger = ActionLogger(state, writer)
+        crawler = BotCrawler(cfg, state, logger, SafetyFilter(cfg), nav,
+                             manual, BOT, media_dir=tmp_path / "media")
+        status = asyncio.run(crawler.run())
+    finally:
+        writer.close()
     assert status == "done"
 
     # Ответ отправлен конечное число раз: начальный + replay текстовых шагов
@@ -447,10 +450,13 @@ def test_manual_answer_masked_in_reports(cfg, state, tmp_path):
     manual = {BOT: {"screens": [
         {"match": "Введите код:", "match_type": "exact", "answer": secret}]}}
     writer = TimelineWriter(tmp_path / "m2.jsonl")
-    logger = ActionLogger(state, writer)
-    crawler = BotCrawler(cfg, state, logger, SafetyFilter(cfg), nav,
-                         manual, BOT, media_dir=tmp_path / "media")
-    asyncio.run(crawler.run())
+    try:
+        logger = ActionLogger(state, writer)
+        crawler = BotCrawler(cfg, state, logger, SafetyFilter(cfg), nav,
+                             manual, BOT, media_dir=tmp_path / "media")
+        asyncio.run(crawler.run())
+    finally:
+        writer.close()
 
     report = build_report_md(cfg, state, BOT)
     assert secret not in report

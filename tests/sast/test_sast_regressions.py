@@ -215,3 +215,171 @@ def test_parse_file_records_oserror_in_skipped_files(tmp_path: Path):
     parser.parse_file(non_existent)
     assert len(parser.skipped_files) == 1
     assert parser.skipped_files[0][0] == non_existent
+
+
+def test_sast_dynamic_calls_inline_empty_switch_and_chained_reassignment(tmp_path: Path):
+    bot_code = """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+@router.message(Command("start", "help"))
+async def cmd_entry(msg):
+    prefix = "item"
+    prefix = prefix + ":view"
+    b = InlineKeyboardBuilder()
+    b.button(text="Dynamic", callback_data=str(uid))
+    b.button(text="Share", switch_inline_query="")
+    b.button(text="Em", callback_data=prefix, icon_custom_emoji_id=str(emoji_id))
+    await msg.answer("Hi", reply_markup=b.as_markup())
+
+@router.callback_query(StateFilter(Form.waiting_name))
+async def state_only_handler(call):
+    await call.answer("ok")
+"""
+    f = tmp_path / "bot.py"
+    f.write_text(bot_code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(f)
+    analyzer = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        screen_aliases=parser.screen_aliases,
+        hub_return_nodes=parser.hub_return_nodes,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+        skipped_files=parser.skipped_files,
+    )
+    bot_map = analyzer.build_map()
+
+    assert "cmd:/start" in parser.nodes
+    assert "cmd:/help" in parser.nodes
+    assert "cb:state_only_handler" not in parser.nodes
+    issue_types = {i.issue_type for i in bot_map.issues}
+    assert "null_emoji" not in issue_types
+    assert "invalid_button" not in issue_types
+    start_btns = bot_map.nodes["cmd:/start"].keyboard.all_buttons()
+    assert start_btns[2].callback_data == "item:view"
+    assert start_btns[1].switch_inline_query == ""
+
+
+def test_sast_specialize_preserves_button_capabilities_and_module_isolation(tmp_path: Path):
+    (tmp_path / "admin").mkdir()
+    (tmp_path / "user").mkdir()
+    (tmp_path / "admin" / "handlers.py").write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+TAG = "admin_tag"
+
+def build_kb(prefix="def_admin"):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="App", callback_data=f"{prefix}:ok", web_app="https://app.example"),
+        InlineKeyboardButton(text="Pay", callback_data=f"{prefix}:pay", pay=True),
+    ]])
+
+@router.callback_query(F.data.in_(("adm_go", "adm_alt")))
+async def admin_cb(call):
+    kb: InlineKeyboardMarkup = build_kb("shop")
+    await call.message.answer(TAG, reply_markup=kb)
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "user" / "handlers.py").write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+TAG = "user_tag"
+
+def build_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Home", callback_data="user_home"),
+    ]])
+
+@router.callback_query(F.data == "usr_go")
+async def user_cb(call):
+    await call.message.answer(TAG, reply_markup=build_kb())
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    assert parser.nodes["cb:adm_go"].text_template == "admin_tag"
+    assert parser.nodes["cb:adm_alt"].keyboard is not None
+    assert parser.nodes["cb:usr_go"].text_template == "user_tag"
+    adm_btns = parser.nodes["cb:adm_go"].keyboard.all_buttons()
+    assert adm_btns[0].callback_data == "shop:ok"
+    assert adm_btns[0].web_app == "https://app.example"
+    assert adm_btns[1].pay is True
+    usr_btns = parser.nodes["cb:usr_go"].keyboard.all_buttons()
+    assert usr_btns[0].callback_data == "user_home"
+    assert len(list(parser.keyboards.values())) >= 3
+
+
+def test_html_visualizer_escapes_html_script_breakout(tmp_path: Path):
+    from tg_flowmap.core.models import BotMap
+    from tg_flowmap.visualizer.html_builder import HtmlVisualizer
+
+    node = MessageNode(id="cmd:/start", title="<!-- <script>alert(1)</script> & test")
+    bmap = BotMap(nodes={"cmd:/start": node})
+    out = tmp_path / "map.html"
+    HtmlVisualizer(bmap).render(out)
+    html_text = out.read_text(encoding="utf-8")
+    assert "\\u003cscript\\u003e" in html_text
+    assert "\\u0026" in html_text
+
+
+def test_route_extractor_ignores_unresolved_dollar_constants(tmp_path: Path):
+    (tmp_path / "bot.py").write_text(
+        """
+@router.callback_query()
+async def legacy_router(call):
+    if call.data == UNKNOWN_CONST:
+        await call.message.answer("A")
+    if call.data.startswith(UNKNOWN_PREFIX):
+        await call.message.answer("B")
+    match call.data:
+        case UNKNOWN_CASE:
+            await call.message.answer("C")
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    assert not any(nid.startswith("cb:$") for nid in parser.nodes)
+
+
+def test_message_decorator_with_callback_text_not_classified_as_callback(tmp_path: Path):
+    (tmp_path / "msg.py").write_text(
+        """
+@dp.message(F.text == "press_callback")
+async def on_text(message):
+    await message.answer("Handled message")
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    assert not any(nid.startswith("cb:") for nid in parser.nodes)
+
+
+def test_dispatch_parser_skips_chat_id_and_channel_in_send_message(tmp_path: Path):
+    (tmp_path / "notify.py").write_text(
+        """
+@router.message(Command("notify"))
+async def cmd_notify(message, bot):
+    await bot.send_message("@mychannel", "Реальный текст")
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    assert parser.nodes["cmd:/notify"].text_template == "Реальный текст"
+
+
+def test_evaluator_int_and_float_return_none_on_invalid_literal():
+    from tg_flowmap.sast.evaluator import evaluate_ast_node
+
+    assert evaluate_ast_node(ast.parse('int("abc")').body[0].value, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('float("xyz")').body[0].value, {}, {}) is None

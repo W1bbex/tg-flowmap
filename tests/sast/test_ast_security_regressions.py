@@ -154,8 +154,9 @@ def test_html_script_tag_escaping():
         vis = HtmlVisualizer(bot_map)
         vis.render(out_html)
         content = out_html.read_text(encoding="utf-8")
-        # Ensure raw </script> is NOT inside rawData script block
-        assert "<\\/script>" in content
+        # Ensure raw </script> / <!-- are escaped inside rawData JSON block
+        assert "\\u003c/script\\u003e" in content
+        assert "Dangerous content: </script>" not in content
     finally:
         out_html.unlink(missing_ok=True)
 

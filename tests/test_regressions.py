@@ -569,3 +569,100 @@ def test_tl_serial_clean_handles_cycles():
     assert "$cycle" in cleaned["self"]
 
 
+def test_core_compare_norm_comparator_reports_and_logging(tmp_path: Path, monkeypatch):
+    from tg_flowmap.core.compare_loader import load_target_data
+    from tg_flowmap.core.env import load_env_token
+    from tg_flowmap.core.models import BotMap, MessageNode
+    from tg_flowmap.dast.html_render import _safe_href
+    from tg_flowmap.dast.logging_setup import setup_logging
+    from tg_flowmap.dast.report_formatters import format_report_markdown
+
+    # 1. load_target_data handles @CamelCase and t.me/CamelCase URL
+    bot_out = tmp_path / "output" / "camel_bot"
+    bot_out.mkdir(parents=True)
+    (bot_out / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "s1", "text_normalized": "Hi", "buttons": [{"label": "Go"}]}], "edges": []}),
+        encoding="utf-8",
+    )
+    loaded = load_target_data("https://t.me/Camel_Bot", tmp_path / "output")
+    assert loaded is not None and loaded["metrics"]["screens_count"] == 1
+
+    # 2. BotComparator distinguishes DAST list-nodes graph.json and exports BotMap screens
+    bmap = BotMap(nodes={"s0": MessageNode(id="s0", title="Home")})
+    comp = BotComparator("MyBot", bmap, "DastBot", {"nodes": [{"id": "s1", "buttons": [{"label": "B1"}]}], "edges": []})
+    exported = comp.export(tmp_path / "cmp")
+    assert "Home" in exported["llm_prompt"].read_text(encoding="utf-8")
+    assert "| Всего экранов в структуре | 1 | 1 |" in exported["comparison"].read_text(encoding="utf-8")
+
+    # 3. Mermaid escaping & Markdown fence hardening
+    mmd = _render_map_mmd(
+        "@bot\nevil",
+        [{"id": "s0", "text_norm": "a\\b <tag>"}],
+        [{"source": "s0", "target": "s1", "label": "   ", "result_type": "edit"}],
+    )
+    assert "\nevil" not in mmd.splitlines()[1]
+    assert "(tag)" in mmd
+    assert '-->|"go"|' in mmd
+
+    md_report = format_report_markdown(
+        bot="@test",
+        screens=[{"id": 1, "screen_id": "s0", "depth_min": 0, "requires_input": False}],
+        transitions=[],
+        routes=[],
+        buttons=[],
+        texts={"s0": "Code:\n```\nprint(1)\n```"},
+        metrics={},
+        actions_total=0,
+        starts_total=1,
+        premium_by_screen={},
+        versions_by_screen={},
+        media_by_screen={},
+        price_re=Config().compiled_price(),
+    )
+    assert "````" in md_report
+
+    # 4. _safe_href implicit https & target .env priority
+    assert _safe_href("t.me/my_bot", allow_implicit_https=True) == "https://t.me/my_bot"
+    assert _safe_href("javascript:alert(1)", allow_implicit_https=True) == "#"
+
+    proj = tmp_path / "proj"
+    cwd_dir = tmp_path / "cwd"
+    proj.mkdir()
+    cwd_dir.mkdir()
+    (cwd_dir / ".env").write_text("BOT_TOKEN=111:cwd\n", encoding="utf-8")
+    (proj / ".env").write_text("BOT_TOKEN=222:proj\n", encoding="utf-8")
+    monkeypatch.delenv("BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.chdir(cwd_dir)
+    assert load_env_token(proj) == "222:proj"
+
+    # 5. setup_logging idempotence (closes added handlers cleanly afterwards)
+    log_dir = tmp_path / "logs"
+    import logging
+    tl_log = logging.getLogger("telethon")
+    before_count = len(tl_log.handlers)
+    setup_logging(log_dir=log_dir)
+    setup_logging(log_dir=log_dir)
+    assert len(tl_log.handlers) == before_count + 1
+    for h in list(tl_log.handlers):
+        if Path(getattr(h, "baseFilename", "")).parent == log_dir:
+            tl_log.removeHandler(h)
+            logging.getLogger().removeHandler(h)
+            h.close()
+
+
+def test_comparator_does_not_fabricate_max_depth():
+    from tg_flowmap.core.comparator import BotComparator
+    from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
+
+    metrics = BotComparator.extract_metrics_from_dast({})
+    assert metrics["max_depth"] is None
+
+    graph_metrics = BotComparator._extract_metrics_from_dast_graph({"nodes": [], "edges": []})
+    assert graph_metrics["max_depth"] is None
+
+    prompt = generate_llm_benchmark_prompt("BotA", metrics, "BotB", graph_metrics)
+    assert "не измерено" in prompt
+    assert "| Глубина каталога | 8" not in prompt
+
+
