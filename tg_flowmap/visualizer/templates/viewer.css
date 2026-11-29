@@ -470,17 +470,6 @@
       line-height: 1.4;
     }
 
-    .start-entry-badge {
-      margin: 8px 12px 14px 12px;
-      padding: 10px 12px;
-      background: rgba(234, 179, 8, 0.08);
-      border: 1px dashed rgba(234, 179, 8, 0.35);
-      border-radius: 8px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
     .tg-card.highlighted, .tg-card.type-highlighted {
       border-color: var(--accent) !important;
       box-shadow: 0 0 0 2px var(--accent), 0 10px 30px rgba(56, 189, 248, 0.4) !important;

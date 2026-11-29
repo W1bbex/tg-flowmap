@@ -74,24 +74,7 @@
       card.appendChild(header);
 
       // Message Body / Custom Box Mockup
-      const isStartHub = (isStartHubPair && nodeId === rootId);
-      if (isStartHub) {
-        const body = document.createElement("div");
-        body.className = "tg-card-body";
-        body.innerHTML = formatMessageText(node.text_template || "<i>(Точка входа)</i>");
-        card.appendChild(body);
-
-        const badge = document.createElement("div");
-        badge.className = "start-entry-badge";
-        badge.innerHTML = `
-          <div style="font-size:11px; color:#cbd5e1; font-weight:600;">⚡ Точка входа в бота:</div>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <code style="background:rgba(234, 179, 8, 0.2); color:#facc15; border:1px solid rgba(234, 179, 8, 0.4); padding:3px 8px; border-radius:4px; font-weight:700;">/start</code>
-            <span style="font-size:11px; color:#94a3b8;">➔ открывает Главное меню</span>
-          </div>
-        `;
-        card.appendChild(badge);
-      } else if (nodeType === "popup") {
+      if (nodeType === "popup") {
         const body = document.createElement("div");
         body.className = "tg-card-body";
         body.innerHTML = `
@@ -267,7 +250,7 @@
     let tempReturnPath = null;
 
     function isReturnOrCross(edge, fromPos, toPos) {
-      if (edge.is_back) return true;
+      if (edge.is_back && edge.from_node_id !== "cmd:/start") return true;
       if (toPos.y <= fromPos.y) return true;
       const fromRoot = nodeToRoot.get(edge.from_node_id);
       const toRoot = nodeToRoot.get(edge.to_node_id);
@@ -301,15 +284,9 @@
       svgLayer.style.width = worldW + "px";
       svgLayer.style.height = worldH + "px";
 
-      // Special entry connector: /start -> cb:menu
-      if (isStartHubPair) {
-        drawDirectArrow(rootId, hubId, "Запуск бота", "/start", "#10b981", false);
-      }
-
       // Group edges by (from_node_id, to_node_id, is_back) to eliminate duplicate fans
       const bundles = new Map();
       for (const edge of rawData.edges) {
-        if (isStartHubPair && edge.from_node_id === rootId) continue;
         if (edge.from_node_id === edge.to_node_id) continue;
         if (UTILITY_TARGETS.has(edge.to_node_id)) continue;
 
@@ -517,67 +494,6 @@
 
           labelsContainer.appendChild(pill);
         }
-      }
-    }
-
-    function drawDirectArrow(fromId, toId, text, cb, color, isBack) {
-      const edgesGroup = document.getElementById("edges-group");
-      if (!edgesGroup) return;
-      const fromPos = nodePositions.get(fromId);
-      const toPos = nodePositions.get(toId);
-      const fromCard = nodeElements.get(fromId);
-      const toCard = nodeElements.get(toId);
-      if (!fromPos || !toPos || !fromCard || !toCard) return;
-
-      const fromH = fromCard.offsetHeight || CARD_H;
-      const fromX = fromPos.x + CARD_W / 2;
-      const fromY = fromPos.y + fromH;
-      const toX = toPos.x + CARD_W / 2;
-      const toY = toPos.y;
-
-      let portEl = fromCard.querySelector(".card-edge-port.port-down");
-      if (!portEl) {
-        portEl = document.createElement("div");
-        portEl.className = "card-edge-port port-down";
-        portEl.style.color = color;
-        portEl.style.backgroundColor = color;
-        portEl.style.left = "50%";
-        fromCard.appendChild(portEl);
-      }
-      const topPort = toCard.querySelector(".card-top-port");
-      if (topPort) {
-        topPort.style.backgroundColor = color;
-        topPort.style.color = color;
-      }
-
-      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      const d = `M ${fromX} ${fromY} C ${fromX} ${fromY + 50}, ${toX} ${toY - 50}, ${toX} ${toY}`;
-      path.setAttribute("d", d);
-      path.setAttribute("class", "flow-edge");
-      path.setAttribute("stroke", color);
-      path.setAttribute("stroke-width", "3.2");
-      path.setAttribute("fill", "none");
-      path.setAttribute("marker-end", "url(#arrow-green)");
-      path.dataset.from = fromId;
-      path.dataset.to = toId;
-      path.dataset.btn = text;
-      edgesGroup.appendChild(path);
-      renderedEdgePaths.push(path);
-
-      if (showLabels) {
-        const pill = document.createElement("div");
-        pill.className = "edge-label-pill";
-        pill.style.left = `${(fromX + toX) / 2}px`;
-        pill.style.top = `${(fromY + toY) / 2}px`;
-        pill.style.borderColor = color;
-        pill.innerHTML = `<span style="color:${color}">${escapeHtml(text)}</span> <code>${escapeHtml(cb)}</code>`;
-        pill.addEventListener("mouseenter", () => highlightEdgeBranch(fromId, text));
-        pill.addEventListener("mouseleave", () => resetEdgeHighlights());
-        pill.addEventListener("click", () => {
-          pulseEdgeBranch(fromId, toId, text);
-          focusOnCard(toId, 700);
-        });
-        labelsContainer.appendChild(pill);
       }
     }
 

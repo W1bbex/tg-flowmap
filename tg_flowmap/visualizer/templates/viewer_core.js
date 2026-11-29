@@ -229,7 +229,6 @@ const ICON_SYMBOLS = {
 
     const rootId = rawData.nodes["cmd:/start"] ? "cmd:/start" : (rawData.nodes["cb:menu"] ? "cb:menu" : Object.keys(rawData.nodes)[0]);
     const hubId = rawData.nodes["cb:menu"] ? "cb:menu" : rootId;
-    const isStartHubPair = (rootId === "cmd:/start" && hubId === "cb:menu" && rootId !== hubId);
 
     // ==========================================
     // UTILITY / SYSTEM TARGETS DEFINITION
@@ -259,25 +258,15 @@ const ICON_SYMBOLS = {
       forwardEdgesMap.set(id, []);
     }
 
-    if (isStartHubPair) {
-      forwardEdgesMap.get(rootId).push(hubId);
-    }
-
     for (const edge of rawData.edges) {
-      if (edge.is_back) continue;
+      if (edge.is_back && edge.from_node_id !== "cmd:/start") continue;
       if (edge.from_node_id === edge.to_node_id) continue;
-      if (isStartHubPair && edge.from_node_id === rootId) continue;
-      if (edge.from_node_id === rootId && edge.to_node_id === hubId) continue;
       if (UTILITY_TARGETS.has(edge.to_node_id)) continue;
 
       const list = forwardEdgesMap.get(edge.from_node_id);
       if (list && !list.includes(edge.to_node_id) && rawData.nodes[edge.to_node_id]) {
         list.push(edge.to_node_id);
       }
-    }
-
-    if (isStartHubPair) {
-      forwardEdgesMap.set(rootId, [hubId]);
     }
 
     function getChildCategory(parentId, childId) {
@@ -512,9 +501,6 @@ const ICON_SYMBOLS = {
     // 4. Place Main Tree
     if (rootId) {
       placeTreeNode(rootId, 0, 0);
-      if (isStartHubPair && nodePositions.has(rootId) && nodePositions.has(hubId)) {
-        nodePositions.get(rootId).x = nodePositions.get(hubId).x;
-      }
     }
 
     const mainTreeWidth = rootId ? computeSubtreeWidth(rootId) : 0;
