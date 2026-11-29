@@ -1,7 +1,7 @@
 import ast
 from pathlib import Path
 import pytest
-from run import clean_input_path
+from tg_flowmap.launcher.actions import clean_input_path
 from tg_flowmap.sast.parser import AstParser
 from tg_flowmap.sast.analyzer import GraphAnalyzer
 from tg_flowmap.core.models import Button, MessageNode

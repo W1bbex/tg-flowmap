@@ -1,0 +1,56 @@
+"""Формирование Markdown-отчёта по результатам статического анализа (SAST)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from tg_flowmap.core.models import BotMap
+
+
+def build_sast_markdown_report(bot_map: BotMap, target_path: Path) -> str:
+    """Формирует текстовый Markdown-отчёт о графе экранов и найденных дефектах."""
+    stats = bot_map.stats
+    name = target_path.name
+    lines = [
+        f"# 🧭 TG-FLOWMAP SAST Report: {name}",
+        "",
+        f"- **Путь:** `{target_path.resolve()}`",
+        f"- **Всего экранов:** {stats.get('total_nodes', 0)}",
+        f"- **Всего переходов / связей:** {stats.get('total_edges', 0)}",
+        f"- **Тупиков (Dead-end):** {stats.get('dead_ends', 0)}",
+        f"- **Ошибок эмодзи:** {stats.get('broken_emojis', 0)}",
+        f"- **Экранов без кнопки «Назад»:** {stats.get('missing_backs', 0)}",
+        f"- **Скрытых команд (Orphan Commands):** {stats.get('orphan_commands', 0)}",
+        "",
+        "---",
+        "",
+        "## 🔍 Найденные дефекты и предупреждения",
+        "",
+    ]
+    if bot_map.issues:
+        for idx, issue in enumerate(bot_map.issues, 1):
+            icon = "❌" if issue.severity == "error" else "⚠️" if issue.severity == "warning" else "ℹ️"
+            src_info = ""
+            if issue.source_file:
+                p = Path(issue.source_file).name
+                line = f":{issue.line_number}" if issue.line_number else ""
+                src_info = f" *({p}{line})*"
+            lines.append(f"{idx}. {icon} **[{issue.issue_type.upper()}]** {issue.message}{src_info}")
+    else:
+        lines.append("✅ *Дефектов и тупиков в навигации не обнаружено.*")
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "## 🗺️ Зарегистрированные экраны и клавиатуры",
+        "",
+    ])
+    for node_id, node in sorted(bot_map.nodes.items(), key=lambda x: x[0]):
+        btns = []
+        if node.keyboard:
+            btns = [b.text for b in node.keyboard.all_buttons()]
+        btn_str = ", ".join(f"`{b}`" for b in btns) if btns else "*(без кнопок)*"
+        lines.append(f"- **`{node_id}`** ({node.title or 'screen'}): кнопки -> {btn_str}")
+
+    return "\n".join(lines)

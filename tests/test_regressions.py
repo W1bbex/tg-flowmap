@@ -28,7 +28,7 @@ from tg_flowmap.sast.analyzer import GraphAnalyzer
 from tg_flowmap.sast.emoji import fetch_custom_emojis, load_cached_emoji
 from tg_flowmap.sast.builder_utils import unwind_call_chain
 from tg_flowmap.sast.parser import AstParser
-import run
+from tg_flowmap.launcher import config_wizard, ui
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
@@ -36,9 +36,9 @@ def test_wizard_opens_requested_template_and_reads_edited_settings(tmp_path, mon
     """Run the template branch while replacing only console input and the editor."""
     cfg_path = tmp_path / "chosen-config.json"
     answers = iter(["2", ""])
-    monkeypatch.setattr(run, "is_interactive", lambda: False)
-    monkeypatch.setattr(run, "SCRIPT_DIR", tmp_path)
-    monkeypatch.setattr(run.sys, "platform", platform)
+    monkeypatch.setattr(config_wizard, "is_interactive", lambda: False)
+    monkeypatch.setattr(config_wizard, "SCRIPT_DIR", tmp_path)
+    monkeypatch.setattr(ui.sys, "platform", platform)
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
 
     def edit_config(path):
@@ -51,14 +51,14 @@ def test_wizard_opens_requested_template_and_reads_edited_settings(tmp_path, mon
 
     if platform == "win32":
         editor = MagicMock(side_effect=edit_config)
-        monkeypatch.setattr(run.os, "startfile", editor, raising=False)
+        monkeypatch.setattr(ui.os, "startfile", editor, raising=False)
         expected = cfg_path
     else:
         editor = MagicMock(side_effect=lambda command: edit_config(command[-1]))
-        monkeypatch.setattr(run.subprocess, "Popen", editor)
+        monkeypatch.setattr(ui.subprocess, "Popen", editor)
         expected = ["open" if platform == "darwin" else "xdg-open", str(cfg_path)]
 
-    assert run.run_telegram_config_wizard(cfg_path) is True
+    assert config_wizard.run_telegram_config_wizard(cfg_path) is True
     editor.assert_called_once_with(expected)
     assert json.loads(cfg_path.read_text(encoding="utf-8"))["api_id"] == 12345678
 

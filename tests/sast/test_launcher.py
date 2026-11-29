@@ -2,12 +2,14 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
-from run import (
+from run import main
+from tg_flowmap.launcher.actions import (
     clean_input_path,
     execute_sast_scan,
     interactive_menu,
+)
+from tg_flowmap.launcher.config_wizard import (
     is_telethon_configured,
-    main,
     run_telegram_config_wizard,
 )
 
@@ -51,7 +53,7 @@ def test_interactive_menu_exit():
 
 
 def test_interactive_menu_demo():
-    with patch("builtins.input", side_effect=["4", "0"]), patch("run.handle_demo_action") as mock_demo:
+    with patch("builtins.input", side_effect=["4", "0"]), patch("tg_flowmap.launcher.actions.handle_demo_action") as mock_demo:
         interactive_menu()
         mock_demo.assert_called_once()
 

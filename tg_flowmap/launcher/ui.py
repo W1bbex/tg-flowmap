@@ -1,0 +1,119 @@
+"""Вспомогательные функции консольного UI, путей и открытия файлов для launcher."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import webbrowser
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent.parent.parent
+
+try:
+    from rich.console import Console
+    import questionary
+    from questionary import Choice, Separator, Style
+
+    HAS_RICH_UI = True
+    console = Console(legacy_windows=False)
+    CUSTOM_STYLE = Style([
+        ("qmark", "fg:#00d7d7 bold"),
+        ("question", "bold"),
+        ("answer", "fg:#00ff88 bold"),
+        ("pointer", "fg:#00d7d7 bold"),
+        ("highlighted", "fg:#00d7d7 bold"),
+        ("selected", "fg:#00ff88"),
+        ("separator", "fg:#555555"),
+        ("instruction", "fg:#777777 italic"),
+        ("text", ""),
+        ("disabled", "fg:#555555 italic"),
+    ])
+except ImportError:
+    HAS_RICH_UI = False
+    console = None
+    questionary = None
+    Choice = None
+    Separator = None
+    CUSTOM_STYLE = None
+
+
+def setup_console_utf8() -> None:
+    """Настраивает UTF-8 вывод для Windows-консоли."""
+    if sys.platform != "win32":
+        return
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+
+def is_interactive() -> bool:
+    """Возвращает True, если stdin/stdout являются интерактивным TTY и доступен Rich UI."""
+    return sys.stdin.isatty() and sys.stdout.isatty() and HAS_RICH_UI
+
+
+def clean_input_path(raw: str) -> Path | None:
+    """Очищает введённый пользователем путь (кавычки, пробелы, drag-and-drop)."""
+    text = raw.strip().strip('"').strip("'")
+    if not text:
+        return None
+
+    def _safe_exists(candidate: Path) -> bool:
+        try:
+            return candidate.exists()
+        except OSError:
+            return False
+
+    try:
+        p = Path(text).expanduser()
+        if _safe_exists(p):
+            return p.resolve()
+        cwd_p = (Path.cwd() / text).resolve()
+        if _safe_exists(cwd_p):
+            return cwd_p
+        script_p = (SCRIPT_DIR / text).resolve()
+        if _safe_exists(script_p):
+            return script_p
+    except OSError:
+        return None
+    return None
+
+
+def open_in_browser(html_path: Path) -> None:
+    """Открывает сгенерированную HTML-карту в системном браузере."""
+    if not html_path.exists():
+        return
+    if HAS_RICH_UI:
+        console.print(f"\n🌐 [bold green]Интерактивная карта открыта в браузере:[/bold green] [cyan]{html_path.resolve()}[/cyan]")
+    else:
+        print(f"\n🌐 Интерактивная карта: {html_path.resolve()}")
+    try:
+        webbrowser.open(html_path.resolve().as_uri())
+    except Exception as e:
+        msg = f"[!] Не удалось открыть браузер автоматически: {e}\n    Откройте файл вручную: {html_path.resolve()}"
+        if HAS_RICH_UI:
+            console.print(f"[yellow]{msg}[/yellow]")
+        else:
+            print(msg)
+
+
+def open_path_in_editor(target_path: Path) -> None:
+    """Открывает файл в редакторе ОС по умолчанию."""
+    if sys.platform == "win32":
+        os.startfile(target_path)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target_path)])
+    else:
+        subprocess.Popen(["xdg-open", str(target_path)])
+
+
+def wait_for_exit() -> None:
+    """Приостанавливает завершение интерактивного окна до нажатия Enter."""
+    if not sys.stdin.isatty():
+        return
+    try:
+        input("\nНажмите Enter для завершения...")
+    except (KeyboardInterrupt, EOFError, Exception):
+        pass

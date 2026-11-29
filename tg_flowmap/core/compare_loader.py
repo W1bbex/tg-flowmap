@@ -1,0 +1,87 @@
+"""Загрузка и нормализация данных SAST/DAST-источников для режима сравнения."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+from tg_flowmap.core.comparator import BotComparator
+from tg_flowmap.sast.analyzer import GraphAnalyzer
+from tg_flowmap.sast.parser import AstParser
+
+logger = logging.getLogger(__name__)
+
+
+def load_target_data(target: str, out_dir: Path) -> dict | None:
+    """Загружает метрики и список экранов из исходников бота или из DAST `graph.json`."""
+    p = Path(target)
+    if p.exists():
+        parser = AstParser()
+        if p.is_file():
+            parser.parse_file(p)
+        else:
+            parser.parse_dir(p)
+        analyzer = GraphAnalyzer(
+            parser.nodes,
+            parser.keyboards,
+            screen_aliases=parser.screen_aliases,
+            hub_return_nodes=parser.hub_return_nodes,
+            registered_commands=parser.registered_menu_commands,
+            has_set_my_commands=parser.has_set_my_commands,
+            skipped_files=parser.skipped_files,
+        )
+        bot_map = analyzer.build_map()
+        return {
+            "metrics": BotComparator.extract_metrics_from_bot_map(bot_map),
+            "screens": [
+                {
+                    "screen_id": nid,
+                    "title": n.title,
+                    "buttons": [b.text for b in n.keyboard.all_buttons()] if n.keyboard else [],
+                }
+                for nid, n in bot_map.nodes.items()
+            ],
+        }
+
+    clean = target.lstrip("@")
+    cand = out_dir / clean / "graph.json"
+    if cand.exists():
+        try:
+            graph_data = json.loads(cand.read_text(encoding="utf-8"))
+            nodes_data = graph_data.get("nodes") or graph_data.get("screens") or []
+            nodes = (
+                list(nodes_data.values())
+                if isinstance(nodes_data, dict)
+                else (nodes_data if isinstance(nodes_data, list) else [])
+            )
+            edges = graph_data.get("edges") or []
+            total_buttons = sum(len(n.get("buttons") or []) for n in nodes)
+            screens_list = [
+                {
+                    "screen_id": n.get("id") or n.get("screen_id"),
+                    "title": (
+                        (n.get("text_normalized") or n.get("text") or n.get("id") or "").splitlines()[0][:40]
+                        if (n.get("text_normalized") or n.get("text"))
+                        else (n.get("id") or n.get("screen_id"))
+                    ),
+                    "buttons": n.get("buttons") or [],
+                }
+                for n in nodes
+            ]
+            summary = graph_data.get("summary") or {}
+            return {
+                "metrics": {
+                    "screens_count": len(nodes),
+                    "buttons_count": total_buttons if total_buttons > 0 else len(edges),
+                    "dead_ends": summary.get("dead_ends"),
+                    "missing_back": summary.get("missing_back"),
+                },
+                "screens": screens_list,
+            }
+        except Exception as e:
+            logger.warning("Ошибка загрузки данных графа из %s: %s", cand, e)
+            return None
+
+    logger.error("Источник для сравнения не найден: %s (ожидался путь или %s)", target, cand)
+    return None
