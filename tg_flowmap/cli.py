@@ -5,24 +5,16 @@ import json
 import sys
 from pathlib import Path
 
+from tg_flowmap import __version__
 from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.compare_loader import load_target_data
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.core.models import BotMap
+from tg_flowmap.launcher.ui import setup_console_utf8
 from tg_flowmap.sast.analyzer import GraphAnalyzer
 from tg_flowmap.sast.markdown_report import build_sast_markdown_report
 from tg_flowmap.sast.parser import AstParser
 from tg_flowmap.visualizer.html_builder import HtmlVisualizer
-
-
-def _configure_stdio_utf8() -> None:
-    if sys.platform != "win32":
-        return
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 
 
 def _load_sast_emojis(
@@ -117,7 +109,7 @@ def run_analysis(
     parser: AstParser | None = None,
     output_md: Path | None = None,
 ) -> int:
-    _configure_stdio_utf8()
+    setup_console_utf8()
 
     if not target_path.exists():
         print(f"[ERROR] Целевой путь не существует: {target_path}", file=sys.stderr)
@@ -201,7 +193,11 @@ def run_dast_scan(
         )
         return 1
 
-    cfg = load_config(cfg_file)
+    try:
+        cfg = load_config(cfg_file)
+    except (ValueError, OSError) as e:
+        print(f"[ERROR] Ошибка чтения конфигурации {cfg_file}: {e}", file=sys.stderr)
+        return 1
     if output_dir:
         cfg.custom_output_dir = output_dir
 
@@ -257,7 +253,11 @@ def run_compare(
     print("-" * 60)
 
     data_a = load_target_data(target_a, out_dir)
+    if data_a is None and out_dir.resolve() != Path("output").resolve():
+        data_a = load_target_data(target_a, Path("output"))
     data_b = load_target_data(target_b, out_dir)
+    if data_b is None and out_dir.resolve() != Path("output").resolve():
+        data_b = load_target_data(target_b, Path("output"))
     if data_a is None or data_b is None:
         print("[ERROR] Не удалось загрузить данные для сравнения.", file=sys.stderr)
         return 1
@@ -283,7 +283,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         prog="tg-flowmap",
         description="Unified Telegram Bot Analyzer: Static AST (SAST) + Dynamic Userbot Crawler (DAST) + LLM Benchmarker",
     )
-    parser.add_argument("-v", "--version", action="version", version="%(prog)s 1.0.0")
+    parser.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="subcommand", help="Доступные режимы анализа")
 
     sast_parser = subparsers.add_parser("sast", aliases=["code", "scan"], help="Статический анализ кода бота (Zero-Runtime AST)")
@@ -306,7 +306,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    _configure_stdio_utf8()
+    setup_console_utf8()
     parser = _build_arg_parser()
 
     args_list = sys.argv[1:]

@@ -14,12 +14,24 @@ def load_env_token(target_path: Path) -> Optional[str]:
         if val and ":" in val:
             return val.strip()
 
-    candidate_envs = [
-        Path.cwd() / ".env",
-        target_path / ".env" if target_path.is_dir() else target_path.parent / ".env",
+    target_env = target_path / ".env" if target_path.is_dir() else target_path.parent / ".env"
+    raw_candidates = [
+        target_env,
         target_path.parent / ".env",
+        Path.cwd() / ".env",
         Path(__file__).resolve().parent.parent.parent / ".env",
     ]
+    candidate_envs: list[Path] = []
+    seen_resolved: set[Path] = set()
+    for env_path in raw_candidates:
+        try:
+            resolved = env_path.resolve()
+        except OSError:
+            resolved = env_path
+        if resolved in seen_resolved:
+            continue
+        seen_resolved.add(resolved)
+        candidate_envs.append(env_path)
     for env_path in candidate_envs:
         if env_path.exists():
             try:

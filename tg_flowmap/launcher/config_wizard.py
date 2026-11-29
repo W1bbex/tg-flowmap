@@ -90,7 +90,13 @@ def _quick_configure_telethon(cfg_path: Path) -> bool:
     else:
         api_id_val = input("api_id: ").strip()
         api_hash_val = input("api_hash: ").strip()
-        if not api_id_val.isdigit() or not api_hash_val:
+        if (
+            not api_id_val.isascii()
+            or not api_id_val.isdigit()
+            or int(api_id_val) <= 0
+            or len(api_hash_val) < 10
+            or api_hash_val == "YOUR_TELEGRAM_API_HASH"
+        ):
             print("[ERROR] Некорректные параметры.")
             return False
 
@@ -193,19 +199,42 @@ def handle_config_action() -> None:
     else:
         print("[1] Настроить ключи")
         print("[2] Открыть в блокноте")
+        if configured:
+            print("[3] Сбросить настройки")
         print("[0] Назад")
         raw = input("Выбор [1]: ").strip()
-        action = "wizard" if raw in ("", "1") else "open" if raw == "2" else "back"
+        action = (
+            "wizard"
+            if raw in ("", "1")
+            else "open"
+            if raw == "2"
+            else "reset"
+            if (raw == "3" and configured)
+            else "back"
+        )
 
     if action == "wizard":
         run_telegram_config_wizard(cfg_file)
     elif action == "open":
         _write_template_if_missing(cfg_file)
-        open_path_in_editor(cfg_file)
+        try:
+            open_path_in_editor(cfg_file)
+        except OSError:
+            print(f"[!] Откройте вручную: {cfg_file.resolve()}")
     elif action == "reset":
         if cfg_file.exists():
-            cfg_file.unlink()
-            if HAS_RICH_UI:
-                console.print("[green]✔ Настройки сброшены.[/green]")
+            if is_interactive():
+                confirmed = questionary.confirm(
+                    f"Удалить {cfg_file.name} с сохранёнными ключами?",
+                    default=False,
+                    style=CUSTOM_STYLE,
+                ).ask()
             else:
-                print("✔ Настройки сброшены.")
+                ans = input(f"Удалить {cfg_file.name}? [y/N]: ").strip().lower()
+                confirmed = ans in ("y", "yes", "д", "да")
+            if confirmed:
+                cfg_file.unlink()
+                if HAS_RICH_UI:
+                    console.print("[green]✔ Настройки сброшены.[/green]")
+                else:
+                    print("✔ Настройки сброшены.")

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict
 
+from tg_flowmap.core.fs_utils import atomic_write_text
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
 
 
@@ -79,20 +80,51 @@ class BotComparator:
             "buttons_count": summary.get("buttons_count", summary.get("total_buttons", summary.get("buttons", 0))),
             "dead_ends": summary.get("dead_ends"),
             "missing_back": summary.get("missing_back"),
-            "max_depth": summary.get("max_depth", 8),
+            "max_depth": summary.get("max_depth"),
         }
+
+    @staticmethod
+    def _extract_metrics_from_dast_graph(data: Dict[str, Any]) -> Dict[str, Any]:
+        nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
+        edges = data.get("edges") or []
+        summary = data.get("summary") or {}
+        buttons_count = sum(len(n.get("buttons") or []) for n in nodes)
+        return {
+            "screens_count": len(nodes),
+            "buttons_count": buttons_count if buttons_count > 0 else len(edges),
+            "dead_ends": summary.get("dead_ends"),
+            "missing_back": summary.get("missing_back"),
+            "max_depth": summary.get("max_depth"),
+        }
+
+    @staticmethod
+    def _extract_export_screens(bot_data: Any) -> Any:
+        if isinstance(bot_data, dict):
+            return bot_data.get("screens") or bot_data.get("nodes")
+        if hasattr(bot_data, "nodes"):
+            return [
+                {
+                    "screen_id": nid,
+                    "title": n.title,
+                    "buttons": [b.text for b in n.keyboard.all_buttons()] if n.keyboard else [],
+                }
+                for nid, n in bot_data.nodes.items()
+            ]
+        return None
 
     def _resolve_metrics(self) -> tuple[Dict[str, Any], Dict[str, Any]]:
         def _extract(data: Any) -> Dict[str, Any]:
             if isinstance(data, dict):
                 if "metrics" in data and isinstance(data["metrics"], dict):
                     return data["metrics"]
-                if "summary" in data:
+                if "summary" in data and isinstance(data["summary"], dict):
                     return self.extract_metrics_from_dast(data["summary"])
                 if "nodes" in data:
+                    if isinstance(data["nodes"], list):
+                        return self._extract_metrics_from_dast_graph(data)
                     return self.extract_metrics_from_bot_map(data)
                 return self.extract_metrics_from_dast(data)
-            elif hasattr(data, "nodes"):
+            if hasattr(data, "nodes"):
                 return self.extract_metrics_from_bot_map(data)
             return self.extract_metrics_from_dast(data)
 
@@ -157,10 +189,10 @@ class BotComparator:
         metrics_a, metrics_b = self._resolve_metrics()
 
         comp_text = self.build_comparison_markdown()
-        comparison_path.write_text(comp_text, encoding="utf-8")
+        atomic_write_text(comparison_path, comp_text)
 
-        screens_a = (self.bot_a_data.get("screens") or self.bot_a_data.get("nodes")) if isinstance(self.bot_a_data, dict) else None
-        screens_b = (self.bot_b_data.get("screens") or self.bot_b_data.get("nodes")) if isinstance(self.bot_b_data, dict) else None
+        screens_a = self._extract_export_screens(self.bot_a_data)
+        screens_b = self._extract_export_screens(self.bot_b_data)
 
         prompt_text = generate_llm_benchmark_prompt(
             bot_a_name=self.bot_a_name,
@@ -170,7 +202,7 @@ class BotComparator:
             bot_a_screens=screens_a,
             bot_b_screens=screens_b,
         )
-        prompt_path.write_text(prompt_text, encoding="utf-8")
+        atomic_write_text(prompt_path, prompt_text)
 
         return {
             "comparison": comparison_path,

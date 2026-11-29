@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
+from tg_flowmap import __version__
 from tg_flowmap.cli import run_analysis, run_compare, run_dast_scan
 from tg_flowmap.core.env import load_env_token
+from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.launcher.config_wizard import (
     get_telethon_status_summary,
     handle_config_action,
@@ -28,13 +31,13 @@ from tg_flowmap.launcher.ui import (
 from tg_flowmap.sast.parser import AstParser
 
 RESERVED_CLI_COMMANDS = {
-    "sast", "code", "scan", "dast", "crawl", "bot", "compare", "diff", "bench", "demo", "config"
+    "sast", "code", "scan", "dast", "crawl", "bot", "compare", "diff", "bench"
 }
 
 
 def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
     """Выполняет SAST-анализ и открывает интерактивную HTML-карту в браузере."""
-    bot_name = target_path.stem if target_path.is_file() else target_path.name
+    bot_name = (target_path.stem if target_path.is_file() else target_path.resolve().name) or "bot"
     target_out_dir = output_dir or (SCRIPT_DIR / "output")
     target_out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -158,7 +161,8 @@ def handle_dast_action() -> None:
 
     exit_code = run_dast_scan(bot_target=bot_username, output_dir=out_dir, config_path=cfg_file)
     if exit_code == 0:
-        clean_bot = bot_username.lstrip("@")
+        norm_bot = normalize_bot_username(bot_username)
+        clean_bot = re.sub(r"[^a-zA-Z0-9_-]", "_", norm_bot.lstrip("@")) or "bot"
         open_in_browser(out_dir / clean_bot / "map.html")
 
 
@@ -193,7 +197,11 @@ def handle_compare_action() -> None:
             print("Отмена.")
             return
 
-    run_compare(target_a=bot_a.strip(), target_b=bot_b.strip(), output_dir=SCRIPT_DIR / "output")
+    target_a = bot_a.strip().strip('"').strip("'")
+    target_b = bot_b.strip().strip('"').strip("'")
+    if not target_a or not target_b:
+        return
+    run_compare(target_a=target_a, target_b=target_b, output_dir=SCRIPT_DIR / "output")
 
 
 def handle_demo_action() -> None:
@@ -227,7 +235,7 @@ def interactive_menu() -> None:
 
         if HAS_RICH_UI:
             console.print()
-            console.print(f"[bold cyan]🧭 TG-FLOWMAP v1.0.0[/bold cyan]  [dim]•[/dim]  Telethon: {telethon_badge}")
+            console.print(f"[bold cyan]🧭 TG-FLOWMAP v{__version__}[/bold cyan]  [dim]•[/dim]  Telethon: {telethon_badge}")
             console.print("[dim]Аудит своего бота, обход конкурента и AI-бенчмаркинг воронок[/dim]\n")
         else:
             print("\n" + "=" * 60)

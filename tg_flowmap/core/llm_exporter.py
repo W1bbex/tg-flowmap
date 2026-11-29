@@ -57,8 +57,8 @@ def generate_llm_benchmark_prompt(
     b_dead_ends = _fmt(bot_b_metrics.get("dead_ends"))
     a_missing_back = _fmt(bot_a_metrics.get("missing_back"))
     b_missing_back = _fmt(bot_b_metrics.get("missing_back"))
-    a_max_depth = bot_a_metrics.get("max_depth", "N/A")
-    b_max_depth = bot_b_metrics.get("max_depth", "N/A")
+    a_max_depth = _fmt(bot_a_metrics.get("max_depth"))
+    b_max_depth = _fmt(bot_b_metrics.get("max_depth"))
 
     lines = [
         f"# 🤖 Telegram Bot UX Benchmark: {bot_a_name} vs {bot_b_name}",
@@ -85,7 +85,7 @@ def generate_llm_benchmark_prompt(
         lines.append(f"### 🗺️ Структура экранов: {bot_a_name}")
         lines.append("```text")
         for s in screens_a[:30]:
-            name = s.get("title") or s.get("screen_id") or "screen"
+            name = s.get("title") or s.get("screen_id") or s.get("id") or "screen"
             btns = _format_screen_buttons(_extract_screen_buttons(s))
             lines.append(f"- [{name}]: кнопки -> [{btns}]")
         if len(screens_a) > 30:
@@ -98,7 +98,7 @@ def generate_llm_benchmark_prompt(
         lines.append(f"### 🗺️ Структура экранов: {bot_b_name}")
         lines.append("```text")
         for s in screens_b[:30]:
-            name = s.get("title") or s.get("screen_id") or "screen"
+            name = s.get("title") or s.get("screen_id") or s.get("id") or "screen"
             btns = _format_screen_buttons(_extract_screen_buttons(s))
             lines.append(f"- [{name}]: кнопки -> [{btns}]")
         if len(screens_b) > 30:

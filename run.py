@@ -11,6 +11,8 @@ from tg_flowmap.launcher.actions import (
     RESERVED_CLI_COMMANDS,
     clean_input_path,
     execute_sast_scan,
+    handle_config_action,
+    handle_demo_action,
     interactive_menu,
 )
 from tg_flowmap.launcher.ui import setup_console_utf8, wait_for_exit
@@ -21,15 +23,25 @@ setup_console_utf8()
 def main() -> None:
     if len(sys.argv) > 1:
         first_arg = sys.argv[1].strip().strip('"').strip("'")
+        arg_lower = first_arg.lower()
+        if arg_lower == "demo":
+            handle_demo_action()
+            return
+        if arg_lower == "config":
+            handle_config_action()
+            return
         target_path = clean_input_path(first_arg)
 
-        if target_path and not first_arg.startswith("-") and first_arg.lower() not in RESERVED_CLI_COMMANDS:
+        if target_path and not first_arg.startswith("-") and arg_lower not in RESERVED_CLI_COMMANDS:
+            exit_code = 0
             try:
-                execute_sast_scan(target_path)
+                exit_code = execute_sast_scan(target_path)
             except (KeyboardInterrupt, EOFError):
                 print("\nПрервано пользователем.")
             finally:
                 wait_for_exit()
+            if isinstance(exit_code, int) and exit_code != 0:
+                sys.exit(exit_code)
         else:
             from tg_flowmap.cli import main as cli_main
 
