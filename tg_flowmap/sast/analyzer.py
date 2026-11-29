@@ -198,9 +198,6 @@ class GraphAnalyzer:
         stats = compute_map_stats(self.nodes, self.edges, self.issues)
         return BotMap(nodes=self.nodes, edges=self.edges, issues=self.issues, stats=stats)
 
-    def _inspect_button_lint(self, btn: Button, node: MessageNode) -> None:
-        self.issues.extend(lint_button(btn, node))
-
     def _resolve_target(self, cb: str) -> Tuple[str, str]:
         cb = str(cb) if cb is not None else ""
         exact_id = f"cb:{cb}"

@@ -61,22 +61,32 @@ def _extract_compare_routes(compare: ast.Compare, active_constants: dict[str, An
 
         if isinstance(op, ast.Eq):
             if left_kind and comp_val is not None:
-                routes.append((str(comp_val).strip("'\""), left_kind))
+                val_str = str(comp_val).strip("'\"")
+                if val_str and not val_str.startswith("$"):
+                    routes.append((val_str, left_kind))
             elif comp_kind and left_val is not None:
-                routes.append((str(left_val).strip("'\""), comp_kind))
+                val_str = str(left_val).strip("'\"")
+                if val_str and not val_str.startswith("$"):
+                    routes.append((val_str, comp_kind))
         elif isinstance(op, ast.In):
             if left_kind:
                 if isinstance(comp, (ast.Set, ast.List, ast.Tuple)):
                     for elt in comp.elts:
                         val = _ast_to_value(elt, {}, active_constants)
                         if val is not None:
-                            routes.append((str(val).strip("'\""), left_kind))
+                            val_str = str(val).strip("'\"")
+                            if val_str and not val_str.startswith("$"):
+                                routes.append((val_str, left_kind))
                 elif isinstance(comp_val, (set, list, tuple)):
                     for item in comp_val:
                         if item is not None:
-                            routes.append((str(item).strip("'\""), left_kind))
+                            val_str = str(item).strip("'\"")
+                            if val_str and not val_str.startswith("$"):
+                                routes.append((val_str, left_kind))
             elif comp_kind and left_val is not None:
-                routes.append((str(left_val).strip("'\""), comp_kind))
+                val_str = str(left_val).strip("'\"")
+                if val_str and not val_str.startswith("$"):
+                    routes.append((val_str, comp_kind))
     return routes
 
 
@@ -95,8 +105,139 @@ def _extract_startswith_routes(call_node: ast.Call, active_constants: dict[str, 
         if item is None:
             continue
         val_str = str(item).strip("'\"")
+        if not val_str or val_str.startswith("$"):
+            continue
         routes.append((f"{val_str}*" if val_kind == "callback" else val_str, val_kind))
     return routes
+
+
+def _iter_eval_strings(node: ast.AST, active_constants: dict[str, Any]) -> List[str]:
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        out: List[str] = []
+        for elt in node.elts:
+            val = _ast_to_value(elt, {}, active_constants)
+            if isinstance(val, str) and val and not val.startswith("$"):
+                out.append(val)
+        return out
+    val = _ast_to_value(node, {}, active_constants)
+    if isinstance(val, str) and val and not val.startswith("$"):
+        return [val]
+    if isinstance(val, (list, tuple, set)):
+        return [str(v) for v in val if v is not None and not str(v).startswith("$")]
+    return []
+
+
+def _decorator_has_state_filter(dec: ast.AST) -> bool:
+    for node in ast.walk(dec):
+        if isinstance(node, ast.Name) and "state" in node.id.lower():
+            return True
+        if isinstance(node, ast.Attribute) and "state" in node.attr.lower():
+            return True
+    return False
+
+
+def _extract_callback_decorator_routes_ast(
+    dec: ast.AST, func_name: str, active_constants: dict[str, Any]
+) -> List[str]:
+    routes: List[str] = []
+    for node in ast.walk(dec):
+        if isinstance(node, ast.Compare):
+            for val, kind in _extract_compare_routes(node, active_constants):
+                if kind == "callback" and val not in routes:
+                    routes.append(val)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            attr = node.func.attr
+            if attr == "startswith":
+                for val, kind in _extract_startswith_routes(node, active_constants):
+                    if kind == "callback" and val not in routes:
+                        routes.append(val)
+            elif attr == "in_" and node.args and _classify_operand_source(node.func.value) == "callback":
+                for item in _iter_eval_strings(node.args[0], active_constants):
+                    if item not in routes:
+                        routes.append(item)
+            elif attr == "filter":
+                factory_name = getattr(node.func.value, "id", "") or getattr(node.func.value, "attr", "")
+                if not factory_name:
+                    continue
+                found_actions: List[str] = []
+                for kw in node.keywords:
+                    if kw.arg in ("action", "act", "type"):
+                        for act in _iter_eval_strings(kw.value, active_constants):
+                            found_actions.append(act)
+                for arg in node.args:
+                    for sub in ast.walk(arg):
+                        if isinstance(sub, ast.Compare) and getattr(sub.left, "attr", "") in ("action", "act", "type"):
+                            for comp in sub.comparators:
+                                for act in _iter_eval_strings(comp, active_constants):
+                                    found_actions.append(act)
+                        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "in_" and sub.args:
+                            if getattr(sub.func.value, "attr", "") in ("action", "act", "type"):
+                                for act in _iter_eval_strings(sub.args[0], active_constants):
+                                    found_actions.append(act)
+                if found_actions:
+                    for act in found_actions:
+                        cand = f"{factory_name}:{act}"
+                        if cand not in routes:
+                            routes.append(cand)
+                else:
+                    cand = f"{factory_name}:*"
+                    if cand not in routes:
+                        routes.append(cand)
+    if routes:
+        return routes
+    if _decorator_has_state_filter(dec):
+        return []
+    return _extract_callback_decorator_routes(ast.unparse(dec) if hasattr(ast, "unparse") else "", func_name)
+
+
+def _extract_command_decorator_routes_ast(
+    dec: ast.AST, func_name: str, active_constants: dict[str, Any]
+) -> List[str]:
+    commands: List[str] = []
+    for node in ast.walk(dec):
+        if isinstance(node, ast.Call):
+            call_name = getattr(node.func, "attr", None) or getattr(node.func, "id", "")
+            if call_name == "CommandStart":
+                if "start" not in commands:
+                    commands.append("start")
+            elif call_name == "Command":
+                for arg in node.args:
+                    for cmd in _iter_eval_strings(arg, active_constants):
+                        clean = cmd.lstrip("/")
+                        if clean and clean not in commands:
+                            commands.append(clean)
+                for kw in node.keywords:
+                    if kw.arg == "commands":
+                        for cmd in _iter_eval_strings(kw.value, active_constants):
+                            clean = cmd.lstrip("/")
+                            if clean and clean not in commands:
+                                commands.append(clean)
+            elif call_name == "in_" and isinstance(node.func, ast.Attribute) and node.args:
+                if _classify_operand_source(node.func.value) == "command":
+                    for item in _iter_eval_strings(node.args[0], active_constants):
+                        if item.startswith("/"):
+                            clean = item.lstrip("/")
+                            if clean and clean not in commands:
+                                commands.append(clean)
+            else:
+                for kw in node.keywords:
+                    if kw.arg == "commands":
+                        for cmd in _iter_eval_strings(kw.value, active_constants):
+                            clean = cmd.lstrip("/")
+                            if clean and clean not in commands:
+                                commands.append(clean)
+        elif isinstance(node, ast.Compare):
+            for val, kind in _extract_compare_routes(node, active_constants):
+                if kind == "command" and val.startswith("/"):
+                    clean = val.lstrip("/")
+                    if clean and clean not in commands:
+                        commands.append(clean)
+    if not commands and not _decorator_has_state_filter(dec):
+        if func_name.startswith("cmd_") or func_name.startswith("command_"):
+            commands.append(func_name.split("_", 1)[1])
+        elif func_name in ("start", "start_handler", "start_command"):
+            commands.append("start")
+    return commands
 
 
 def _extract_callback_decorator_routes(dec_str: str, func_name: str) -> List[str]:
@@ -105,26 +246,27 @@ def _extract_callback_decorator_routes(dec_str: str, func_name: str) -> List[str
         routes.append(m.group(1))
     for m in re.finditer(r'F\.data\.startswith\(\s*["\']([^"\']+)["\']', dec_str):
         routes.append(f"{m.group(1)}*")
-    for m in re.finditer(r'F\.data\.in_\(\s*\[([^\]]+)\]\s*\)', dec_str):
+    for m in re.finditer(r'F\.data\.in_\(\s*[\[\(\{]([^\]\)\}]+)[\]\)\}]\s*\)', dec_str):
         for item in re.finditer(r'["\']([\w:-]+)["\']', m.group(1)):
             routes.append(item.group(1))
     for m in re.finditer(r'(\w+Callback\w*)\.filter\(([^)]*)\)', dec_str):
         factory_name = m.group(1)
         act_m = re.search(r'action\s*==\s*["\']([\w:-]+)["\']', m.group(2))
         routes.append(f"{factory_name}:{act_m.group(1)}" if act_m else f"{factory_name}:*")
-    if not routes:
+    if not routes and "state" not in dec_str.lower():
         for m in re.finditer(r'["\']([\w:-]+)["\']', dec_str):
             val = m.group(1)
             if val not in ("callback_query", "callback", "data", "text", "state"):
                 routes.append(val)
                 break
-    return routes or [func_name]
+    return routes
 
 
 def _extract_command_decorator_routes(dec_str: str, func_name: str) -> List[str]:
     commands: List[str] = []
-    for m in re.finditer(r'Command\(\s*["\']([\w-]+)["\']', dec_str):
-        commands.append(m.group(1))
+    for m in re.finditer(r'Command\(\s*([^)]+)\)', dec_str):
+        for item in re.finditer(r'["\']([\w-]+)["\']', m.group(1)):
+            commands.append(item.group(1))
     for m in re.finditer(r'commands\s*=\s*\[([^\]]+)\]', dec_str):
         for item in re.finditer(r'["\']([\w-]+)["\']', m.group(1)):
             commands.append(item.group(1))
@@ -170,7 +312,7 @@ class RouteExtractorMixin:
                 for p in patterns
                 if hasattr(ast, "MatchValue") and isinstance(p, ast.MatchValue)
                 for val in [_ast_to_value(p.value, {}, active_constants)]
-                if val
+                if val and not str(val).startswith("$")
             ]
             if not route_vals:
                 continue
@@ -243,14 +385,26 @@ class RouteExtractorMixin:
             return _extract_startswith_routes(test_node, active_constants)
         return []
 
+    @staticmethod
+    def _decorator_kind(dec: ast.AST) -> str:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        name = (getattr(target, "attr", None) or getattr(target, "id", "") or "").lower()
+        if "callback" in name:
+            return "callback"
+        if "message" in name or "command" in name:
+            return "message"
+        return ""
+
     def _inspect_decorated_handler(self, func_node: ast.FunctionDef | ast.AsyncFunctionDef, filepath: Path) -> None:
         """Handles aiogram / telebot decorators: `@dp.callback_query(...)` or `@dp.message(Command(...))`."""
+        active_constants = self._get_constants_for_file(filepath)
         for dec in func_node.decorator_list:
-            dec_str = ast.unparse(dec) if hasattr(ast, "unparse") else ""
-            dec_low = dec_str.lower()
+            dec_kind = self._decorator_kind(dec)
 
-            if "callback" in dec_low:
-                routes = _extract_callback_decorator_routes(dec_str, func_node.name)
+            if dec_kind == "callback":
+                routes = _extract_callback_decorator_routes_ast(dec, func_node.name, active_constants)
+                if not routes:
+                    continue
                 text_template, kb_ref, inline_kb = self._find_message_dispatch(func_node.body, filepath)
                 for route_name in routes:
                     self._add_node(
@@ -264,8 +418,8 @@ class RouteExtractorMixin:
                         kb_ref=kb_ref,
                         inline_kb=inline_kb,
                     )
-            elif "message" in dec_low or "command" in dec_low:
-                commands = _extract_command_decorator_routes(dec_str, func_node.name)
+            elif dec_kind == "message":
+                commands = _extract_command_decorator_routes_ast(dec, func_node.name, active_constants)
                 if not commands:
                     continue
                 text_template, kb_ref, inline_kb = self._find_message_dispatch(func_node.body, filepath)

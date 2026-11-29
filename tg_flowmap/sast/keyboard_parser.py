@@ -28,6 +28,39 @@ class KeyboardStore(dict):
         super().__init__()
         self._parser = parser_ref
 
+    def _all_items(self) -> list[tuple[str, Keyboard]]:
+        items: list[tuple[str, Keyboard]] = []
+        seen_ids: set[int] = set()
+        used_keys: set[str] = set()
+        for k, kb in dict.items(self):
+            items.append((k, kb))
+            seen_ids.add(id(kb))
+            used_keys.add(k)
+        for mod_key, mod_dict in self._parser.module_keyboards.items():
+            for k, kb in mod_dict.items():
+                if id(kb) in seen_ids:
+                    continue
+                seen_ids.add(id(kb))
+                out_key = k if k not in used_keys else f"{mod_key}:{k}"
+                used_keys.add(out_key)
+                items.append((out_key, kb))
+        return items
+
+    def keys(self):  # type: ignore[override]
+        return [k for k, _ in self._all_items()]
+
+    def values(self):  # type: ignore[override]
+        return [kb for _, kb in self._all_items()]
+
+    def items(self):  # type: ignore[override]
+        return self._all_items()
+
+    def __iter__(self):
+        return iter(self.keys())
+
+    def __len__(self) -> int:
+        return len(self._all_items())
+
     def __getitem__(self, key: str) -> Keyboard:
         if dict.__contains__(self, key):
             return dict.__getitem__(self, key)
@@ -82,7 +115,7 @@ class KeyboardParserMixin:
             file_dict[qualified] = kb
             dict.__setitem__(self.keyboards, qualified, kb)
 
-        self._keyboard_source_modules.setdefault(name, set()).add(stem)
+        self._keyboard_source_modules.setdefault(name, set()).add(str(filepath))
         if not dict.__contains__(self.keyboards, name):
             dict.__setitem__(self.keyboards, name, kb)
 
@@ -132,6 +165,7 @@ class KeyboardParserMixin:
         func_node: ast.FunctionDef | ast.AsyncFunctionDef,
         active_constants: Dict[str, Any],
         local_vars: Dict[str, List[ast.AST]],
+        filepath: Optional[Path] = None,
     ) -> None:
         if not getattr(func_node, "args", None):
             return
@@ -164,7 +198,10 @@ class KeyboardParserMixin:
             param_info.append((kw_arg.arg, def_str))
 
         if param_info:
-            self.keyboard_param_defaults[func_node.name] = param_info
+            if filepath is not None:
+                self.module_param_defaults.setdefault(str(filepath), {})[func_node.name] = param_info
+            if func_node.name not in self.keyboard_param_defaults:
+                self.keyboard_param_defaults[func_node.name] = param_info
 
     def _collect_function_body_state(
         self,
@@ -189,6 +226,14 @@ class KeyboardParserMixin:
                             builder_types[target.id] = "reply"
                         elif "inline" in call_name.lower():
                             builder_types[target.id] = "inline"
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+                local_vars.setdefault(stmt.target.id, []).append(stmt.value)
+                if isinstance(stmt.value, ast.Call):
+                    call_name = getattr(stmt.value.func, "id", "") or getattr(stmt.value.func, "attr", "")
+                    if "reply" in call_name.lower():
+                        builder_types[stmt.target.id] = "reply"
+                    elif "inline" in call_name.lower():
+                        builder_types[stmt.target.id] = "inline"
             elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
                 var_name, chain = unwind_call_chain(stmt.value)
                 if var_name:
@@ -215,7 +260,7 @@ class KeyboardParserMixin:
         kb_name = func_node.name
         local_vars: Dict[str, List[ast.AST]] = {}
 
-        self._collect_param_defaults(func_node, active_constants, local_vars)
+        self._collect_param_defaults(func_node, active_constants, local_vars, filepath=filepath)
         list_mutations, builders, builder_types, builder_adjust = self._collect_function_body_state(
             func_node, active_constants, local_vars
         )
@@ -226,7 +271,9 @@ class KeyboardParserMixin:
             if isinstance(stmt.value, ast.Call):
                 delegated_name = getattr(stmt.value.func, "attr", None) or getattr(stmt.value.func, "id", None)
                 if delegated_name and delegated_name != kb_name and delegated_name != "as_markup":
-                    self.keyboard_aliases[kb_name] = delegated_name
+                    self.module_keyboard_aliases.setdefault(str(filepath), {})[kb_name] = delegated_name
+                    if kb_name not in self.keyboard_aliases:
+                        self.keyboard_aliases[kb_name] = delegated_name
                 if getattr(stmt.value.func, "attr", "") == "as_markup":
                     built_kb = resolve_as_markup_call(
                         call_node=stmt.value,
@@ -461,7 +508,11 @@ class KeyboardParserMixin:
         if not base_kb:
             return kb_name
 
-        param_info = self.keyboard_param_defaults.get(base_kb.name)
+        param_info = None
+        if target_file is not None:
+            param_info = self.module_param_defaults.get(str(target_file), {}).get(base_kb.name)
+        if not param_info:
+            param_info = self.keyboard_param_defaults.get(base_kb.name)
         if not param_info:
             return kb_name
 
@@ -509,6 +560,9 @@ class KeyboardParserMixin:
                         text=btn.text,
                         callback_data=new_cb,
                         url=btn.url,
+                        web_app=btn.web_app,
+                        switch_inline_query=btn.switch_inline_query,
+                        pay=btn.pay,
                         icon_custom_emoji_id=btn.icon_custom_emoji_id,
                         style=btn.style,
                         line_number=btn.line_number,

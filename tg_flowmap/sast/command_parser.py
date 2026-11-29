@@ -12,6 +12,7 @@ class CommandParserMixin:
 
     def _extract_set_my_commands(self, tree: ast.AST, filepath: Path) -> None:
         """Extracts bot commands registered in set_my_commands / setMyCommands calls."""
+        active_constants = self._get_constants_for_file(filepath)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -34,19 +35,24 @@ class CommandParserMixin:
             if commands_node is None:
                 continue
 
-            self._parse_commands_list(commands_node, tree)
+            self._parse_commands_list(commands_node, tree, active_constants=active_constants)
 
     def _parse_commands_list(
-        self, node: ast.AST, tree: Optional[ast.AST] = None, visited_names: Optional[set] = None
+        self,
+        node: ast.AST,
+        tree: Optional[ast.AST] = None,
+        visited_names: Optional[set] = None,
+        active_constants: Optional[dict] = None,
     ) -> None:
         """Parses a list/tuple of BotCommand objects or variable reference."""
+        consts = active_constants if active_constants is not None else self._get_constants_for_file()
         if isinstance(node, (ast.List, ast.Tuple)):
             for elt in node.elts:
-                cmd_name = self._extract_single_bot_command(elt)
+                cmd_name = self._extract_single_bot_command(elt, active_constants=consts)
                 if cmd_name:
                     self.registered_menu_commands.add(str(cmd_name).strip().lstrip("/"))
         elif isinstance(node, ast.Name):
-            var_val = self.global_constants.get(node.id)
+            var_val = consts.get(node.id)
             found_any = False
             if isinstance(var_val, list):
                 for item in var_val:
@@ -67,29 +73,34 @@ class CommandParserMixin:
                         targets = n.targets if isinstance(n, ast.Assign) else [n.target]
                         for t in targets:
                             if isinstance(t, ast.Name) and t.id == node.id and n.value:
-                                self._parse_commands_list(n.value, tree, visited_names=visited_names)
+                                self._parse_commands_list(
+                                    n.value, tree, visited_names=visited_names, active_constants=consts
+                                )
                                 return
 
-    def _extract_single_bot_command(self, elt: ast.AST) -> Optional[str]:
+    def _extract_single_bot_command(
+        self, elt: ast.AST, active_constants: Optional[dict] = None
+    ) -> Optional[str]:
         """Extracts command name from BotCommand call, dict, tuple or constant."""
+        consts = active_constants if active_constants is not None else self._get_constants_for_file()
         if isinstance(elt, ast.Call):
             for kw in elt.keywords:
                 if kw.arg in ("command", "cmd"):
-                    val = _ast_to_value(kw.value, {}, self.global_constants)
+                    val = _ast_to_value(kw.value, {}, consts)
                     if val is not None:
                         return str(val)
             if elt.args:
-                val = _ast_to_value(elt.args[0], {}, self.global_constants)
+                val = _ast_to_value(elt.args[0], {}, consts)
                 if val is not None:
                     return str(val)
         elif isinstance(elt, ast.Dict):
             for k, v in zip(elt.keys, elt.values):
                 if isinstance(k, ast.Constant) and k.value in ("command", "cmd"):
-                    val = _ast_to_value(v, {}, self.global_constants)
+                    val = _ast_to_value(v, {}, consts)
                     if val is not None:
                         return str(val)
         elif isinstance(elt, (ast.Tuple, ast.List)) and elt.elts:
-            val = _ast_to_value(elt.elts[0], {}, self.global_constants)
+            val = _ast_to_value(elt.elts[0], {}, consts)
             if val is not None:
                 return str(val)
         elif isinstance(elt, ast.Constant) and isinstance(elt.value, str):

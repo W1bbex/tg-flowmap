@@ -30,10 +30,12 @@ def _eval_unary_op(
         if val is None or (isinstance(val, str) and val.startswith("$")):
             return None
         return not val
-    if isinstance(node.op, ast.USub) and isinstance(val, (int, float)):
+    if isinstance(node.op, ast.USub) and isinstance(val, (int, float)) and not isinstance(val, bool):
         return -val
-    if isinstance(node.op, ast.UAdd) and isinstance(val, (int, float)):
+    if isinstance(node.op, ast.UAdd) and isinstance(val, (int, float)) and not isinstance(val, bool):
         return +val
+    if isinstance(node.op, ast.Invert) and type(val) is int:
+        return ~val
     return val
 
 
@@ -182,15 +184,31 @@ def _eval_name(
 ) -> Any:
     if local_vars and node.id in local_vars:
         val = local_vars[node.id]
-        if isinstance(val, list) and val and isinstance(val[0], ast.AST):
-            val = val[-1]
+        if isinstance(val, list) and val and all(isinstance(item, ast.AST) for item in val):
+            resolved: Any = f"${node.id}"
+            for idx, ast_node in enumerate(val):
+                step_locals = dict(local_vars)
+                if idx == 0:
+                    step_locals.pop(node.id, None)
+                else:
+                    step_locals[node.id] = resolved
+                resolved = evaluate_ast_node(ast_node, step_locals, global_vars, depth + 1, max_depth)
+            return resolved
         if isinstance(val, ast.AST):
             return evaluate_ast_node(val, local_vars, global_vars, depth + 1, max_depth)
         return val
     if global_vars and node.id in global_vars:
         val = global_vars[node.id]
-        if isinstance(val, list) and val and isinstance(val[0], ast.AST):
-            val = val[-1]
+        if isinstance(val, list) and val and all(isinstance(item, ast.AST) for item in val):
+            resolved = f"${node.id}"
+            for idx, ast_node in enumerate(val):
+                step_globals = dict(global_vars)
+                if idx == 0:
+                    step_globals.pop(node.id, None)
+                else:
+                    step_globals[node.id] = resolved
+                resolved = evaluate_ast_node(ast_node, local_vars, step_globals, depth + 1, max_depth)
+            return resolved
         if isinstance(val, ast.AST):
             return evaluate_ast_node(val, local_vars, global_vars, depth + 1, max_depth)
         return val
@@ -247,15 +265,15 @@ def _eval_call(
                 try:
                     return int(arg_val)
                 except (ValueError, TypeError):
-                    pass
+                    return None
             elif node.func.id == "float":
                 try:
                     return float(arg_val)
                 except (ValueError, TypeError):
-                    pass
+                    return None
             return str(arg_val)
         arg_id = getattr(node.args[0], "id", "") or getattr(node.args[0], "attr", "")
-        return f"{{{arg_id}}}" if arg_id else "N"
+        return f"${arg_id}" if arg_id else "$expr"
 
     return None
 
@@ -307,7 +325,14 @@ def _eval_set(
     depth: int,
     max_depth: int,
 ) -> Any:
-    return set(evaluate_ast_node(elt, local_vars, global_vars, depth + 1, max_depth) for elt in node.elts)
+    result: set[Any] = set()
+    for elt in node.elts:
+        val = evaluate_ast_node(elt, local_vars, global_vars, depth + 1, max_depth)
+        try:
+            result.add(val)
+        except TypeError:
+            pass
+    return result
 
 
 def _eval_subscript(

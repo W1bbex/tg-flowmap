@@ -65,10 +65,18 @@ def parse_button_dict(
     if icon_emoji:
         custom_emoji_ids.add(str(icon_emoji))
     style = d.get("style")
+    web_app_val = d.get("web_app")
+    switch_inline_val = d.get("switch_inline_query")
+    if switch_inline_val is None:
+        switch_inline_val = d.get("switch_inline_query_current_chat")
+    pay_val = bool(d.get("pay")) if "pay" in d else None
     return Button(
         text=text,
         callback_data=cb,
         url=url,
+        web_app=str(web_app_val) if web_app_val is not None else None,
+        switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
+        pay=pay_val,
         icon_custom_emoji_id=str(icon_emoji) if icon_emoji is not None else None,
         style=str(style) if style else None,
         line_number=getattr(elt_node, "lineno", None),
@@ -125,15 +133,17 @@ def parse_button_call(
     text = str(text_val) if (text_val is not None and text_val != "") else "Button"
     cb = str(cb_val) if cb_val is not None else None
     web_app_val = kwargs.get("web_app")
-    switch_inline_val = kwargs.get("switch_inline_query") or kwargs.get("switch_inline_query_current_chat")
+    switch_inline_val = kwargs.get("switch_inline_query")
+    if switch_inline_val is None:
+        switch_inline_val = kwargs.get("switch_inline_query_current_chat")
     pay_val = bool(kwargs.get("pay")) if "pay" in kwargs else None
 
     return Button(
         text=text,
         callback_data=cb,
         url=str(kwargs.get("url", "")) if kwargs.get("url") else None,
-        web_app=str(web_app_val) if web_app_val else None,
-        switch_inline_query=str(switch_inline_val) if switch_inline_val else None,
+        web_app=str(web_app_val) if web_app_val is not None else None,
+        switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
         pay=pay_val,
         icon_custom_emoji_id=str(icon_emoji) if icon_emoji is not None else None,
         style=str(style_val) if style_val else None,

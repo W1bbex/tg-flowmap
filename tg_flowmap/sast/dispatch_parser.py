@@ -7,7 +7,6 @@ from typing import Any, Optional
 
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.builder_utils import (
-    build_keyboard_from_builder,
     collect_builder_chain,
     resolve_as_markup_call,
     unwind_call_chain,
@@ -40,6 +39,14 @@ def _is_dispatch_call(func_low: str) -> bool:
     return any(k in func_low for k in _DISPATCH_CALL_HINTS)
 
 
+def _looks_like_chat_id(val: str) -> bool:
+    s = val.strip()
+    if s.startswith("@") and " " not in s:
+        return True
+    digits = s[1:] if s.startswith("-") else s
+    return bool(digits) and digits.isascii() and digits.isdigit()
+
+
 def _is_toast_call(subnode: ast.Call, func_low: str) -> bool:
     has_markup = any(kw.arg == "reply_markup" for kw in subnode.keywords)
     has_alert = any(kw.arg in ("show_alert", "cache_time") for kw in subnode.keywords)
@@ -65,15 +72,23 @@ class DispatchParserMixin:
         for stmt in body:
             for sub in ast.walk(stmt):
                 if isinstance(sub, ast.Assign):
-                    for target in sub.targets:
-                        if not isinstance(target, ast.Name):
-                            continue
-                        state.local_body_nodes.setdefault(target.id, []).append(sub.value)
-                        val = _ast_to_value(sub.value, state.local_body_vars, active_constants)
-                        if val is not None and target.id not in state.local_body_vars:
+                    targets = [t for t in sub.targets if isinstance(t, ast.Name)]
+                    val_node = sub.value
+                elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name) and sub.value is not None:
+                    targets = [sub.target]
+                    val_node = sub.value
+                else:
+                    targets = []
+                    val_node = None
+
+                if targets and val_node is not None:
+                    val = _ast_to_value(val_node, state.local_body_vars, active_constants)
+                    for target in targets:
+                        state.local_body_nodes.setdefault(target.id, []).append(val_node)
+                        if val is not None:
                             state.local_body_vars[target.id] = val
-                        if isinstance(sub.value, ast.Call):
-                            call_fn = getattr(sub.value.func, "id", "") or getattr(sub.value.func, "attr", "")
+                        if isinstance(val_node, ast.Call):
+                            call_fn = getattr(val_node.func, "id", "") or getattr(val_node.func, "attr", "")
                             if "reply" in call_fn.lower():
                                 state.builder_types[target.id] = "reply"
                             elif "inline" in call_fn.lower():
@@ -160,16 +175,18 @@ class DispatchParserMixin:
         lineno: int,
         filepath: Path,
         state: _DispatchBodyState,
+        active_constants: dict[str, Any],
     ) -> tuple[Optional[str], Optional[Keyboard]]:
         c_func = getattr(call_val.func, "attr", None) or getattr(call_val.func, "id", "")
         if c_func == "as_markup":
-            b_obj = getattr(call_val.func, "value", None)
-            b_name = getattr(b_obj, "id", "")
-            inline_kb = build_keyboard_from_builder(
-                b_name=b_name,
+            inline_kb = resolve_as_markup_call(
+                call_node=call_val,
                 builders=state.builders,
                 builder_adjust=state.builder_adjust,
                 builder_types=state.builder_types,
+                parse_button_fn=self._parse_button_element,
+                local_vars=state.local_body_vars,
+                active_constants=active_constants,
                 kb_name=f"inline_{lineno}",
                 filepath=filepath,
                 lineno=lineno,
@@ -185,7 +202,7 @@ class DispatchParserMixin:
             )
             return None, parsed_inline
 
-        return self._specialize_keyboard_call(call_val, c_func, state.local_body_vars), None
+        return self._specialize_keyboard_call(call_val, c_func, state.local_body_vars, filepath), None
 
     def _resolve_reply_markup_kw(
         self,
@@ -213,7 +230,7 @@ class DispatchParserMixin:
             resolved = full_name if self.get_keyboard(full_name, filepath) is not None else attr_name
             return resolved, None
         if isinstance(markup_node, ast.Call):
-            return self._resolve_call_markup(markup_node, lineno, filepath, state)
+            return self._resolve_call_markup(markup_node, lineno, filepath, state, active_constants)
         return None, None
 
     def _find_message_dispatch(
@@ -240,9 +257,20 @@ class DispatchParserMixin:
                     continue
 
                 is_toast = _is_toast_call(subnode, func_low)
-                for arg in subnode.args:
+                if func_low == "send_message" and len(subnode.args) >= 2:
+                    pos_args = subnode.args[1:]
+                elif func_low in ("send_photo", "sendphoto"):
+                    pos_args = subnode.args[2:]
+                else:
+                    pos_args = subnode.args
+                for arg in pos_args:
                     val = _ast_to_value(arg, state.local_body_vars, active_constants)
-                    if isinstance(val, str) and len(val) > 2 and not val.startswith("$"):
+                    if (
+                        isinstance(val, str)
+                        and len(val) > 2
+                        and not val.startswith("$")
+                        and not _looks_like_chat_id(val)
+                    ):
                         if not is_toast and not text_str:
                             text_str = val
                         elif not text_str and not fallback_toast:

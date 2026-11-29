@@ -7,9 +7,22 @@ import re
 import ssl
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional, Set
+from typing import Any, Dict, Iterable, Optional
+
+from tg_flowmap import __version__
+from tg_flowmap.core.fs_utils import atomic_write_bytes
 
 logger = logging.getLogger(__name__)
+
+
+def _mime_for_ext(ext: str) -> str:
+    if ext == ".svg":
+        return "image/svg+xml"
+    if ext == ".tgs":
+        return "application/x-tgsticker"
+    if ext == ".webm":
+        return "video/webm"
+    return f"image/{ext.lstrip('.')}"
 
 
 def get_default_cache_dir() -> Path:
@@ -39,18 +52,11 @@ def load_cached_emoji(emoji_id: str, cache_dir: Path) -> Optional[str]:
             cached_file = cache_dir / f"{emoji_id}{ext}"
             if cached_file.exists():
                 raw_bytes = cached_file.read_bytes()
-                if ext == ".svg":
-                    mime = "image/svg+xml"
-                elif ext == ".tgs":
-                    mime = "application/x-tgsticker"
-                elif ext == ".webm":
-                    mime = "video/webm"
-                else:
-                    mime = f"image/{ext.lstrip('.')}"
+                mime = _mime_for_ext(ext)
                 b64 = base64.b64encode(raw_bytes).decode("ascii")
                 return f"data:{mime};base64,{b64}"
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to read cached emoji %s (%s): %s", emoji_id, ext, exc)
     return None
 
 
@@ -74,7 +80,8 @@ def _download_sticker_asset(
         return None
 
     get_file_url = f"https://api.telegram.org/bot{token}/getFile?file_id={file_id}"
-    file_req = urllib.request.Request(get_file_url, headers={"User-Agent": "tg-flowmap/0.1.0"})
+    headers = {"User-Agent": f"tg-flowmap/{__version__}"}
+    file_req = urllib.request.Request(get_file_url, headers=headers)
     with urllib.request.urlopen(file_req, context=ctx, timeout=timeout) as f_resp:
         f_data = json.loads(f_resp.read().decode("utf-8"))
     if not f_data.get("ok"):
@@ -82,16 +89,16 @@ def _download_sticker_asset(
 
     file_path_str = f_data["result"]["file_path"]
     dl_url = f"https://api.telegram.org/file/bot{token}/{file_path_str}"
-    dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "tg-flowmap/0.1.0"})
+    dl_req = urllib.request.Request(dl_url, headers=headers)
     with urllib.request.urlopen(dl_req, context=ctx, timeout=timeout) as dl_resp:
         raw_bytes = dl_resp.read()
 
     ext = Path(file_path_str).suffix.lower() or ".webp"
     safe_id = re.sub(r"[^0-9a-zA-Z_-]", "", custom_id) or "emoji"
     target_file = cache_path / f"{safe_id}{ext}"
-    target_file.write_bytes(raw_bytes)
+    atomic_write_bytes(target_file, raw_bytes)
 
-    mime = "image/svg+xml" if ext == ".svg" else f"image/{ext.lstrip('.')}"
+    mime = _mime_for_ext(ext)
     b64 = base64.b64encode(raw_bytes).decode("ascii")
     return custom_id, f"data:{mime};base64,{b64}"
 
@@ -108,7 +115,7 @@ def _fetch_sticker_batch(
     req = urllib.request.Request(
         api_url,
         data=req_body,
-        headers={"Content-Type": "application/json", "User-Agent": "tg-flowmap/0.1.0"},
+        headers={"Content-Type": "application/json", "User-Agent": f"tg-flowmap/{__version__}"},
         method="POST",
     )
     with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
@@ -126,7 +133,8 @@ def _fetch_sticker_batch(
             if res:
                 custom_id, data_url = res
                 fetched[custom_id] = data_url
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to download custom emoji %s: %s", sticker.get("custom_emoji_id"), exc)
             continue
     return fetched
 
