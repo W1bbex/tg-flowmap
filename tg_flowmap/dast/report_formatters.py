@@ -86,7 +86,7 @@ def format_button_style(b: dict) -> str:
 
 
 def render_tree(screens: list[dict], transitions: list[dict], routes: list[dict] | None = None) -> str:
-    """Renders hierarchical ASCII screen tree marking cycles as `(повтор)`."""
+    """Renders each reachable screen's outgoing transitions once."""
     if not screens:
         return "(экранов нет)"
     children: dict[str, list[dict]] = defaultdict(list)
@@ -96,49 +96,43 @@ def render_tree(screens: list[dict], transitions: list[dict], routes: list[dict]
 
     root_sids = [r["screen_id"] for r in routes if r.get("parent_route") is None] if routes is not None else []
     if root_sids:
-        seen_sids: set[str] = set()
-        roots = []
-        for sid in root_sids:
-            if sid not in seen_sids:
-                seen_sids.add(sid)
-                matching = [s for s in screens if s["screen_id"] == sid]
-                if matching:
-                    roots.append(matching[0])
+        screens_by_id = {s["screen_id"]: s for s in screens}
+        roots = [screens_by_id[sid] for sid in dict.fromkeys(root_sids) if sid in screens_by_id]
     else:
         roots = [s for s in screens if s["depth_min"] == 0]
     if not roots and screens:
         roots = [screens[0]]
 
-    reachable: set[str] = set()
-    stack = [s["screen_id"] for s in roots]
-    while stack:
-        sid = stack.pop()
-        if sid in reachable:
-            continue
-        reachable.add(sid)
-        stack.extend(t["to_screen"] for t in children.get(sid, []))
-
     lines: list[str] = []
+    expanded: set[str] = set()
+    pending: list[tuple[dict, str, bool]] = []
 
-    def walk(screen_id: str, prefix: str, seen: set[str]) -> None:
+    def push_children(screen_id: str, prefix: str) -> None:
         kids = children.get(screen_id, [])
-        for i, t in enumerate(kids):
-            last = i == len(kids) - 1
-            connector = "└── " if last else "├── "
-            to = t["to_screen"]
-            repeat = " (повтор)" if to in seen else ""
-            res = t["result_type"] or ""
-            lines.append(f"{prefix}{connector}{t['action']}{repeat}  [{res}]")
-            if to not in seen:
-                walk(to, prefix + ("    " if last else "│   "), seen | {to})
+        for index in range(len(kids) - 1, -1, -1):
+            pending.append((kids[index], prefix, index == len(kids) - 1))
 
     for r_i, root in enumerate(roots):
         if r_i > 0:
             lines.append("")
-        lines.append(f"Root {r_i + 1}: {root['screen_id']} (/start)")
-        walk(root["screen_id"], "", {root["screen_id"]})
+        root_id = root["screen_id"]
+        lines.append(f"Root {r_i + 1}: {root_id} (/start)")
+        if root_id in expanded:
+            continue
+        expanded.add(root_id)
+        push_children(root_id, "")
+        while pending:
+            transition, prefix, last = pending.pop()
+            target = transition["to_screen"]
+            connector = "└── " if last else "├── "
+            repeat = f" (повтор) → {target}" if target in expanded else ""
+            result = transition["result_type"] or ""
+            lines.append(f"{prefix}{connector}{transition['action']}{repeat}  [{result}]")
+            if target not in expanded:
+                expanded.add(target)
+                push_children(target, prefix + ("    " if last else "│   "))
 
-    isolated = [s for s in screens if s["screen_id"] not in reachable]
+    isolated = [s for s in screens if s["screen_id"] not in expanded]
     if isolated:
         lines.append("")
         lines.append("Несвязанные экраны (не достигнуты от корней):")

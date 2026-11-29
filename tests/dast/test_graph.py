@@ -38,13 +38,37 @@ def test_render_tree_shape():
     tree = render_tree(_screens_rows(), _transitions_rows())
     lines = tree.splitlines()
     assert lines[0].startswith("Root 1")
-    assert any("── Catalog" in l for l in lines)
-    assert any("└── Back" in l and "(повтор)" in l for l in lines)
-    assert any("└── Xbox" in l for l in lines) or any("├── Xbox" in l for l in lines)
+    assert any("── Catalog" in line for line in lines)
+    assert any("└── Back" in line and "(повтор)" in line for line in lines)
+    assert any("── Xbox" in line for line in lines)
 
 
 def test_render_tree_empty():
     assert render_tree([], []) == "(экранов нет)"
+
+
+def test_render_tree_expands_shared_screen_once():
+    screen_ids = ("home", "categories", "brands", "product", "summary")
+    screens = [
+        {"screen_id": screen_id, "depth_min": depth}
+        for screen_id, depth in zip(screen_ids, (0, 1, 1, 2, 3))
+    ]
+    transitions = [
+        {"from_screen": start, "to_screen": end, "action": action, "result_type": "edit"}
+        for start, end, action in [
+            ("home", "categories", "Categories"),
+            ("home", "brands", "Brands"),
+            ("categories", "product", "Open from categories"),
+            ("brands", "product", "Open from brands"),
+            ("product", "summary", "Show summary"),
+        ]
+    ]
+
+    tree = render_tree(screens, transitions)
+
+    assert tree.count("Show summary") == 1
+    assert "Open from categories" in tree
+    assert "Open from brands (повтор) → product" in tree
 
 
 def _run_happy_scan(cfg, state, tmp_path):
