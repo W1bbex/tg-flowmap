@@ -36,10 +36,12 @@ _BLOCKQUOTE_TAGS = {
 }
 
 
-def _safe_href(url: str) -> str:
+def _safe_href(url: str, *, allow_implicit_https: bool = False) -> str:
     u = (url or "").strip()
     if u.lower().startswith(("http://", "https://", "tg://")):
         return html.escape(u, quote=True)
+    if allow_implicit_https and u and "." in u and not u.lower().startswith(("javascript:", "data:", "vbscript:")):
+        return html.escape(f"https://{u}", quote=True)
     return "#"
 
 
@@ -59,7 +61,7 @@ def _open_tag(span: _Span, text: str) -> str:
         return f'<a href="{_safe_href(url)}">'
     if etype == "MessageEntityUrl":
         inner = text[span.start:span.end]
-        return f'<a href="{_safe_href(inner)}">'
+        return f'<a href="{_safe_href(inner, allow_implicit_https=True)}">'
     if etype == "MessageEntityCustomEmoji":
         doc_id = getattr(span.entity, "document_id", None)
         if doc_id is not None:

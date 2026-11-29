@@ -5,30 +5,15 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
+from tg_flowmap.core.fs_utils import atomic_write_text
 from .config import Config
-from .report_formatters import find_prices
+from .report_formatters import (
+    NO_STOCK_PHRASES,
+    PRODUCT_WORDS,
+    SECTION_SYNONYMS,
+    find_prices,
+)
 from .state import State
-
-SECTION_SYNONYMS = {
-    "каталог": "Каталог/товары", "catalog": "Каталог/товары", "shop": "Каталог/товары",
-    "магазин": "Каталог/товары", "товары": "Каталог/товары", "products": "Каталог/товары",
-    "профиль": "Профиль", "profile": "Профиль", "кабинет": "Профиль", "my account": "Профиль",
-    "поддержка": "Поддержка", "support": "Поддержка", "help": "Поддержка", "помощь": "Поддержка",
-    "корзина": "Корзина", "cart": "Корзина", "checkout": "Оформление заказа",
-    "отзывы": "Отзывы", "reviews": "Отзывы", "rules": "Правила", "правила": "Правила",
-    "баланс": "Баланс/кошелёк", "balance": "Баланс/кошелёк", "wallet": "Баланс/кошелёк",
-    "пополнить": "Баланс/кошелёк", "FAQ": "FAQ", "faq": "FAQ", "инфо": "Инфо", "about": "Инфо",
-}
-NO_STOCK_PHRASES = [
-    "нет в наличии",
-    "out of stock",
-    "закончились",
-    "распродано",
-    "недоступен",
-    "not available",
-    "sold out",
-]
-PRODUCT_WORDS = ("аккаунт", "account", "карта", "card", "gift", "ключ", "key", "товар")
 
 
 def _classify_section(label: str) -> str | None:
@@ -148,10 +133,11 @@ def build_comparison_md(stats: list[dict]) -> str:
 
     section_counter: Counter = Counter()
     for s in stats:
-        for label in s["root_sections"]:
-            section = _classify_section(label)
-            if section:
-                section_counter[section] += 1
+        bot_sections = {
+            sec for label in s["root_sections"] if (sec := _classify_section(label))
+        }
+        for section in bot_sections:
+            section_counter[section] += 1
     lines.extend(["## Часто встречающиеся разделы главного меню", ""])
     if section_counter:
         total = len(stats)
@@ -254,6 +240,5 @@ def generate_comparison(cfg: Config, state: State, bots: list[str]) -> Path:
     active_stats = [s for s in stats if s["screens"] > 0]
     content = build_comparison_md(active_stats)
     path = cfg.output_dir / "comparison.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    atomic_write_text(path, content)
     return path

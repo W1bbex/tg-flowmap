@@ -7,8 +7,10 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+from tg_flowmap.core.fs_utils import atomic_write_text
 from .config import Config
 from .map_render import generate_maps
+from .models import ButtonRef
 from .report_formatters import (
     PRICE_WORDS_HINT,
     format_report_markdown,
@@ -29,8 +31,7 @@ __all__ = [
 
 
 def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def _routes_export(state: State, bot: str) -> list[dict]:
@@ -57,6 +58,7 @@ def build_graph(state: State, bot: str) -> dict:
     screens = state.screens_all(bot)
     texts = state.screen_texts_map(bot)
     buttons = state.buttons_all(bot)
+    latest_details = state.latest_messages_details_map(bot)
     by_screen: dict[str, list[dict]] = defaultdict(list)
     for b in buttons:
         by_screen[b["screen_id"]].append(b)
@@ -64,7 +66,7 @@ def build_graph(state: State, bot: str) -> dict:
     nodes = []
     for s in screens:
         sid = s["screen_id"]
-        msg = state.latest_message_with_details(bot, sid)
+        msg = latest_details.get(sid)
         nodes.append({
             "id": sid,
             "bot": bot,
@@ -109,6 +111,7 @@ def build_graph(state: State, bot: str) -> dict:
 
 
 def build_callbacks_json(state: State, bot: str) -> list[dict]:
+    trans_by_btn = state.transitions_by_button_rowid(bot)
     out = []
     for c in state.callbacks_all(bot):
         row = {
@@ -130,7 +133,7 @@ def build_callbacks_json(state: State, bot: str) -> list[dict]:
                 row["raw"] = json.loads(c["raw_json"])
             except json.JSONDecodeError:
                 row["raw"] = None
-        t = state.transition_for_button_rowid(bot, c["button_rowid"])
+        t = trans_by_btn.get(c["button_rowid"])
         if t:
             row["next_screen"] = t["to_screen"]
             row["result"] = t["result_type"]
@@ -148,8 +151,8 @@ def build_report_md(cfg: Config, state: State, bot: str) -> str:
     actions_total = int(state.progress_get(bot, "actions", str(metrics.get("telegram_actions", 0))) or 0)
     starts_total = metrics.get("start_count", int(state.progress_get(bot, "start_count", "0") or 0))
     premium_by_screen = state.screen_premium_emojis(bot)
-    versions_by_screen = {s["screen_id"]: state.screen_message_versions(bot, s["screen_id"]) for s in screens}
-    media_by_screen = {s["screen_id"]: state.screen_media_rows(bot, s["screen_id"]) for s in screens}
+    versions_by_screen = state.screen_message_versions_map(bot)
+    media_by_screen = state.screen_media_rows_map(bot)
 
     return format_report_markdown(
         bot=bot,
@@ -172,19 +175,27 @@ def write_previews(cfg: Config, state: State, bot: str, bot_dir: Path) -> None:
     preview_dir = bot_dir / "screenshots_or_previews"
     preview_dir.mkdir(parents=True, exist_ok=True)
     texts = state.screen_texts_map(bot)
+    buttons_by_screen: dict[str, dict[int, list[ButtonRef]]] = defaultdict(lambda: defaultdict(list))
+    for b in state.buttons_all(bot):
+        b_ref = ButtonRef(
+            row=b["row"],
+            col=b["col"],
+            label=b["label"] or "",
+            button_type=b["button_type"] or "other",
+            url=b["url"],
+            blocked_reason=b["blocked_reason"],
+        )
+        buttons_by_screen[b["screen_id"]][b_ref.row].append(b_ref)
     for s in state.screens_all(bot):
         sid = s["screen_id"]
-        rows: dict[int, list] = {}
-        for b in state.buttons_for_screen(bot, sid):
-            rows.setdefault(b.row, []).append(b)
         html_doc = render_screen_preview_html(
             bot=bot,
             screen_id=sid,
             depth=s["depth_min"],
             text=texts.get(sid) or "(пусто)",
-            button_rows=rows,
+            button_rows=buttons_by_screen.get(sid, {}),
         )
-        (preview_dir / f"{sid}.html").write_text(html_doc, encoding="utf-8")
+        atomic_write_text(preview_dir / f"{sid}.html", html_doc)
 
 
 def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
@@ -209,7 +220,7 @@ def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
                 row["payload"] = raw_payload
         _write_json(bot_dir / "timeline.json", timeline)
 
-    (bot_dir / "report.md").write_text(build_report_md(cfg, state, bot), encoding="utf-8")
+    atomic_write_text(bot_dir / "report.md", build_report_md(cfg, state, bot))
 
     errs = state.errors_list(bot, limit=10000)
     err_lines = [
@@ -221,7 +232,7 @@ def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
         ])
         for e in reversed(errs)
     ]
-    (bot_dir / "errors.log").write_text("\n".join(err_lines), encoding="utf-8")
+    atomic_write_text(bot_dir / "errors.log", "\n".join(err_lines))
 
     write_previews(cfg, state, bot, bot_dir)
     maps = generate_maps(state, bot, bot_dir)

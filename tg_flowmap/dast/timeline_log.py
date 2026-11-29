@@ -32,39 +32,50 @@ class TimelineWriter:
         self._lock = asyncio.Lock()
         self._fh = open(self.path, "a", encoding="utf-8", newline="\n")
 
+    def _write_line_sync(self, line: str) -> None:
+        if self._fh.closed:
+            return
+        self._fh.write(line + "\n")
+        self._fh.flush()
+
     async def write(self, event: dict) -> None:
         line = json.dumps(clean(event), ensure_ascii=False)
         async with self._lock:
-            self._fh.write(line + "\n")
-            self._fh.flush()
+            if self._fh.closed:
+                return
+            await asyncio.to_thread(self._write_line_sync, line)
 
     def close(self) -> None:
         try:
-            self._fh.flush()
-            self._fh.close()
+            if not self._fh.closed:
+                self._fh.flush()
+                self._fh.close()
         except Exception:  # noqa: BLE001
             pass
 
 
 def read_valid_lines(path: Path | str) -> tuple[list[dict], int]:
-    """Читает JSONL, игнорируя ОБОРВАННУЮ последнюю строку (после аварии).
+    """Читает JSONL построчно, игнорируя оборванные строки и не-объекты.
     Возвращает (валидные события, число пропущенных строк)."""
     path = Path(path)
     if not path.exists():
         return [], 0
-    raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     valid: list[dict] = []
     skipped = 0
-    for i, line in enumerate(raw_lines):
-        s = line.strip()
-        if not s:
-            continue
-        try:
-            valid.append(json.loads(s))
-        except json.JSONDecodeError:
-            # последняя строка может быть оборвана аварийным завершением —
-            # это ожидаемо; битая строка в середине журнала тоже пропускается
-            skipped += 1
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                parsed = json.loads(s)
+            except json.JSONDecodeError:
+                skipped += 1
+                continue
+            if not isinstance(parsed, dict):
+                skipped += 1
+                continue
+            valid.append(parsed)
     return valid, skipped
 
 
@@ -80,7 +91,7 @@ class ActionLogger:
         import uuid
         action_id = uuid.uuid4().hex
         payload = payload or {}
-        self.state.timeline_create(action_id, bot, action, payload)
+        await asyncio.to_thread(self.state.timeline_create, action_id, bot, action, payload)
         await self.writer.write({
             "action_id": action_id, "bot": bot, "ts": utcnow(), "action": action,
             "status": "pending", "payload": payload,
@@ -92,7 +103,9 @@ class ActionLogger:
         duration_ms: int | None = None, error: str | None = None,
         payload: dict | None = None,
     ) -> None:
-        self.state.timeline_update(action_id, status, duration_ms=duration_ms, error=error)
+        await asyncio.to_thread(
+            self.state.timeline_update, action_id, status, duration_ms=duration_ms, error=error
+        )
         event = {
             "action_id": action_id, "bot": bot, "ts": utcnow(), "status": status,
             "duration_ms": duration_ms, "error": error,

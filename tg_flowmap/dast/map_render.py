@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 import html
 import json
 from pathlib import Path
 from typing import Any
 
+from tg_flowmap.core.fs_utils import atomic_write_text
 from .state import State
 
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "dast_map.html"
@@ -25,13 +27,21 @@ def build_map_payload(state: State, bot: str) -> tuple[list[dict], list[dict]]:
     buttons = state.buttons_all(bot)
     transitions = state.transitions_all(bot)
     edges = state.graph_edges_all(bot)
-    actions = {a["action_id"]: a for s in screens for a in state.actions_for_screen(bot, s["screen_id"])}
+    actions = state.actions_all(bot)
+    msgs_by_screen: dict[str, list[dict]] = defaultdict(list)
+    for m in messages:
+        if m.get("screen_id"):
+            msgs_by_screen[m["screen_id"]].append(m)
+    btns_by_screen: dict[str, list[dict]] = defaultdict(list)
+    for b in buttons:
+        if b.get("screen_id"):
+            btns_by_screen[b["screen_id"]].append(b)
 
     nodes = []
     for s in screens:
         sid = s["screen_id"]
-        s_msgs = [m for m in messages if m.get("screen_id") == sid]
-        s_btns = [b for b in buttons if b.get("screen_id") == sid]
+        s_msgs = msgs_by_screen.get(sid, [])
+        s_btns = btns_by_screen.get(sid, [])
 
         is_checkout = any(b.get("blocked_reason") for b in s_btns)
         is_input = bool(s.get("requires_input"))
@@ -173,35 +183,34 @@ def _render_map_svg(bot: str, nodes: list[dict], edges: list[dict]) -> str:
     return "\n".join(svg_lines)
 
 
+def _escape_mmd_text(raw: Any) -> str:
+    return (
+        str(raw or "")
+        .replace("\\", "\\\\")
+        .replace('"', "'")
+        .replace("\r", "")
+        .replace("\n", " ")
+        .replace("|", "/")
+        .replace("[", "(")
+        .replace("]", ")")
+        .replace("<", "(")
+        .replace(">", ")")
+    )
+
+
 def _render_map_mmd(bot: str, nodes: list[dict], edges: list[dict]) -> str:
     """Generates a Mermaid transition diagram."""
-    lines = ["graph TD", f"  %% Bot interface map: {bot}"]
+    safe_bot_comment = str(bot or "").replace("\r", " ").replace("\n", " ")
+    lines = ["graph TD", f"  %% Bot interface map: {safe_bot_comment}"]
     for n in nodes:
         sid = n["id"]
-        text_preview = (
-            (n.get("text_norm") or "")[:25]
-            .replace('"', "'")
-            .replace("\n", " ")
-            .replace("\r", "")
-            .replace("|", "/")
-            .replace("[", "(")
-            .replace("]", ")")
-        )
+        text_preview = _escape_mmd_text((n.get("text_norm") or "")[:25])
         lines.append(f'  {sid}["{sid}<br/>{text_preview}"]')
 
     for e in edges:
         src = e["source"]
         dst = e["target"]
-        raw_label = e.get("label") or "go"
-        label = (
-            raw_label.replace('"', "'")
-            .replace("|", "/")
-            .replace("\n", " ")
-            .replace("\r", "")
-            .replace("[", "(")
-            .replace("]", ")")
-            .strip()
-        )
+        label = _escape_mmd_text(e.get("label") or "").strip() or "go"
         arrow = f'-.->|"recovery: {label}"|' if e.get("result_type") == "recovery" else f'-->|"{label}"|'
         lines.append(f"  {src} {arrow} {dst}")
 
@@ -218,8 +227,8 @@ def generate_maps(state: State, bot: str, output_dir: Path) -> dict[str, Path]:
     svg_path = output_dir / "map.svg"
     mmd_path = output_dir / "map.mmd"
 
-    html_path.write_text(_render_map_html(bot, nodes, graph_edges), encoding="utf-8")
-    svg_path.write_text(_render_map_svg(bot, nodes, graph_edges), encoding="utf-8")
-    mmd_path.write_text(_render_map_mmd(bot, nodes, graph_edges), encoding="utf-8")
+    atomic_write_text(html_path, _render_map_html(bot, nodes, graph_edges))
+    atomic_write_text(svg_path, _render_map_svg(bot, nodes, graph_edges))
+    atomic_write_text(mmd_path, _render_map_mmd(bot, nodes, graph_edges))
 
     return {"html": html_path, "svg": svg_path, "mmd": mmd_path}

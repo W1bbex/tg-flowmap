@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import datetime
 import json
+import math
 from pathlib import Path
 
 _MAX_REPR = 500
@@ -23,7 +24,9 @@ _MAX_REPR = 500
 
 def clean(value, _seen=None, _depth: int = 0, max_depth: int = 30):
     """Рекурсивно превращает значение в JSON-совместимое с защитой от циклов."""
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if value is None or isinstance(value, (bool, int, str)):
         return value
     if _depth >= max_depth:
         return {"$unknown": type(value).__name__, "repr": repr(value)[:_MAX_REPR]}
@@ -31,10 +34,6 @@ def clean(value, _seen=None, _depth: int = 0, max_depth: int = 30):
     if _seen is None:
         _seen = set()
     val_id = id(value)
-    if isinstance(value, (dict, list, tuple, set, frozenset)):
-        if val_id in _seen:
-            return {"$cycle": type(value).__name__, "id": val_id}
-        _seen.add(val_id)
 
     if isinstance(value, (bytes, bytearray)):
         return {
@@ -48,18 +47,33 @@ def clean(value, _seen=None, _depth: int = 0, max_depth: int = 30):
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, dict):
-        return {str(k): clean(v, _seen, _depth + 1, max_depth) for k, v in value.items()}
+        if val_id in _seen:
+            return {"$cycle": type(value).__name__, "id": val_id}
+        _seen.add(val_id)
+        try:
+            return {str(k): clean(v, _seen, _depth + 1, max_depth) for k, v in value.items()}
+        finally:
+            _seen.discard(val_id)
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [clean(v, _seen, _depth + 1, max_depth) for v in value]
+        if val_id in _seen:
+            return {"$cycle": type(value).__name__, "id": val_id}
+        _seen.add(val_id)
+        try:
+            return [clean(v, _seen, _depth + 1, max_depth) for v in value]
+        finally:
+            _seen.discard(val_id)
     to_dict = getattr(value, "to_dict", None)
     if callable(to_dict):
         if val_id in _seen:
             return {"$cycle": type(value).__name__, "id": val_id}
         _seen.add(val_id)
         try:
-            return clean(value.to_dict(), _seen, _depth + 1, max_depth)
+            converted = value.to_dict()
+            return clean(converted, _seen, _depth + 1, max_depth)
         except Exception:  # noqa: BLE001 - падение to_dict не должно ломать обход
             pass
+        finally:
+            _seen.discard(val_id)
     return {
         "$unknown": type(value).__name__,
         "repr": repr(value)[:_MAX_REPR],

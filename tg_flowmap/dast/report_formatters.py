@@ -3,11 +3,39 @@
 from __future__ import annotations
 
 import html
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 PRICE_WORDS_HINT = ("товар", "аккаунт", "карта", "gift", "account", "card", "ключ", "key")
+SECTION_SYNONYMS = {
+    "каталог": "Каталог/товары", "catalog": "Каталог/товары", "shop": "Каталог/товары",
+    "магазин": "Каталог/товары", "товары": "Каталог/товары", "products": "Каталог/товары",
+    "профиль": "Профиль", "profile": "Профиль", "кабинет": "Профиль", "my account": "Профиль",
+    "поддержка": "Поддержка", "support": "Поддержка", "help": "Поддержка", "помощь": "Поддержка",
+    "корзина": "Корзина", "cart": "Корзина", "checkout": "Оформление заказа",
+    "отзывы": "Отзывы", "reviews": "Отзывы", "rules": "Правила", "правила": "Правила",
+    "баланс": "Баланс/кошелёк", "balance": "Баланс/кошелёк", "wallet": "Баланс/кошелёк",
+    "пополнить": "Баланс/кошелёк", "FAQ": "FAQ", "faq": "FAQ", "инфо": "Инфо", "about": "Инфо",
+}
+NO_STOCK_PHRASES = [
+    "нет в наличии",
+    "out of stock",
+    "закончились",
+    "распродано",
+    "недоступен",
+    "not available",
+    "sold out",
+]
+PRODUCT_WORDS = PRICE_WORDS_HINT
+
+
+def _md_fenced_block(content: str, lang: str = "") -> list[str]:
+    """Оборачивает текст в fenced-блок с длиной забора, исключающей разрыв на внутренних ```."""
+    max_run = max((len(m.group(0)) for m in re.finditer(r"`+", content)), default=0)
+    fence = "`" * max(3, max_run + 1)
+    return [f"{fence}{lang}", content, fence]
 
 _PREVIEW_TMPL = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>{screen_id}</title>
@@ -36,6 +64,8 @@ def escape_html(s: Any) -> str:
 
 
 def find_prices(text: str, price_re) -> list[str]:
+    if price_re is None:
+        return []
     return [m.group(0) for m in price_re.finditer(text or "")]
 
 
@@ -170,9 +200,7 @@ def _format_summary_section(
         "",
         "## Карта экранов",
         "",
-        "```",
-        render_tree(screens, transitions, routes),
-        "```",
+        *_md_fenced_block(render_tree(screens, transitions, routes)),
         "",
     ])
     return lines
@@ -208,9 +236,7 @@ def _format_screen_section(
         "",
         "**Текст сообщения (последняя версия, без изменений):**",
         "",
-        "```",
-        text[:4000] if text else "(пусто)",
-        "```",
+        *_md_fenced_block(text[:4000] if text else "(пусто)"),
     ])
     if buttons:
         lines.extend([
@@ -244,14 +270,15 @@ def _format_screen_section(
             + ", ".join(f"v{r['version']} ({r['event_type']})" for r in msg_rows)
         )
         if len(msg_rows) >= 2:
+            diff_body = (
+                "- " + (msg_rows[-2]["raw_text"] or "").replace("\n", "\n- ")
+                + "\n+ " + (msg_rows[-1]["raw_text"] or "").replace("\n", "\n+ ")
+            )
             lines.extend([
                 "",
                 "До/после последнего изменения:",
                 "",
-                "```diff",
-                "- " + (msg_rows[-2]["raw_text"] or "").replace("\n", "\n- "),
-                "+ " + (msg_rows[-1]["raw_text"] or "").replace("\n", "\n+ "),
-                "```",
+                *_md_fenced_block(diff_body, "diff"),
             ])
     if medias:
         lines.append("")
