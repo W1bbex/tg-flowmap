@@ -7,7 +7,7 @@ import logging
 import re
 from pathlib import Path
 
-from tg_flowmap.core.comparator import BotComparator
+from tg_flowmap.core.comparator import BotComparator, count_dast_buttons
 from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.sast.analyzer import GraphAnalyzer
 from tg_flowmap.sast.parser import AstParser
@@ -64,7 +64,6 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
                 else (nodes_data if isinstance(nodes_data, list) else [])
             )
             edges = graph_data.get("edges") or []
-            total_buttons = sum(len(n.get("buttons") or []) for n in nodes)
             screens_list = [
                 {
                     "screen_id": n.get("id") or n.get("screen_id"),
@@ -81,7 +80,7 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
             return {
                 "metrics": {
                     "screens_count": len(nodes),
-                    "buttons_count": total_buttons if total_buttons > 0 else len(edges),
+                    "buttons_count": count_dast_buttons(nodes, edges),
                     "dead_ends": summary.get("dead_ends"),
                     "missing_back": summary.get("missing_back"),
                 },

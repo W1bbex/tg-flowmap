@@ -7,6 +7,13 @@ from tg_flowmap.core.fs_utils import atomic_write_text
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
 
 
+def count_dast_buttons(nodes: list[dict], edges: list) -> int:
+    """Counts edges as a fallback for graphs saved without button metadata."""
+    if any("buttons" in node for node in nodes):
+        return sum(len(node.get("buttons") or []) for node in nodes)
+    return len(edges)
+
+
 class BotComparator:
     """
     Compares two Telegram bots (SAST vs DAST, SAST vs SAST, DAST vs DAST)
@@ -88,10 +95,9 @@ class BotComparator:
         nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
         edges = data.get("edges") or []
         summary = data.get("summary") or {}
-        buttons_count = sum(len(n.get("buttons") or []) for n in nodes)
         return {
             "screens_count": len(nodes),
-            "buttons_count": buttons_count if buttons_count > 0 else len(edges),
+            "buttons_count": count_dast_buttons(nodes, edges),
             "dead_ends": summary.get("dead_ends"),
             "missing_back": summary.get("missing_back"),
             "max_depth": summary.get("max_depth"),
