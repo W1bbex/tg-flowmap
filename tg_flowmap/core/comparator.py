@@ -138,8 +138,16 @@ class BotComparator:
         metrics_b = _extract(self.bot_b_data)
         return metrics_a, metrics_b
 
+    def _source_warnings(self) -> list[str]:
+        warnings = []
+        for name, data in ((self.bot_a_name, self.bot_a_data), (self.bot_b_name, self.bot_b_data)):
+            if isinstance(data, dict) and data.get("skipped_files"):
+                warnings.append(f"> Неполный анализ {name} — пропущено файлов: {data['skipped_files']}.")
+        return warnings
+
     def build_comparison_markdown(self) -> str:
         metrics_a, metrics_b = self._resolve_metrics()
+        source_warnings = self._source_warnings()
 
         def _fmt_metric(val: Any) -> str:
             return "не измерено" if val is None else str(val)
@@ -169,6 +177,7 @@ class BotComparator:
             f"**Объект A (Исходный бот):** `{self.bot_a_name}`  ",
             f"**Объект B (Конкурент / Оппонент):** `{self.bot_b_name}`  ",
             "",
+            *(source_warnings + [""] if source_warnings else []),
             "---",
             "",
             "## 📊 Сравнительная матрица",
@@ -207,6 +216,7 @@ class BotComparator:
             bot_b_metrics=metrics_b,
             bot_a_screens=screens_a,
             bot_b_screens=screens_b,
+            source_warnings=self._source_warnings(),
         )
         atomic_write_text(prompt_path, prompt_text)
 

@@ -41,6 +41,7 @@ def generate_llm_benchmark_prompt(
     bot_b_metrics: Dict[str, Any],
     bot_a_screens: Optional[list] = None,
     bot_b_screens: Optional[list] = None,
+    source_warnings: Optional[list[str]] = None,
 ) -> str:
     """
     Generates a prompt-ready markdown string tailored for LLMs (Claude, ChatGPT, Gemini)
@@ -66,6 +67,7 @@ def generate_llm_benchmark_prompt(
         "> Автоматически сгенерировано [tg-flowmap](https://github.com/w1bbex/tg-flowmap).",
         "> Скопируйте текст ниже и отправьте в Claude, ChatGPT или Gemini для глубокого продуктового аудита.",
         "",
+        *(source_warnings + [""] if source_warnings else []),
         "---",
         "",
         "## 📋 Сводная таблица метрик интерфейса",

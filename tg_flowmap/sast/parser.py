@@ -62,6 +62,7 @@ class AstParser(
         self.registered_menu_commands: Set[str] = set()
         self.has_set_my_commands: bool = False
         self.skipped_files: List[Tuple[Path, str]] = []
+        self.parsed_files: Set[Path] = set()
 
     def parse_dir(self, dirpath: Path, recursive: bool = True) -> None:
         """Parses all python files in a directory, ignoring heavy/system and test folders."""
@@ -140,11 +141,14 @@ class AstParser(
             except Exception as e:
                 self.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
 
+        skipped_paths = {filepath for filepath, _ in self.skipped_files}
+        self.parsed_files.update(filepath for filepath, _ in parsed_trees if filepath not in skipped_paths)
         self._consolidate_duplicate_screens()
 
     def parse_file(self, filepath: Path, reset: bool = True) -> None:
         if reset:
             self.reset()
+        self.parsed_files.discard(filepath)
         try:
             content = filepath.read_text(encoding="utf-8", errors="replace")
         except (OSError, UnicodeDecodeError) as e:
@@ -165,6 +169,7 @@ class AstParser(
                 self.keyboards[alias] = self.keyboards[target]
         self._extract_handlers(tree, filepath)
         self._consolidate_duplicate_screens()
+        self.parsed_files.add(filepath)
 
     def _extract_global_constants(self, tree: ast.AST, filepath: Optional[Path] = None) -> None:
         """Collects top-level module constants like CANONICAL_ICONS, EMOJI_BTN_*, etc."""

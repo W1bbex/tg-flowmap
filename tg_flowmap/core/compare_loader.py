@@ -24,6 +24,15 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
             parser.parse_file(p)
         else:
             parser.parse_dir(p)
+
+        skipped_count = len({filepath for filepath, _ in parser.skipped_files})
+        if skipped_count:
+            first_file, first_error = parser.skipped_files[0]
+            if not parser.parsed_files:
+                logger.error("Не удалось разобрать исходники %s (%s: %s)", p, first_file.name, first_error)
+                return None
+            logger.warning("Неполный анализ %s: пропущено файлов: %d", p, skipped_count)
+
         analyzer = GraphAnalyzer(
             parser.nodes,
             parser.keyboards,
@@ -35,6 +44,7 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
         )
         bot_map = analyzer.build_map()
         return {
+            "skipped_files": skipped_count,
             "metrics": BotComparator.extract_metrics_from_bot_map(bot_map),
             "screens": [
                 {
