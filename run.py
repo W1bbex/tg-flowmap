@@ -24,13 +24,19 @@ def main() -> None:
     if len(sys.argv) > 1:
         first_arg = sys.argv[1].strip().strip('"').strip("'")
         arg_lower = first_arg.lower()
-        if arg_lower == "demo":
-            handle_demo_action()
-            return
-        if arg_lower == "config":
-            handle_config_action()
-            return
         target_path = clean_input_path(first_arg)
+
+        if target_path is None and arg_lower in ("demo", "config"):
+            try:
+                if arg_lower == "demo":
+                    handle_demo_action()
+                else:
+                    handle_config_action()
+            except (KeyboardInterrupt, EOFError):
+                print("\nПрервано пользователем.")
+            finally:
+                wait_for_exit()
+            return
 
         if target_path and not first_arg.startswith("-") and arg_lower not in RESERVED_CLI_COMMANDS:
             exit_code = 0

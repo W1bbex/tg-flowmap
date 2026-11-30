@@ -90,9 +90,89 @@ def test_is_telethon_configured(tmp_path: Path):
 
 def test_run_telegram_config_wizard_quick(tmp_path: Path):
     cfg_file = tmp_path / "config.json"
-    with patch("builtins.input", side_effect=["1", "98765432", "abcdef0123456789abcdef0123456789"]):
+    with (
+        patch("builtins.input", side_effect=["1", "98765432"]),
+        patch("getpass.getpass", return_value="abcdef0123456789abcdef0123456789"),
+    ):
         success = run_telegram_config_wizard(cfg_file)
         assert success is True
         assert cfg_file.exists()
         assert is_telethon_configured(cfg_file)
+
+
+def test_is_telethon_configured_string_api_id_and_corrupt_json(tmp_path: Path, caplog):
+    import logging
+    from tg_flowmap.launcher.config_wizard import get_telethon_status_summary
+
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text('{"api_id": "12345", "api_hash": "0123456789abcdef0123456789abcdef"}', encoding="utf-8")
+    assert is_telethon_configured(cfg_file)
+
+    cfg_file.write_text('{"api_id": true, "api_hash": "0123456789abcdef0123456789abcdef"}', encoding="utf-8")
+    assert not is_telethon_configured(cfg_file)
+
+    cfg_file.write_text("{bad json", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="tg_flowmap.launcher.config_wizard"):
+        badge, ok = get_telethon_status_summary(cfg_file)
+    assert ok is False
+    assert "ошибка чтения JSON" in badge
+    assert any("Ошибка чтения" in rec.message for rec in caplog.records)
+
+
+def test_run_py_prefers_existing_demo_folder_and_waits_on_interrupt(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    demo_dir = tmp_path / "demo"
+    demo_dir.mkdir()
+
+    with (
+        patch.object(sys, "argv", ["run.py", "demo"]),
+        patch("run.execute_sast_scan", return_value=0) as mock_sast,
+        patch("run.handle_demo_action") as mock_demo,
+        patch("run.wait_for_exit") as mock_wait,
+    ):
+        main()
+        mock_sast.assert_called_once_with(demo_dir.resolve())
+        mock_demo.assert_not_called()
+        mock_wait.assert_called_once()
+
+    with (
+        patch.object(sys, "argv", ["run.py", "config"]),
+        patch("run.handle_config_action", side_effect=KeyboardInterrupt),
+        patch("run.wait_for_exit") as mock_wait,
+    ):
+        main()
+        mock_wait.assert_called_once()
+
+
+def test_interactive_menu_reprompts_on_invalid_input_and_loops_back():
+    with (
+        patch("builtins.input", side_effect=["typo", "4", "Q"]),
+        patch("tg_flowmap.launcher.actions.handle_demo_action") as mock_demo,
+    ):
+        interactive_menu()
+        mock_demo.assert_called_once()
+
+
+def test_execute_sast_scan_uses_getpass_for_token_in_non_interactive_mode(tmp_path: Path, monkeypatch):
+    bot_file = tmp_path / "emo_bot.py"
+    bot_file.write_text(
+        """
+@router.message(Command("start"))
+async def cmd_start(message):
+    await message.answer('<tg-emoji emoji-id="543210001">⭐</tg-emoji> Hi')
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+
+    with (
+        patch("sys.stdin.isatty", return_value=True),
+        patch("tg_flowmap.launcher.actions.is_interactive", return_value=False),
+        patch("getpass.getpass", return_value="") as mock_getpass,
+        patch("tg_flowmap.launcher.actions.run_analysis", return_value=0),
+        patch("tg_flowmap.launcher.actions.open_in_browser"),
+    ):
+        assert execute_sast_scan(bot_file, output_dir=tmp_path / "out") == 0
+        mock_getpass.assert_called_once()
 

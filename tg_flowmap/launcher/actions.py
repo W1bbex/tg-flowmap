@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import re
 import sys
 from pathlib import Path
@@ -65,7 +66,7 @@ def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
                 style=CUSTOM_STYLE,
             ).ask()
         else:
-            raw_tok = input("🔑 Токен бота для стикеров (Enter для пропуска): ").strip()
+            raw_tok = getpass.getpass("🔑 Токен бота для стикеров (Enter для пропуска): ").strip()
 
         if raw_tok:
             bot_token = raw_tok.strip()
@@ -267,7 +268,7 @@ def interactive_menu() -> None:
             print("  [5] ⚙️  Настройки API (config.json)")
             print("  [0] 🚪 Выход")
             try:
-                raw_c = input("Выбор [4]: ").strip()
+                raw_c = input("Выбор [4]: ").strip().lower()
             except (EOFError, KeyboardInterrupt):
                 break
 
@@ -282,7 +283,10 @@ def interactive_menu() -> None:
                 "q": "exit",
                 "exit": "exit",
             }
-            choice = mapping.get(raw_c, "demo")
+            choice = mapping.get(raw_c)
+            if choice is None:
+                print(f"[ERROR] Неизвестный пункт меню: {raw_c!r}. Выберите от 0 до 5.")
+                continue
 
         if not choice or choice == "exit":
             if HAS_RICH_UI:
@@ -293,15 +297,11 @@ def interactive_menu() -> None:
 
         if choice == "sast":
             handle_sast_action()
-            break
-        if choice == "dast":
+        elif choice == "dast":
             handle_dast_action()
-            break
-        if choice == "compare":
+        elif choice == "compare":
             handle_compare_action()
-            break
-        if choice == "demo":
+        elif choice == "demo":
             handle_demo_action()
-            break
-        if choice == "config":
+        elif choice == "config":
             handle_config_action()

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import getpass
 import json
+import logging
 import shutil
 from pathlib import Path
+from typing import Any
 
 from tg_flowmap.launcher import ui
 from tg_flowmap.launcher.ui import (
@@ -19,31 +22,52 @@ from tg_flowmap.launcher.ui import (
     questionary,
 )
 
+logger = logging.getLogger(__name__)
+
+
+def _parse_api_id(raw: Any) -> int | None:
+    if type(raw) is int:
+        return raw if raw > 0 else None
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s.isascii() and s.isdigit():
+            val = int(s)
+            return val if val > 0 else None
+    return None
+
+
+def _diagnose_telethon_config(cfg_path: Path) -> tuple[bool, int | None, str | None]:
+    if not cfg_path.exists():
+        return False, None, "файл не найден"
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Ошибка чтения %s (%s): %s", cfg_path, type(exc).__name__, exc)
+        return False, None, f"ошибка чтения JSON ({type(exc).__name__})"
+    if not isinstance(data, dict):
+        return False, None, "ожидался JSON-объект"
+    api_id = _parse_api_id(data.get("api_id"))
+    if api_id is None:
+        return False, None, "некорректный api_id (нужно целое число > 0)"
+    api_hash = str(data.get("api_hash") or "").strip()
+    if len(api_hash) < 10 or api_hash == "YOUR_TELEGRAM_API_HASH":
+        return False, None, "не задан валидный api_hash"
+    return True, api_id, None
+
 
 def is_telethon_configured(cfg_path: Path) -> bool:
     """Проверяет, что config.json существует и содержит валидные api_id и api_hash."""
-    if not cfg_path.exists():
-        return False
-    try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        api_id = data.get("api_id")
-        api_hash = str(data.get("api_hash", "")).strip()
-        if isinstance(api_id, int) and api_id > 0 and len(api_hash) >= 10 and api_hash != "YOUR_TELEGRAM_API_HASH":
-            return True
-    except Exception:
-        pass
-    return False
+    ok, _, _ = _diagnose_telethon_config(cfg_path)
+    return ok
 
 
 def get_telethon_status_summary(cfg_path: Path) -> tuple[str, bool]:
     """Возвращает короткий бейдж состояния настройки Telethon и булев флаг."""
-    if is_telethon_configured(cfg_path):
-        try:
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            api_id = data.get("api_id")
-            return f"[green]● готов[/green] [dim](id: {api_id})[/dim]", True
-        except Exception:
-            return "[green]● готов[/green]", True
+    ok, api_id, err = _diagnose_telethon_config(cfg_path)
+    if ok:
+        return f"[green]● готов[/green] [dim](id: {api_id})[/dim]", True
+    if cfg_path.exists() and err:
+        return f"[yellow]○ {err}[/yellow]", False
     return "[yellow]○ нужен API ключ[/yellow]", False
 
 
@@ -80,7 +104,7 @@ def _quick_configure_telethon(cfg_path: Path) -> bool:
         if not api_id_val:
             return False
 
-        api_hash_val = questionary.text(
+        api_hash_val = questionary.password(
             "Введите ваш api_hash (32 символа):",
             validate=lambda v: len(v.strip()) >= 10 or "api_hash слишком короткий",
             style=CUSTOM_STYLE,
@@ -89,7 +113,7 @@ def _quick_configure_telethon(cfg_path: Path) -> bool:
             return False
     else:
         api_id_val = input("api_id: ").strip()
-        api_hash_val = input("api_hash: ").strip()
+        api_hash_val = getpass.getpass("api_hash: ").strip()
         if (
             not api_id_val.isascii()
             or not api_id_val.isdigit()
