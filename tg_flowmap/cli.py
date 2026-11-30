@@ -3,11 +3,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import traceback
 from pathlib import Path
 
 from tg_flowmap import __version__
-from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.compare_loader import load_target_data
+from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.core.models import BotMap
 from tg_flowmap.launcher.ui import setup_console_utf8
@@ -220,6 +221,7 @@ def run_dast_scan(
         print("\n[INFO] Обход прерван пользователем. Прогресс сохранён в БД.")
     except Exception as e:
         print(f"[ERROR] Ошибка выполнения обхода: {e}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
         return 1
 
     state = State(cfg.db_path)
