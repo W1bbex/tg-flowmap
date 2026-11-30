@@ -3,7 +3,7 @@ import json
 import pytest
 
 from tg_flowmap.cli import run_compare
-from tg_flowmap.core.compare_loader import load_target_data
+from tg_flowmap.compare_loader import load_target_data
 from tg_flowmap.core.comparator import BotComparator
 
 

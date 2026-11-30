@@ -570,7 +570,7 @@ def test_tl_serial_clean_handles_cycles():
 
 
 def test_core_compare_norm_comparator_reports_and_logging(tmp_path: Path, monkeypatch):
-    from tg_flowmap.core.compare_loader import load_target_data
+    from tg_flowmap.compare_loader import load_target_data
     from tg_flowmap.core.env import load_env_token
     from tg_flowmap.core.models import BotMap, MessageNode
     from tg_flowmap.dast.html_render import _safe_href

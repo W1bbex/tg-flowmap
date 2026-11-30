@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tg_flowmap import __version__
 from tg_flowmap.core.comparator import BotComparator
-from tg_flowmap.core.compare_loader import load_target_data
+from tg_flowmap.compare_loader import load_target_data
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.core.models import BotMap
 from tg_flowmap.launcher.ui import setup_console_utf8

@@ -201,7 +201,7 @@ def test_navigation_graph_shared_dijkstra():
 
 
 def test_core_env_and_sast_markdown_and_compare_loader(tmp_path: Path, monkeypatch):
-    from tg_flowmap.core.compare_loader import load_target_data
+    from tg_flowmap.compare_loader import load_target_data
     from tg_flowmap.core.env import load_env_token
     from tg_flowmap.core.models import BotMap, Issue
     from tg_flowmap.sast.markdown_report import build_sast_markdown_report
@@ -251,3 +251,22 @@ def test_launcher_ui_and_actions_importable(tmp_path: Path):
     cfg_path.write_text('{"api_id": 42, "api_hash": "0123456789abcdef"}', encoding="utf-8")
     assert is_telethon_configured(cfg_path) is True
     assert {"sast", "dast", "compare"}.issubset(RESERVED_CLI_COMMANDS)
+
+
+def test_core_package_has_no_sast_or_dast_imports():
+    """Verify tg_flowmap.core never imports upper-layer sast or dast packages."""
+    core_dir = PKG_DIR / "core"
+    violations: list[str] = []
+    for py_file in sorted(core_dir.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith(("tg_flowmap.sast", "tg_flowmap.dast")):
+                        violations.append(f"{py_file.name}:{node.lineno} imports {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.startswith(("tg_flowmap.sast", "tg_flowmap.dast")) or (
+                    node.level >= 2 and node.module.split(".")[0] in {"sast", "dast"}
+                ):
+                    violations.append(f"{py_file.name}:{node.lineno} imports {node.module}")
+    assert violations == []

@@ -11,7 +11,7 @@ from pathlib import Path
 import json
 import pytest
 
-from tg_flowmap.core.compare_loader import load_target_data as _load_target_data
+from tg_flowmap.compare_loader import load_target_data as _load_target_data
 from tg_flowmap.dast.config import Config
 from tg_flowmap.dast.map_render import _render_map_mmd
 from tg_flowmap.dast.safety import SafetyFilter, WALLET_REGEXES
@@ -161,7 +161,7 @@ def test_load_target_data_leaves_unmeasured_dast_metrics_as_none_and_comparator_
 
 def test_run_compare_fails_when_source_missing(tmp_path):
     from tg_flowmap.cli import run_compare
-    from tg_flowmap.core.compare_loader import load_target_data as _load_target_data
+    from tg_flowmap.compare_loader import load_target_data as _load_target_data
 
     assert _load_target_data("missing_bot_a", tmp_path) is None
     exit_code = run_compare("missing_bot_a", "missing_bot_b", output_dir=tmp_path)
