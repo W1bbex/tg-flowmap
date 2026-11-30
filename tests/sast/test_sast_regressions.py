@@ -383,3 +383,388 @@ def test_evaluator_int_and_float_return_none_on_invalid_literal():
 
     assert evaluate_ast_node(ast.parse('int("abc")').body[0].value, {}, {}) is None
     assert evaluate_ast_node(ast.parse('float("xyz")').body[0].value, {}, {}) is None
+
+
+def test_linter_dangling_handler_does_not_match_unrelated_prefix_or_segment():
+    from tg_flowmap.core.models import Keyboard
+    from tg_flowmap.sast.linter import is_callback_in_project_keyboards
+
+    assert is_callback_in_project_keyboards("cb:menu_settings", {"menu_close"}) is False
+    assert is_callback_in_project_keyboards("cb:settings_help", {"settings"}) is False
+    assert is_callback_in_project_keyboards("cb:settings", {"settings_help"}) is False
+    assert is_callback_in_project_keyboards("cb:order:*", {"order:view"}) is True
+    assert is_callback_in_project_keyboards("cb:order:edit", {"order:$item_id"}) is True
+
+    kb = Keyboard(name="menu_kb", rows=[[Button(text="Close", callback_data="menu_close")]])
+    nodes = {"cb:menu_settings": MessageNode(id="cb:menu_settings", title="menu_settings")}
+    bot_map = GraphAnalyzer(nodes, {"menu_kb": kb}).build_map()
+    dangling = [i for i in bot_map.issues if i.issue_type == "dangling_handler" and i.node_id == "cb:menu_settings"]
+    assert len(dangling) == 1
+
+
+def test_icons_json_parity_between_parse_file_and_parse_dir_and_corrupt_warning(tmp_path: Path, caplog):
+    import json
+    import logging
+
+    res_dir = tmp_path / "resources"
+    res_dir.mkdir()
+    (res_dir / "icons.json").write_text(json.dumps({"ICON_FIRE": "🔥"}), encoding="utf-8")
+
+    handlers_dir = tmp_path / "handlers"
+    handlers_dir.mkdir()
+    bot_file = handlers_dir / "main.py"
+    bot_file.write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+@router.message(Command("start"))
+async def cmd_start(message):
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=ICONS.get("ICON_FIRE", "*"), callback_data="go")
+    ]])
+    await message.answer(f"{ICONS.get('ICON_FIRE')} Ready", reply_markup=kb)
+""",
+        encoding="utf-8",
+    )
+
+    dir_parser = AstParser()
+    dir_parser.parse_dir(tmp_path)
+    file_parser = AstParser()
+    file_parser.parse_file(bot_file)
+
+    assert dir_parser.nodes["cmd:/start"].text_template == "🔥 Ready"
+    assert file_parser.nodes["cmd:/start"].text_template == "🔥 Ready"
+    assert dir_parser.nodes["cmd:/start"].keyboard.all_buttons()[0].text == "🔥"
+    assert file_parser.nodes["cmd:/start"].keyboard.all_buttons()[0].text == "🔥"
+
+    (res_dir / "icons.json").write_text("{broken json", encoding="utf-8")
+    broken_parser = AstParser()
+    with caplog.at_level(logging.WARNING, logger="tg_flowmap.sast.parser"):
+        broken_parser.parse_file(bot_file)
+    assert broken_parser.nodes["cmd:/start"].text_template == "* Ready"
+    assert any("Failed to load" in rec.message for rec in caplog.records)
+
+
+def test_module_icons_assignment_does_not_clobber_icons_json_for_other_files(tmp_path: Path):
+    import json
+
+    (tmp_path / "icons.json").write_text(json.dumps({"ICON_WATER": "💧"}), encoding="utf-8")
+    (tmp_path / "aaa.py").write_text("ICONS = load_icons()\n", encoding="utf-8")
+    (tmp_path / "ccc.py").write_text('ICONS = {"LOCAL": "⚡"}\n', encoding="utf-8")
+    (tmp_path / "bbb.py").write_text(
+        """
+@router.message(Command("water"))
+async def cmd_water(message):
+    await message.answer(f"{ICONS.get('ICON_WATER')} Water")
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    assert parser.nodes["cmd:/water"].text_template == "💧 Water"
+
+
+def test_keyboard_specialization_disambiguates_parameter_names_and_modules(tmp_path: Path):
+    (tmp_path / "mod_a.py").write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def prof_kb(left="def_l", right="def_r"):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="L", callback_data=f"l:{left}"),
+        InlineKeyboardButton(text="R", callback_data=f"r:{right}"),
+    ]])
+
+def build_kb(prefix="def_p"):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="ModA", callback_data=f"{prefix}:a"),
+    ]])
+
+@router.callback_query(F.data == "s1")
+async def h1(call):
+    await call.message.answer("S1", reply_markup=prof_kb("x", "def_r"))
+
+@router.callback_query(F.data == "s2")
+async def h2(call):
+    await call.message.answer("S2", reply_markup=prof_kb("def_l", "x"))
+
+@router.callback_query(F.data == "s3")
+async def h3(call):
+    await call.message.answer("S3", reply_markup=prof_kb("a_b", "c"))
+
+@router.callback_query(F.data == "s4")
+async def h4(call):
+    await call.message.answer("S4", reply_markup=prof_kb("a", "b_c"))
+
+@router.callback_query(F.data == "ma")
+async def ha(call):
+    await call.message.answer("MA", reply_markup=build_kb("shop"))
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "mod_b.py").write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def build_kb(prefix="def_p"):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="ModB", callback_data=f"{prefix}:b"),
+    ]])
+
+@router.callback_query(F.data == "mb")
+async def hb(call):
+    await call.message.answer("MB", reply_markup=build_kb("shop"))
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert [b.callback_data for b in parser.nodes["cb:s1"].keyboard.all_buttons()] == ["l:x", "r:def_r"]
+    assert [b.callback_data for b in parser.nodes["cb:s2"].keyboard.all_buttons()] == ["l:def_l", "r:x"]
+    assert [b.callback_data for b in parser.nodes["cb:s3"].keyboard.all_buttons()] == ["l:a_b", "r:c"]
+    assert [b.callback_data for b in parser.nodes["cb:s4"].keyboard.all_buttons()] == ["l:a", "r:b_c"]
+    assert [(b.text, b.callback_data) for b in parser.nodes["cb:ma"].keyboard.all_buttons()] == [("ModA", "shop:a")]
+    assert [(b.text, b.callback_data) for b in parser.nodes["cb:mb"].keyboard.all_buttons()] == [("ModB", "shop:b")]
+
+
+def test_nested_def_and_class_do_not_leak_into_enclosing_keyboard_or_handler(tmp_path: Path):
+    (tmp_path / "scoped.py").write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def outer_kb():
+    def fix_rows():
+        rows = [[InlineKeyboardButton(text="EVIL", callback_data="evil")]]
+        return {"inline_keyboard": rows}
+    class Inner:
+        rows = [[InlineKeyboardButton(text="CLASS_EVIL", callback_data="class_evil")]]
+    rows = [[InlineKeyboardButton(text="GOOD", callback_data="good")]]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+@router.callback_query(F.data == "safe")
+async def safe_handler(call):
+    def helper():
+        rows = [[InlineKeyboardButton(text="LEAK_BTN", callback_data="leak")]]
+        call.message.answer("Leaked text", reply_markup={"inline_keyboard": rows})
+    await call.message.answer("Safe screen", reply_markup=outer_kb())
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    kb_btns = [b.text for b in parser.keyboards["outer_kb"].all_buttons()]
+    assert kb_btns == ["GOOD"]
+    assert parser.nodes["cb:safe"].text_template == "Safe screen"
+    assert [b.text for b in parser.nodes["cb:safe"].keyboard.all_buttons()] == ["GOOD"]
+
+
+def test_dispatch_parser_extracts_handler_local_list_append_keyboards(tmp_path: Path):
+    (tmp_path / "appends.py").write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+@router.message(Command("start"))
+async def cmd_start(message):
+    rows = []
+    rows.append([InlineKeyboardButton(text="Next", callback_data="next_step")])
+    await message.answer("Start", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+@router.callback_query(F.data == "next_step")
+async def on_next(call):
+    rows = []
+    rows.append([InlineKeyboardButton(text="Back", callback_data="back_start")])
+    await call.message.edit_text("Next", reply_markup={"inline_keyboard": rows})
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert [b.callback_data for b in parser.nodes["cmd:/start"].keyboard.all_buttons()] == ["next_step"]
+    assert [b.callback_data for b in parser.nodes["cb:next_step"].keyboard.all_buttons()] == ["back_start"]
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    assert any(e.from_node_id == "cmd:/start" and e.to_node_id == "cb:next_step" for e in bot_map.edges)
+
+
+def test_parse_dir_missing_path_and_parse_file_phase_isolation(tmp_path: Path, monkeypatch, caplog):
+    missing = tmp_path / "does_not_exist"
+    parser = AstParser()
+    with caplog.at_level("WARNING"):
+        parser.parse_dir(missing)
+    assert parser.nodes == {}
+    assert any(p == missing and "DirectoryNotFound" in msg for p, msg in parser.skipped_files)
+
+    sample = tmp_path / "sample.py"
+    sample.write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(parser, "_extract_handlers", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    parser.parse_file(sample)
+    assert any(p == sample and "RuntimeError: boom" in msg for p, msg in parser.skipped_files)
+    assert sample not in parser.parsed_files
+
+
+def test_transitive_keyboard_aliases_and_class_qualified_param_defaults(tmp_path: Path):
+    (tmp_path / "transitive_kbs.py").write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def kb_c():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Go", callback_data="go")]])
+
+def kb_b():
+    return kb_c()
+
+def kb_a():
+    return kb_b()
+
+class AdminKbs:
+    @staticmethod
+    def build(role="admin"):
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Admin", callback_data=f"role:{role}")]])
+
+class UserKbs:
+    @staticmethod
+    def build(role="user"):
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="User", callback_data=f"role:{role}")]])
+
+@router.callback_query(F.data == "entry")
+async def entry(call):
+    await call.message.answer("Entry", reply_markup=kb_a())
+
+@router.callback_query(F.data == "adm")
+async def adm(call):
+    await call.message.answer("Admin view", reply_markup=AdminKbs.build())
+
+@router.callback_query(F.data == "usr")
+async def usr(call):
+    await call.message.answer("User view", reply_markup=UserKbs.build())
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert [b.callback_data for b in parser.nodes["cb:entry"].keyboard.all_buttons()] == ["go"]
+    assert [b.callback_data for b in parser.nodes["cb:adm"].keyboard.all_buttons()] == ["role:admin"]
+    assert [b.callback_data for b in parser.nodes["cb:usr"].keyboard.all_buttons()] == ["role:user"]
+
+
+def test_self_builder_dict_positional_callback_data_and_case_insensitive_markup(tmp_path: Path):
+    (tmp_path / "oop_builder.py").write_text(
+        """
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import InlineKeyboardButton
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+class ItemCb(CallbackData, prefix="item"):
+    item_id: str
+
+def custommarkup(prefix="nav"):
+    return {"inline_keyboard": [[InlineKeyboardButton(text="Lowercase", callback_data=f"{prefix}:go")]]}
+
+class ViewBuilder:
+    def __init__(self):
+        self.builder = InlineKeyboardBuilder()
+
+    def build_dict(self):
+        return {"inline_keyboard": [
+            {"text": "DictBtn", "callback_data": ItemCb(item_id="7").pack()},
+            InlineKeyboardButton("PosBtn", ItemCb(item_id="8").pack()),
+        ]}
+
+    def build_attr(self):
+        self.builder.button(text="SelfBtn", callback_data="self_go")
+        return self.builder.as_markup()
+
+@router.callback_query(F.data == "oop")
+async def on_oop(call):
+    await call.message.answer("OOP", reply_markup=ViewBuilder().build_attr())
+
+@router.callback_query(F.data == "cm")
+async def on_cm(call):
+    await call.message.answer("CM", reply_markup=custommarkup("shop"))
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert [b.callback_data for b in parser.nodes["cb:oop"].keyboard.all_buttons()] == ["self_go"]
+    assert [b.callback_data for b in parser.nodes["cb:cm"].keyboard.all_buttons()] == ["shop:go"]
+    assert [b.callback_data for b in parser.keyboards["ViewBuilder.build_dict"].all_buttons()] == [
+        "ItemCb",
+        "ItemCb",
+    ]
+
+
+def test_text_triggers_match_message_text_and_actionless_callbackdata(tmp_path: Path):
+    (tmp_path / "routes_extra.py").write_text(
+        """
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+class MyCb(CallbackData, prefix="MyCb"):
+    pass
+
+@router.message(F.text == "hello")
+async def on_hello(message):
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Trigger", callback_data=MyCb().pack())]
+    ])
+    await message.answer("Hello!", reply_markup=kb)
+
+@router.message()
+async def on_match(message):
+    match message.text:
+        case "/about":
+            await message.answer("About")
+
+@router.callback_query(MyCb.filter())
+async def on_my_cb(call):
+    await call.message.edit_text("Handled", reply_markup=InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Back", callback_data="back")]]
+    ))
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert "txt:hello" in parser.nodes
+    assert parser.nodes["txt:hello"].trigger_type == "text"
+    assert "cmd:/about" in parser.nodes
+
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    assert any(e.from_node_id == "txt:hello" and e.to_node_id == "cb:MyCb:*" for e in bot_map.edges)
+    dangling = [i for i in bot_map.issues if i.issue_type == "dangling_handler"]
+    assert not any("MyCb" in i.message or "txt:hello" in i.message for i in dangling)
+
+
+def test_dispatch_short_text_caption_and_toast_only_fallback(tmp_path: Path):
+    (tmp_path / "dispatch_slots.py").write_text(
+        """
+@router.callback_query(F.data == "short")
+async def on_short(call):
+    await call.message.edit_text("ok")
+
+@router.callback_query(F.data == "photo")
+async def on_photo(call):
+    await call.message.answer_photo(photo="file_123", caption="Product photo")
+
+@router.callback_query(F.data == "toast")
+async def on_toast(call):
+    await call.answer("Saved!", show_alert=True)
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert parser.nodes["cb:short"].text_template == "ok"
+    assert parser.nodes["cb:photo"].text_template == "Product photo"
+    assert "Saved!" in parser.nodes["cb:toast"].text_template

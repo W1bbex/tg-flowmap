@@ -14,6 +14,10 @@ from tg_flowmap.sast.linter import (
     lint_skipped_files,
 )
 
+_BACK_TEXT_KEYWORDS = (
+    "назад", "back", "«", "‹", "↩", "отмена", "cancel", "закрыть", "close", "выход", "меню"
+)
+
 
 class GraphAnalyzer:
     """Resolves navigation edges across parsed handlers/keyboards and runs SAST lint passes."""
@@ -50,7 +54,7 @@ class GraphAnalyzer:
         if not (node.keyboard and getattr(node.keyboard, "keyboard_type", "inline") == "reply" and btn.text):
             return False
         btn_text_low = btn.text.lower()
-        btn_is_back = any(k in btn_text_low for k in ("назад", "back", "«", "‹", "↩"))
+        btn_is_back = any(k in btn_text_low for k in _BACK_TEXT_KEYWORDS)
         text_target = btn.text.strip()
         cmd_candidate = f"cmd:/{text_target.lstrip('/')}"
         matched_id = cmd_candidate if cmd_candidate in self.nodes else self.screen_aliases.get(cmd_candidate)
@@ -103,10 +107,7 @@ class GraphAnalyzer:
             btn_text = btn.text or ""
             is_back = (
                 (
-                    any(
-                        k in btn_text.lower()
-                        for k in ("назад", "back", "«", "‹", "↩", "отмена", "cancel", "закрыть", "close", "выход", "меню")
-                    )
+                    any(k in btn_text.lower() for k in _BACK_TEXT_KEYWORDS)
                     if btn_text
                     else False
                 )
@@ -215,7 +216,12 @@ class GraphAnalyzer:
 
             patterns = (node_id[3:], *aliases) if is_callback else aliases
             if wildcard_target is None and any(
-                len(pattern) > 1 and pattern.endswith("*") and cb.startswith(pattern[:-1])
+                len(pattern) > 1
+                and pattern.endswith("*")
+                and (
+                    cb.startswith(pattern[:-1])
+                    or (pattern.endswith(":*") and cb == pattern[:-2])
+                )
                 for pattern in patterns
             ):
                 wildcard_target = node_id

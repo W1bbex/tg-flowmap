@@ -54,7 +54,11 @@ def parse_button_dict(
     d: dict[str, Any] = {}
     for k, v in zip(elt_node.keys, elt_node.values):
         if isinstance(k, ast.Constant):
-            d[str(k.value)] = _ast_to_value(v, local_vars, active_constants)
+            key_name = str(k.value)
+            val = _ast_to_value(v, local_vars, active_constants)
+            if val is None and key_name == "callback_data" and isinstance(v, ast.Call):
+                val = _extract_callback_factory_value(v, local_vars, active_constants)
+            d[key_name] = val
     d_text = d.get("text")
     text = str(d_text) if (d_text is not None and d_text != "") else "Button"
     cb_val = d.get("callback_data")
@@ -123,7 +127,10 @@ def parse_button_call(
 
     cb_val = kwargs.get("callback_data")
     if cb_val is None and len(elt_node.args) > 1:
-        cb_val = _ast_to_value(elt_node.args[1], local_vars, active_constants)
+        cb_arg = elt_node.args[1]
+        cb_val = _ast_to_value(cb_arg, local_vars, active_constants)
+        if cb_val is None and isinstance(cb_arg, ast.Call):
+            cb_val = _extract_callback_factory_value(cb_arg, local_vars, active_constants)
 
     icon_emoji = kwargs.get("icon_custom_emoji_id")
     if icon_emoji:

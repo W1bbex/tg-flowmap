@@ -192,51 +192,53 @@ def _extract_callback_decorator_routes_ast(
 
 def _extract_command_decorator_routes_ast(
     dec: ast.AST, func_name: str, active_constants: dict[str, Any]
-) -> List[str]:
-    commands: List[str] = []
+) -> List[Tuple[str, str]]:
+    commands: List[Tuple[str, str]] = []
+    seen: set[Tuple[str, str]] = set()
+
+    def _add(pat: str, kind: str) -> None:
+        key = (pat, kind)
+        if pat and key not in seen:
+            seen.add(key)
+            commands.append(key)
+
     for node in ast.walk(dec):
         if isinstance(node, ast.Call):
             call_name = getattr(node.func, "attr", None) or getattr(node.func, "id", "")
             if call_name == "CommandStart":
-                if "start" not in commands:
-                    commands.append("start")
+                _add("start", "command")
             elif call_name == "Command":
                 for arg in node.args:
                     for cmd in _iter_eval_strings(arg, active_constants):
-                        clean = cmd.lstrip("/")
-                        if clean and clean not in commands:
-                            commands.append(clean)
+                        _add(cmd.lstrip("/"), "command")
                 for kw in node.keywords:
                     if kw.arg == "commands":
                         for cmd in _iter_eval_strings(kw.value, active_constants):
-                            clean = cmd.lstrip("/")
-                            if clean and clean not in commands:
-                                commands.append(clean)
+                            _add(cmd.lstrip("/"), "command")
             elif call_name == "in_" and isinstance(node.func, ast.Attribute) and node.args:
                 if _classify_operand_source(node.func.value) == "command":
                     for item in _iter_eval_strings(node.args[0], active_constants):
                         if item.startswith("/"):
-                            clean = item.lstrip("/")
-                            if clean and clean not in commands:
-                                commands.append(clean)
+                            _add(item.lstrip("/"), "command")
+                        else:
+                            _add(item, "text")
             else:
                 for kw in node.keywords:
                     if kw.arg == "commands":
                         for cmd in _iter_eval_strings(kw.value, active_constants):
-                            clean = cmd.lstrip("/")
-                            if clean and clean not in commands:
-                                commands.append(clean)
+                            _add(cmd.lstrip("/"), "command")
         elif isinstance(node, ast.Compare):
             for val, kind in _extract_compare_routes(node, active_constants):
-                if kind == "command" and val.startswith("/"):
-                    clean = val.lstrip("/")
-                    if clean and clean not in commands:
-                        commands.append(clean)
+                if kind == "command":
+                    if val.startswith("/"):
+                        _add(val.lstrip("/"), "command")
+                    else:
+                        _add(val, "text")
     if not commands and not _decorator_has_state_filter(dec):
         if func_name.startswith("cmd_") or func_name.startswith("command_"):
-            commands.append(func_name.split("_", 1)[1])
+            _add(func_name.split("_", 1)[1], "command")
         elif func_name in ("start", "start_handler", "start_command"):
-            commands.append("start")
+            _add("start", "command")
     return commands
 
 
@@ -299,9 +301,13 @@ class RouteExtractorMixin:
     def _inspect_match_route(self, match_node: Any, filepath: Path) -> None:
         """Handles Python 3.10+ match ... case statements."""
         subject = getattr(match_node, "subject", None)
-        sub_name = getattr(subject, "id", "") or getattr(subject, "attr", "")
-        if sub_name not in ("data", "call_data", "callback_data"):
-            return
+        kind = _classify_operand_source(subject)
+        if kind is None:
+            sub_name = getattr(subject, "id", "") or getattr(subject, "attr", "")
+            if sub_name in ("data", "call_data", "callback_data"):
+                kind = "callback"
+            else:
+                return
 
         active_constants = self._get_constants_for_file(filepath)
         for case in getattr(match_node, "cases", []):
@@ -318,16 +324,36 @@ class RouteExtractorMixin:
                 continue
             text_template, kb_ref, inline_kb = self._find_message_dispatch(case.body, filepath)
             for route_val in route_vals:
+                if kind == "callback":
+                    node_id = f"cb:{route_val}"
+                    title = route_val
+                    trigger_type = "callback"
+                    trigger_pattern = route_val
+                    aliases: List[str] = []
+                elif route_val.startswith("/"):
+                    c_clean = route_val.lstrip("/")
+                    node_id = f"cmd:/{c_clean}"
+                    title = f"/{c_clean}"
+                    trigger_type = "command"
+                    trigger_pattern = f"/{c_clean}"
+                    aliases = []
+                else:
+                    node_id = f"txt:{route_val}"
+                    title = route_val
+                    trigger_type = "text"
+                    trigger_pattern = route_val
+                    aliases = [route_val]
                 self._add_node(
-                    node_id=f"cb:{route_val}",
-                    title=route_val,
+                    node_id=node_id,
+                    title=title,
                     text_template=text_template or f"Экран {route_val}",
                     source_file=filepath,
                     lineno=getattr(case.pattern, "lineno", 0),
-                    trigger_type="callback",
-                    trigger_pattern=route_val,
+                    trigger_type=trigger_type,
+                    trigger_pattern=trigger_pattern,
                     kb_ref=kb_ref,
                     inline_kb=inline_kb,
+                    aliases=aliases,
                 )
 
     def _inspect_if_route(self, if_node: ast.If, filepath: Path) -> None:
@@ -427,16 +453,31 @@ class RouteExtractorMixin:
                 if not commands:
                     continue
                 text_template, kb_ref, inline_kb = self._find_message_dispatch(func_node.body, filepath)
-                for cmd in commands:
-                    c_clean = cmd.lstrip("/")
+                for pat, msg_kind in commands:
+                    if msg_kind == "command":
+                        c_clean = pat.lstrip("/")
+                        node_id = f"cmd:/{c_clean}"
+                        title = f"/{c_clean}"
+                        trigger_type = "command"
+                        trigger_pattern = f"/{c_clean}"
+                        aliases: List[str] = []
+                        fallback_title = f"Command /{c_clean}"
+                    else:
+                        node_id = f"txt:{pat}"
+                        title = pat
+                        trigger_type = "text"
+                        trigger_pattern = pat
+                        aliases = [pat]
+                        fallback_title = f"Handler {func_node.name}"
                     self._add_node(
-                        node_id=f"cmd:/{c_clean}",
-                        title=f"/{c_clean}",
-                        text_template=text_template or f"Command /{c_clean}",
+                        node_id=node_id,
+                        title=title,
+                        text_template=text_template or fallback_title,
                         source_file=filepath,
                         lineno=func_node.lineno,
-                        trigger_type="command",
-                        trigger_pattern=f"/{c_clean}",
+                        trigger_type=trigger_type,
+                        trigger_pattern=trigger_pattern,
                         kb_ref=kb_ref,
                         inline_kb=inline_kb,
+                        aliases=aliases,
                     )

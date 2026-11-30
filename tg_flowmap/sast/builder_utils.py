@@ -2,10 +2,51 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.evaluator import _ast_to_value
+
+
+def iter_scope_nodes(root: ast.AST) -> Iterator[ast.AST]:
+    """Yields AST nodes within the current scope without descending into nested defs or classes."""
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in reversed(list(ast.iter_child_nodes(node))):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            stack.append(child)
+
+
+def extract_receiver_name(node: ast.AST | None) -> str:
+    """Extracts a dotted identifier for Name or Attribute receivers like `builder` or `self.builder`."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parts: list[str] = []
+        curr: ast.AST = node
+        while isinstance(curr, ast.Attribute):
+            parts.append(curr.attr)
+            curr = curr.value
+        if isinstance(curr, ast.Name):
+            parts.append(curr.id)
+            return ".".join(reversed(parts))
+        if parts:
+            return ".".join(reversed(parts))
+    return ""
+
+
+def detect_builder_type(call_node: ast.Call) -> str | None:
+    """Detects 'reply' or 'inline' keyboard builder type from a constructor call."""
+    call_name = getattr(call_node.func, "id", "") or getattr(call_node.func, "attr", "")
+    low = call_name.lower()
+    if "reply" in low:
+        return "reply"
+    if "inline" in low:
+        return "inline"
+    return None
 
 
 def unwind_call_chain(call_node: ast.Call) -> tuple[str | None, list[tuple[str, ast.Call]]]:
@@ -17,8 +58,9 @@ def unwind_call_chain(call_node: ast.Call) -> tuple[str | None, list[tuple[str, 
     while isinstance(curr, ast.Call) and isinstance(curr.func, ast.Attribute):
         chain.append((curr.func.attr, curr))
         curr = curr.func.value
-    if isinstance(curr, ast.Name):
-        return curr.id, list(reversed(chain))
+    if isinstance(curr, (ast.Name, ast.Attribute)):
+        root_name = extract_receiver_name(curr)
+        return (root_name or None), list(reversed(chain))
     if isinstance(curr, ast.Call):
         func_name = getattr(curr.func, "id", None) or getattr(curr.func, "attr", "")
         lineno = getattr(curr, "lineno", 0)
@@ -98,7 +140,7 @@ def resolve_as_markup_call(
 ) -> Keyboard | None:
     """Resolves `builder.as_markup()` including inline chained builder calls."""
     b_obj = getattr(call_node.func, "value", None)
-    b_name = getattr(b_obj, "id", "")
+    b_name = extract_receiver_name(b_obj)
     if not b_name and isinstance(b_obj, ast.Call):
         root_id, chain = unwind_call_chain(b_obj)
         if root_id:

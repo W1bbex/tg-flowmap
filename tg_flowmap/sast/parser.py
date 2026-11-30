@@ -15,18 +15,12 @@ from tg_flowmap.sast.command_parser import CommandParserMixin
 from tg_flowmap.sast.dispatch_parser import DispatchParserMixin
 from tg_flowmap.sast.evaluator import extract_module_constants
 from tg_flowmap.sast.keyboard_parser import KeyboardParserMixin, KeyboardStore
-from tg_flowmap.sast.route_extractor import (
-    RouteExtractorMixin,
-    _classify_operand_source,
-    _unwrap_operand,
-)
+from tg_flowmap.sast.route_extractor import RouteExtractorMixin
 from tg_flowmap.sast.screen_consolidator import ScreenConsolidatorMixin
 
 __all__ = [
     "AstParser",
     "KeyboardStore",
-    "_classify_operand_source",
-    "_unwrap_operand",
 ]
 
 
@@ -57,6 +51,7 @@ class AstParser(
         self.global_constants: Dict[str, Any] = {}
         self.module_constants: Dict[str, Dict[str, Any]] = {}
         self._constant_source_modules: Dict[str, Set[str]] = {}
+        self._bootstrap_constant_keys: Set[str] = set()
         self._current_filepath: Optional[Path] = None
         self.custom_emoji_ids: Set[str] = set()
         self.registered_menu_commands: Set[str] = set()
@@ -64,9 +59,56 @@ class AstParser(
         self.skipped_files: List[Tuple[Path, str]] = []
         self.parsed_files: Set[Path] = set()
 
+    def _load_icons_json(self, base_dir: Path) -> None:
+        """Loads optional icons.json / resources/icons.json bootstrap constants once per parse."""
+        resolved_dir = base_dir.resolve()
+        candidates = [
+            resolved_dir / "resources" / "icons.json",
+            resolved_dir / "icons.json",
+        ]
+        if resolved_dir.parent != resolved_dir:
+            candidates.extend([
+                resolved_dir.parent / "resources" / "icons.json",
+                resolved_dir.parent / "icons.json",
+            ])
+        for candidate in candidates:
+            if candidate.exists() and candidate.is_file():
+                try:
+                    data = json.loads(candidate.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        self.global_constants["ICONS"] = data
+                        self.global_constants["CANONICAL_ICONS"] = data
+                        self._bootstrap_constant_keys.update(("ICONS", "CANONICAL_ICONS"))
+                        break
+                except Exception as exc:
+                    logger.warning("Failed to load %s: %s", candidate, exc)
+
+    def _resolve_keyboard_aliases(self) -> None:
+        """Resolves transitive keyboard alias chains (kb_a -> kb_b -> kb_c) to a fixed point."""
+        for file_str, mod_aliases in self.module_keyboard_aliases.items():
+            mod_dict = self.module_keyboards.setdefault(file_str, {})
+            changed = True
+            while changed:
+                changed = False
+                for alias, target in mod_aliases.items():
+                    if target in mod_dict and alias not in mod_dict:
+                        mod_dict[alias] = mod_dict[target]
+                        changed = True
+        changed = True
+        while changed:
+            changed = False
+            for alias, target in self.keyboard_aliases.items():
+                if target in self.keyboards and alias not in self.keyboards:
+                    self.keyboards[alias] = self.keyboards[target]
+                    changed = True
+
     def parse_dir(self, dirpath: Path, recursive: bool = True) -> None:
         """Parses all python files in a directory, ignoring heavy/system and test folders."""
         self.reset()
+        if not dirpath.exists() or not dirpath.is_dir():
+            logger.warning("Target directory does not exist: %s", dirpath)
+            self.skipped_files.append((dirpath, "DirectoryNotFound: path does not exist"))
+            return
         ignored_dirs = {
             ".git",
             ".venv",
@@ -79,21 +121,7 @@ class AstParser(
             ".vscode",
         }
 
-        # Look for icons.json in project
-        for candidate in [
-            dirpath / "resources" / "icons.json",
-            dirpath / "icons.json",
-            dirpath.parent / "resources" / "icons.json",
-        ]:
-            if candidate.exists():
-                try:
-                    data = json.loads(candidate.read_text(encoding="utf-8"))
-                    if isinstance(data, dict):
-                        self.global_constants["ICONS"] = data
-                        self.global_constants["CANONICAL_ICONS"] = data
-                        break
-                except Exception as exc:
-                    logger.warning("Failed to load %s: %s", candidate, exc)
+        self._load_icons_json(dirpath)
 
         py_files: List[Path] = []
         for root, dirs, files in os.walk(dirpath):
@@ -124,15 +152,8 @@ class AstParser(
             except Exception as e:
                 self.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
 
-        # Resolve keyboard aliases (preferring file-local aliases before global fallbacks)
-        for file_str, mod_aliases in self.module_keyboard_aliases.items():
-            mod_dict = self.module_keyboards.setdefault(file_str, {})
-            for alias, target in mod_aliases.items():
-                if target in mod_dict and alias not in mod_dict:
-                    mod_dict[alias] = mod_dict[target]
-        for alias, target in self.keyboard_aliases.items():
-            if target in self.keyboards and alias not in self.keyboards:
-                self.keyboards[alias] = self.keyboards[target]
+        # Resolve keyboard aliases transitively (preferring file-local aliases before global fallbacks)
+        self._resolve_keyboard_aliases()
 
         # Pass 2: Extract message nodes and routes across all parsed files
         for filepath, tree in parsed_trees:
@@ -148,6 +169,8 @@ class AstParser(
     def parse_file(self, filepath: Path, reset: bool = True) -> None:
         if reset:
             self.reset()
+        if reset or not self._bootstrap_constant_keys:
+            self._load_icons_json(filepath.parent)
         self.parsed_files.discard(filepath)
         try:
             content = filepath.read_text(encoding="utf-8", errors="replace")
@@ -161,14 +184,16 @@ class AstParser(
             self.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
             return
 
-        self._extract_global_constants(tree, filepath)
-        self._extract_keyboards(tree, filepath)
-        self._extract_set_my_commands(tree, filepath)
-        for alias, target in self.keyboard_aliases.items():
-            if target in self.keyboards and alias not in self.keyboards:
-                self.keyboards[alias] = self.keyboards[target]
-        self._extract_handlers(tree, filepath)
-        self._consolidate_duplicate_screens()
+        try:
+            self._extract_global_constants(tree, filepath)
+            self._extract_keyboards(tree, filepath)
+            self._extract_set_my_commands(tree, filepath)
+            self._resolve_keyboard_aliases()
+            self._extract_handlers(tree, filepath)
+            self._consolidate_duplicate_screens()
+        except Exception as e:
+            self.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
+            return
         self.parsed_files.add(filepath)
 
     def _extract_global_constants(self, tree: ast.AST, filepath: Optional[Path] = None) -> None:
@@ -184,6 +209,8 @@ class AstParser(
                 self._constant_source_modules.setdefault(k, set()).add(file_str)
 
         for k, v in constants.items():
+            if k in self._bootstrap_constant_keys:
+                continue
             owners = self._constant_source_modules.get(k, set())
             if len(owners) > 1:
                 self.global_constants.pop(k, None)
@@ -201,7 +228,10 @@ class AstParser(
             if mod_consts is None and len(self.module_constants) <= 1:
                 mod_consts = self.module_constants.get(stem)
             if mod_consts:
-                res.update(mod_consts)
+                for k, v in mod_consts.items():
+                    if k in self._bootstrap_constant_keys and v is None:
+                        continue
+                    res[k] = v
         return res
 
     def get_keyboard(self, kb_ref: str, filepath: Optional[Path] = None) -> Optional[Keyboard]:

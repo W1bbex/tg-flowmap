@@ -108,16 +108,26 @@ def is_callback_in_project_keyboards(node_id: str, all_project_callbacks: set[st
     if not node_id.startswith("cb:"):
         return False
     cb = node_id[3:]
-    clean_cb = cb.rstrip("*")
+    if not cb:
+        return False
+    cb_prefix = cb[:-1] if cb.endswith("*") and len(cb) > 1 else None
     for pcb in all_project_callbacks:
+        if not pcb:
+            continue
         if pcb == cb:
             return True
-        if clean_cb and (pcb.startswith(clean_cb) or clean_cb.startswith(pcb.rstrip("*"))):
+        if cb_prefix is not None and (
+            pcb.startswith(cb_prefix) or (cb_prefix.endswith(":") and pcb == cb_prefix[:-1])
+        ):
             return True
-        if pcb.endswith("*") and cb.startswith(pcb[:-1]):
+        if pcb.endswith("*") and len(pcb) > 1 and cb.startswith(pcb[:-1]):
             return True
-        for sep in (":", "_"):
-            if sep in pcb and sep in cb and pcb.split(sep, 1)[0] == cb.split(sep, 1)[0]:
+        if "$" in pcb:
+            dyn_prefix = pcb.split("$", 1)[0]
+            if dyn_prefix and (
+                cb.startswith(dyn_prefix)
+                or (cb_prefix is not None and cb_prefix.startswith(dyn_prefix))
+            ):
                 return True
     return False
 
@@ -137,7 +147,7 @@ def lint_dangling_handlers(
 
     issues: list[Issue] = []
     for node_id, node in nodes.items():
-        if node_id in called_targets or node_id in ROOT_NODE_IDS or node_id.startswith("cmd:"):
+        if node_id in called_targets or node_id in ROOT_NODE_IDS or node_id.startswith(("cmd:", "txt:")):
             continue
         if is_callback_in_project_keyboards(node_id, all_project_callbacks):
             continue
