@@ -270,3 +270,19 @@ def test_core_package_has_no_sast_or_dast_imports():
                 ):
                     violations.append(f"{py_file.name}:{node.lineno} imports {node.module}")
     assert violations == []
+
+
+def test_env_token_logs_warning_on_unreadable_dotenv(tmp_path: Path, monkeypatch, caplog):
+    from tg_flowmap.core.env import load_env_token
+
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("BOT_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    # Make .env a directory so read_text raises OSError/PermissionError/IsADirectoryError
+    (tmp_path / ".env").mkdir()
+    with caplog.at_level("WARNING", logger="tg_flowmap.core.env"):
+        token = load_env_token(tmp_path)
+
+    assert token is None
+    assert any(rec.levelname == "WARNING" and ".env" in rec.message for rec in caplog.records)

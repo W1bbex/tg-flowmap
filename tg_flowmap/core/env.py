@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 def load_env_token(target_path: Path) -> Optional[str]:
@@ -44,6 +47,6 @@ def load_env_token(target_path: Path) -> Optional[str]:
                     v = v.strip().strip("'\"")
                     if k in ("TELEGRAM_BOT_TOKEN", "BOT_TOKEN") and ":" in v:
                         return v
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Не удалось прочитать %s (%s): %s", env_path, type(exc).__name__, exc)
     return None
