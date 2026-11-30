@@ -156,7 +156,7 @@ def test_crawler_resume_marks_interrupted_and_requeues(cfg, state, tmp_path):
     state.timeline_create("aid_fake", BOT, "press", {"label": "X"})
     crawler2, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
     status = asyncio.run(crawler2.run(resume=True))
-    assert status in ("done", "paused")
+    assert status == "done"
     tl = [t["status"] for t in state.timeline_all(BOT) if t["action_id"] == "aid_fake"]
     assert tl == ["interrupted"]
     # «несуществующий» экран корректно пропущен (skipped), не падает

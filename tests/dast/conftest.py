@@ -6,6 +6,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import weakref
+
 import pytest
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -142,10 +144,28 @@ class FakeNavigator:
 
 def make_crawler(cfg, state, nav, bot="@fake_bot", tmp_path=None):
     writer = TimelineWriter((tmp_path or cfg.root) / f"timeline_{bot}.jsonl")
+    weakref.finalize(writer, writer.close)
     logger = ActionLogger(state, writer)
     safety = SafetyFilter(cfg)
     return BotCrawler(cfg, state, logger, safety, nav, {}, bot,
                       media_dir=(tmp_path or cfg.root) / "media"), writer
+
+
+@pytest.fixture(autouse=True)
+def _auto_close_timeline_writers(monkeypatch):
+    opened: list[TimelineWriter] = []
+    orig_init = TimelineWriter.__init__
+
+    def _tracked_init(self, path):
+        orig_init(self, path)
+        opened.append(self)
+
+    monkeypatch.setattr(TimelineWriter, "__init__", _tracked_init)
+    try:
+        yield
+    finally:
+        for writer in opened:
+            writer.close()
 
 
 @pytest.fixture

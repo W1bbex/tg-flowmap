@@ -5,7 +5,6 @@ locality planning, визуальных карт и миграций.
 from __future__ import annotations
 
 import asyncio
-import os
 import random
 import sqlite3
 from pathlib import Path
@@ -556,15 +555,44 @@ def test_crawler_stops_when_action_budget_is_reached(cfg, state, tmp_path):
 # 21. Property/fuzz test: случайные callback bytes и циклические графы
 def test_fuzz_random_callback_bytes_and_cycles(cfg, state):
     """Fuzzing тест: 50 случайных комбинаций callback bytes и переходов в циклических графах."""
-    random.seed(42)
+    rng = random.Random(42)
     graph = NavigationGraph(BOT, state)
 
+    msg_rowids: dict[str, int] = {}
+    for idx in range(1, 6):
+        cur = state._exec(
+            "INSERT INTO messages (bot, chat_id, message_id, event_type, captured_at, screen_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (BOT, 100, idx, "new", "2026-01-01T00:00:00Z", f"s_{idx}"),
+        )
+        msg_rowids[f"s_{idx}"] = cur.lastrowid
+
+    expected_bytes: dict[int, bytes] = {}
     for i in range(50):
-        cb_bytes = os.urandom(random.randint(1, 64))
-        src = f"s_{random.randint(1, 5)}"
-        dst = f"s_{random.randint(1, 5)}"
-        act_id = f"act_{random.randint(1, 10)}"
-        graph.record_transition(src, act_id, dst, "edit")
+        cb_bytes = rng.randbytes(rng.randint(1, 64))
+        expected_bytes[i] = cb_bytes
+        src = f"s_{rng.randint(1, 5)}"
+        dst = f"s_{rng.randint(1, 5)}"
+        btn = ButtonRef(
+            row=i // 4,
+            col=i % 4,
+            label=f"Fuzz {i}",
+            button_type="callback",
+            callback_data=cb_bytes,
+            message_id=int(src.split("_")[1]),
+        )
+        ids = state.insert_button_instances(BOT, src, msg_rowids[src], [btn])
+        assert len(ids) == 1
+        assert btn.button_fp is not None
+        graph.record_transition(src, btn.button_fp, dst, "edit")
+
+    persisted_by_label: dict[str, bytes] = {}
+    for rowid in msg_rowids.values():
+        for inst in state.button_instances_for_message(rowid):
+            persisted_by_label[inst["label"]] = bytes(inst["callback_data"])
+    assert len(persisted_by_label) == 50
+    for i, cb_bytes in expected_bytes.items():
+        assert persisted_by_label[f"Fuzz {i}"] == cb_bytes
 
     # Поиск путей не должен падать или зацикливаться бесконечно
     for start in range(1, 6):

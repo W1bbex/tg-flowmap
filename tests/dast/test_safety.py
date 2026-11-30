@@ -146,3 +146,28 @@ def test_danger_word_word_boundaries():
     ok_cb_ban, reason_cb_ban = s.button_verdict("Action", "callback", "Menu", callback_data="admin_ban_user")
     assert ok_cb_ban is False
     assert reason_cb_ban == "danger_callback_word:ban"
+
+
+def test_callback_data_danger_word_inflections_and_actions():
+    """Verify inflected and newly added danger words are blocked in callback_data."""
+    s = make_safety()
+
+    blocked_payloads = [
+        ("buy_item_2", "danger_callback_word:buy"),
+        ("paying_order", "danger_callback_word:paying"),
+        ("confirmed_step", "danger_callback_word:confirmed"),
+        ("deleting_item", "danger_callback_word:deleting"),
+        ("withdraw_funds", "danger_callback_word:withdraw"),
+        ("перевести_сумму", "danger_callback_word:перевести"),
+        ("оплатите:123", "danger_callback_word:оплатите"),
+    ]
+    for payload, expected_reason in blocked_payloads:
+        ok, reason = s.button_verdict("Далее", "callback", "Menu", callback_data=payload.encode("utf-8"))
+        assert ok is False, f"{payload} should be blocked"
+        assert reason == expected_reason
+
+    # Word boundaries still allow substrings inside neutral callback payloads
+    for safe_payload in ("preset_1", "urban_theme", "banner_top"):
+        ok, reason = s.button_verdict("Open", "callback", "Menu", callback_data=safe_payload.encode("utf-8"))
+        assert ok is True
+        assert reason is None

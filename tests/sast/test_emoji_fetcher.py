@@ -153,3 +153,48 @@ def test_load_env_token():
         with patch.dict("os.environ", {}, clear=True):
             token = load_env_token(tmp_path)
             assert token == "123456789:AAFakeTokenValue"
+
+
+def test_get_default_cache_dir_prefers_local_project_cache(tmp_path, monkeypatch):
+    import tg_flowmap.sast.emoji as emoji_mod
+
+    fake_module = tmp_path / "pkg" / "sast" / "emoji.py"
+    fake_module.parent.mkdir(parents=True)
+    fake_module.write_text("", encoding="utf-8")
+    monkeypatch.setattr(emoji_mod, "__file__", str(fake_module))
+
+    cache_dir = get_default_cache_dir()
+    assert cache_dir == tmp_path / "pkg" / ".cache" / "emojis"
+    assert cache_dir.is_dir()
+
+
+def test_get_default_cache_dir_falls_back_to_home_on_site_packages_and_permission_error(tmp_path, monkeypatch):
+    import tg_flowmap.sast.emoji as emoji_mod
+
+    fake_home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    site_pkg_file = tmp_path / "site-packages" / "tg_flowmap" / "sast" / "emoji.py"
+    site_pkg_file.parent.mkdir(parents=True)
+    site_pkg_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr(emoji_mod, "__file__", str(site_pkg_file))
+
+    expected_home_cache = fake_home / ".cache" / "tg_flowmap" / "emojis"
+    assert get_default_cache_dir() == expected_home_cache
+    assert expected_home_cache.is_dir()
+
+    ro_pkg_file = tmp_path / "ro_pkg" / "sast" / "emoji.py"
+    ro_pkg_file.parent.mkdir(parents=True)
+    ro_pkg_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr(emoji_mod, "__file__", str(ro_pkg_file))
+
+    blocked_dir = tmp_path / "ro_pkg" / ".cache" / "emojis"
+    real_mkdir = Path.mkdir
+
+    def _guarded_mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        if self == blocked_dir:
+            raise PermissionError("read-only cache dir")
+        return real_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", _guarded_mkdir)
+    assert get_default_cache_dir() == expected_home_cache

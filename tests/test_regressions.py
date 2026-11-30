@@ -64,12 +64,15 @@ def test_wizard_opens_requested_template_and_reads_edited_settings(tmp_path, mon
 
 
 def test_screen_identity_buttons_signature_none_url_comparison() -> None:
-    """Verifies that buttons with None URL do not crash sorted() when compared with string URLs."""
+    """Verifies that buttons with None URL do not crash sorted() and preserve permutation invariance."""
     btn1 = {"row": 0, "col": 0, "label": "Btn", "button_type": "url", "url": None}
     btn2 = {"row": 0, "col": 0, "label": "Btn", "button_type": "url", "url": "https://example.com"}
-    sig = buttons_signature([btn1, btn2])
-    assert len(sig) == 1
-    assert len(sig[0]) == 2
+    sig_ab = buttons_signature([btn1, btn2])
+    sig_ba = buttons_signature([btn2, btn1])
+    assert sig_ab == sig_ba
+    assert len(sig_ab) == 1
+    assert len(sig_ab[0]) == 2
+    assert [entry[3] for entry in sig_ab[0]] == [None, "https://example.com"]
 
 
 def test_screen_identity_row_col_none_fallback() -> None:
@@ -160,7 +163,7 @@ def test_safety_manual_answers_without_at_prefix() -> None:
 
 def test_safety_tron_regex_case_sensitivity() -> None:
     """Verifies that TRON wallet regex requires capital T and is case-sensitive."""
-    tron_pat = WALLET_REGEXES[1]
+    tron_pat = next(pat for pat in WALLET_REGEXES if pat.pattern.startswith(r"\bT["))
     valid_tron = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
     lowercase_false_positive = "t1234567890abcdef1234567890abcdef1"
 
@@ -355,15 +358,16 @@ def test_navigator_send_text_masks_secret_in_timeline(tmp_path: Path):
         cfg.wait_response_timeout = 0.05
         cfg.wait_stabilization = 0.01
         await nav.send_text(secret_val, why="manual_answer")
-        writer.close()
 
     try:
         asyncio.run(_run())
+        writer.close()
         assert sent_raw == [secret_val]
         raw_jsonl = tl_file.read_text(encoding="utf-8")
         assert secret_val not in raw_jsonl
         assert "[скрыто, длина" in raw_jsonl
     finally:
+        writer.close()
         state.close()
 
 
@@ -506,7 +510,7 @@ def test_map_render_escapes_brackets_in_node_title():
 
 def test_safety_bitcoin_legacy_base58_strict():
     """Verifies Bitcoin legacy regex does not match strings containing 0, O, I, l."""
-    btc_regex = WALLET_REGEXES[3]
+    btc_regex = next(pat for pat in WALLET_REGEXES if pat.pattern.startswith(r"\b[13]"))
     valid_btc = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
     assert btc_regex.search(valid_btc) is not None
 
@@ -636,18 +640,28 @@ def test_core_compare_norm_comparator_reports_and_logging(tmp_path: Path, monkey
     monkeypatch.chdir(cwd_dir)
     assert load_env_token(proj) == "222:proj"
 
-    # 5. setup_logging idempotence (closes added handlers cleanly afterwards)
+    # 5. setup_logging idempotence (restores handlers, level, and propagate cleanly)
     log_dir = tmp_path / "logs"
     import logging
+    root_log = logging.getLogger()
     tl_log = logging.getLogger("telethon")
+    original = {log: (list(log.handlers), log.level, log.propagate) for log in (root_log, tl_log)}
+    added_handlers = set()
     before_count = len(tl_log.handlers)
-    setup_logging(log_dir=log_dir)
-    setup_logging(log_dir=log_dir)
-    assert len(tl_log.handlers) == before_count + 1
-    for h in list(tl_log.handlers):
-        if Path(getattr(h, "baseFilename", "")).parent == log_dir:
-            tl_log.removeHandler(h)
-            logging.getLogger().removeHandler(h)
+    try:
+        setup_logging(log_dir=log_dir)
+        setup_logging(log_dir=log_dir)
+        assert len(tl_log.handlers) == before_count + 1
+        for log, (handlers, _, _) in original.items():
+            added_handlers.update(set(log.handlers) - set(handlers))
+    finally:
+        for log, (handlers, level, propagate) in original.items():
+            for h in set(log.handlers) - set(handlers):
+                log.removeHandler(h)
+                added_handlers.add(h)
+            log.setLevel(level)
+            log.propagate = propagate
+        for h in added_handlers:
             h.close()
 
 

@@ -78,7 +78,7 @@ def test_evaluator_recursion_guard_and_tuples_sets_unary():
     local_vars = {"a": ast.Name(id="b"), "b": ast.Name(id="a")}
     res = evaluate_ast_node(ast.Name(id="a"), local_vars=local_vars, max_depth=5)
     # Should terminate gracefully without RecursionError
-    assert res is None or isinstance(res, str)
+    assert res is None
 
 
 def test_mermaid_syntax_recovery_edges():
