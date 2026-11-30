@@ -286,3 +286,21 @@ def test_env_token_logs_warning_on_unreadable_dotenv(tmp_path: Path, monkeypatch
 
     assert token is None
     assert any(rec.levelname == "WARNING" and ".env" in rec.message for rec in caplog.records)
+
+
+def test_comparator_supports_raw_screens_list_and_omits_fabricated_depth(tmp_path: Path):
+    from tg_flowmap.core.comparator import BotComparator
+
+    raw_dast = {
+        "bot": "@sample_bot",
+        "screens": [
+            {"id": "s1", "title": "Start", "text": "Welcome", "buttons": [{"label": "Go"}, {"label": "Back"}]},
+            {"id": "s2", "title": "Leaf", "text": "Done", "buttons": []},
+        ],
+    }
+    comp = BotComparator("SampleBot", raw_dast, "OtherBot", {"nodes": {}})
+    metrics_a, _ = comp._resolve_metrics()
+
+    assert metrics_a["screens_count"] == 2
+    assert metrics_a["buttons_count"] == 2
+    assert metrics_a["max_depth"] is None

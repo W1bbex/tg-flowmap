@@ -92,7 +92,9 @@ class BotComparator:
 
     @staticmethod
     def _extract_metrics_from_dast_graph(data: Dict[str, Any]) -> Dict[str, Any]:
-        nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
+        raw_nodes = data.get("nodes") if data.get("nodes") is not None else data.get("screens")
+        nodes_seq = raw_nodes.values() if isinstance(raw_nodes, dict) else (raw_nodes or [])
+        nodes = [n for n in nodes_seq if isinstance(n, dict)]
         edges = data.get("edges") or []
         summary = data.get("summary") or {}
         return {
@@ -129,6 +131,10 @@ class BotComparator:
                     if isinstance(data["nodes"], list):
                         return self._extract_metrics_from_dast_graph(data)
                     return self.extract_metrics_from_bot_map(data)
+                if isinstance(data.get("screens"), list):
+                    return self._extract_metrics_from_dast_graph(data)
+                if isinstance(data.get("screens"), dict):
+                    return self.extract_metrics_from_bot_map({"nodes": data["screens"]})
                 return self.extract_metrics_from_dast(data)
             if hasattr(data, "nodes"):
                 return self.extract_metrics_from_bot_map(data)
