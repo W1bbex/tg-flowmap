@@ -67,10 +67,11 @@ def build_graph(state: State, bot: str) -> dict:
     for s in screens:
         sid = s["screen_id"]
         msg = latest_details.get(sid)
+        raw_text = msg.get("raw_text") if msg is not None else texts.get(sid)
         nodes.append({
             "id": sid,
             "bot": bot,
-            "text": (texts.get(sid) or "")[:2000],
+            "text": (raw_text or "")[:2000],
             "entities": (msg or {}).get("entities", []),
             "buttons": [
                 {

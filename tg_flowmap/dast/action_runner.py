@@ -254,18 +254,19 @@ class ActionRunner:
 
         return True
 
-    async def explore(self, item: dict) -> None:
+    async def explore(self, item: dict) -> bool:
         c = self._crawler
         screen_id = item["screen_id"]
         path = item["path"]
         depth = item["depth"]
         if depth >= c.cfg.max_depth:
-            return
+            return True
         buttons = c.state.buttons_for_screen(c.bot, screen_id)
-        pressable = [b for b in buttons if not b.blocked_reason and b.button_type in ("callback", "reply")]
+        allowed_types = ("callback", "reply") if c.cfg.press_reply_keyboard else ("callback",)
+        pressable = [b for b in buttons if not b.blocked_reason and b.button_type in allowed_types]
         for b in pressable:
             if c.stopped:
-                return
+                return True
             if c.state.button_explored(c.bot, b.db_id):
                 continue
             if c._actions() >= c.cfg.max_actions_per_bot:
@@ -279,7 +280,7 @@ class ActionRunner:
                         f"не удалось вернуться на экран {screen_id} для кнопки {b.label!r}",
                     )
                     c._bump_errors()
-                    return
+                    return False
 
             cur_instances = (
                 c.state.button_instances_for_message(c._current_msg_rowid)
@@ -326,6 +327,7 @@ class ActionRunner:
             elif outcome.kind in ("edit", "new", "answer_only"):
                 c._consecutive_errors = 0
         await c._maybe_answer_input(screen_id, item)
+        return True
 
     async def record_press(self, b: ButtonRef, item: dict, outcome, depth: int) -> None:
         c = self._crawler

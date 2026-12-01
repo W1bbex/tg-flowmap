@@ -107,6 +107,9 @@ class State:
     def latest_messages_details_map(self, bot: str) -> dict[str, dict]:
         return self.screens.latest_messages_details_map(bot)
 
+    def screen_message_counts(self, bot: str) -> dict[str, int]:
+        return self.screens.screen_message_counts(bot)
+
     def screen_message_versions_map(self, bot: str) -> dict[str, list[dict]]:
         return self.screens.screen_message_versions_map(bot)
 
@@ -168,8 +171,8 @@ class State:
     def transitions_by_button_rowid(self, bot: str) -> dict[int, dict]:
         return self.actions.transitions_by_button_rowid(bot)
 
-    def unexplored_actions_all(self, bot: str) -> dict[str, list[dict]]:
-        return self.actions.unexplored_actions_all(bot)
+    def unexplored_actions_all(self, bot: str, include_reply: bool = True) -> dict[str, list[dict]]:
+        return self.actions.unexplored_actions_all(bot, include_reply=include_reply)
 
     def mark_action_explored(self, bot: str, action_id: str) -> None:
         self.actions.mark_action_explored(bot, action_id)

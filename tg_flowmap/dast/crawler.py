@@ -56,6 +56,7 @@ class BotCrawler:
         self.media_dir = media_dir
         self.volatile = cfg.compiled_volatile()
         self.stopped = False
+        self._exhausted_unexplored = False
         self._current_screen_id: str | None = None
         self._current_msg = None
         self._current_msg_rowid: int | None = None
@@ -87,6 +88,7 @@ class BotCrawler:
 
     async def run(self, resume: bool = False) -> str:
         """Запуск обхода. Возвращает финальный статус бота (done | limit_reached | paused | error)."""
+        self._exhausted_unexplored = False
         self.state.set_bot_status(self.bot, "running")
         try:
             if resume:
@@ -102,7 +104,7 @@ class BotCrawler:
                     self.state.set_bot_status(self.bot, "error", "нет ответа на /start")
                     return "error"
             await self._loop()
-            if self.stopped or self.state.frontier_active_count(self.bot) > 0:
+            if self.stopped or self.state.frontier_active_count(self.bot) > 0 or self._exhausted_unexplored:
                 status = "paused"
             else:
                 status = "done"
@@ -112,13 +114,14 @@ class BotCrawler:
             self.state.set_bot_status(self.bot, "paused", "cancelled")
             raise
         except AbortScan as e:
-            if e.reason == "max_actions_per_bot reached":
+            if e.reason in ("max_actions_per_bot reached", "max_restarts_per_bot reached"):
+                has_pending = (
+                    self.state.frontier_active_count(self.bot) > 0
+                    or bool(self.state.unexplored_actions_all(self.bot, include_reply=self.cfg.press_reply_keyboard))
+                )
                 status = (
                     "limit_reached"
-                    if (
-                        self.state.frontier_active_count(self.bot) > 0
-                        or bool(self.state.unexplored_actions_all(self.bot))
-                    )
+                    if (e.reason == "max_restarts_per_bot reached" or has_pending)
                     else "done"
                 )
                 self.state.set_bot_status(self.bot, status)
@@ -223,8 +226,8 @@ class BotCrawler:
     async def _execute_local_path(self, path_edges: list[Any]) -> bool:
         return await self.action_runner.execute_local_path(path_edges)
 
-    async def _explore(self, item: dict) -> None:
-        await self.action_runner.explore(item)
+    async def _explore(self, item: dict) -> bool:
+        return await self.action_runner.explore(item)
 
     async def _record_press(self, b: ButtonRef, item: dict, outcome, depth: int) -> None:
         await self.action_runner.record_press(b, item, outcome, depth)
@@ -255,7 +258,8 @@ class BotCrawler:
         )
 
         buttons = self.state.buttons_for_screen(self.bot, nav_ref.screen_id)
-        pressable = [b for b in buttons if not b.blocked_reason and b.button_type in ("callback", "reply")]
+        allowed_types = ("callback", "reply") if self.cfg.press_reply_keyboard else ("callback",)
+        pressable = [b for b in buttons if not b.blocked_reason and b.button_type in allowed_types]
         if route_created and (pressable or nav_ref.requires_input):
             self.state.push_frontier(self.bot, route_id, nav_ref.screen_id, [], 0)
 
@@ -278,8 +282,12 @@ class BotCrawler:
         try:
             positioned = await self._ensure_position(legacy_item)
             if positioned:
-                await self._explore(legacy_item)
-                self.state.finish_frontier(legacy_item["id"], "done")
+                explored_ok = await self._explore(legacy_item)
+                if explored_ok is False:
+                    self.state.finish_frontier(legacy_item["id"], "skipped")
+                    failed_targets.add(screen_id)
+                else:
+                    self.state.finish_frontier(legacy_item["id"], "done")
             else:
                 self.state.finish_frontier(legacy_item["id"], "skipped")
                 failed_targets.add(screen_id)
@@ -345,21 +353,43 @@ class BotCrawler:
         nav_mode = getattr(self.cfg, "navigation_mode", "graph")
 
         while not self.stopped:
-            if self._actions() >= self.cfg.max_actions_per_bot:
+            actions_done = await asyncio.to_thread(self._actions)
+            if actions_done >= self.cfg.max_actions_per_bot:
                 raise AbortScan("max_actions_per_bot reached")
 
-            legacy_item = self.state.pop_frontier(self.bot)
+            legacy_item = await asyncio.to_thread(self.state.pop_frontier, self.bot)
             if legacy_item is not None:
                 await self._handle_frontier_item(legacy_item, visits, failed_targets)
                 continue
 
             if nav_mode == "legacy":
+                if failed_targets:
+                    self._exhausted_unexplored = True
+                else:
+                    unexplored_legacy = await asyncio.to_thread(
+                        self.state.unexplored_actions_all,
+                        self.bot,
+                        include_reply=self.cfg.press_reply_keyboard,
+                    )
+                    screens_legacy = await asyncio.to_thread(self.state.screens_all, self.bot)
+                    eligible_legacy = {
+                        screen["screen_id"]
+                        for screen in screens_legacy
+                        if screen["depth_min"] < self.cfg.max_depth
+                    }
+                    if any(sid in eligible_legacy for sid in unexplored_legacy):
+                        self._exhausted_unexplored = True
                 return
 
-            unexplored = self.state.unexplored_actions_all(self.bot)
+            unexplored = await asyncio.to_thread(
+                self.state.unexplored_actions_all,
+                self.bot,
+                include_reply=self.cfg.press_reply_keyboard,
+            )
+            screens = await asyncio.to_thread(self.state.screens_all, self.bot)
             eligible = {
                 screen["screen_id"]
-                for screen in self.state.screens_all(self.bot)
+                for screen in screens
                 if screen["depth_min"] < self.cfg.max_depth
             }
             unexplored = {
@@ -369,12 +399,20 @@ class BotCrawler:
             if not unexplored:
                 return
 
-            plan = self.planner.plan_next_step(
+            plan = await asyncio.to_thread(
+                self.planner.plan_next_step,
                 self._current_screen_id,
                 unexplored,
-                known_routes=self.state.routes_all(self.bot),
+                known_routes=lambda: self.state.routes_all(self.bot),
             )
             if plan.plan_type == "exhausted":
+                self._exhausted_unexplored = True
+                await asyncio.to_thread(
+                    self.state.errors_add,
+                    self.bot,
+                    "navigation_exhausted",
+                    f"остались недостижимые экраны с неисследованными действиями ({len(unexplored)})",
+                )
                 return
 
             await self._handle_graph_step(plan, failed_targets)

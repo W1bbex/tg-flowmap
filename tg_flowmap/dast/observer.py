@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from .capture import capture_message, extract_buttons
@@ -57,29 +58,38 @@ class ScreenObserver:
         c = self._crawler
         capture, buttons, fp = c._capture_and_fp(msg, event_type)
         screen_id = screen_id_of(fp)
+        allowed_types = ("callback", "reply") if c.cfg.press_reply_keyboard else ("callback",)
         pressable = [
             b for b in buttons
+            if not b.blocked_reason and b.button_type in allowed_types
+        ]
+        nav_labels = [
+            b.label for b in buttons
             if not b.blocked_reason and b.button_type in ("callback", "reply")
         ]
         requires_input = c.safety.screen_requires_input(
             capture.raw_text,
             capture.has_force_reply,
-            [b.label for b in pressable],
+            nav_labels,
         )
-        existing = c.state.get_screen_by_fp(c.bot, fp)
-        created = existing is None
-        if created:
-            _, created = c.state.upsert_screen(
-                c.bot,
-                screen_id,
-                fp,
-                depth,
-                normalize_text(capture.raw_text, c.volatile),
-                requires_input,
-            )
-        elif requires_input:
-            c.state.set_screen_requires_input(c.bot, screen_id, True)
 
+        def _upsert_screen_meta() -> bool:
+            existing = c.state.get_screen_by_fp(c.bot, fp)
+            is_created = existing is None
+            if is_created:
+                _, is_created = c.state.upsert_screen(
+                    c.bot,
+                    screen_id,
+                    fp,
+                    depth,
+                    normalize_text(capture.raw_text, c.volatile),
+                    requires_input,
+                )
+            elif requires_input:
+                c.state.set_screen_requires_input(c.bot, screen_id, True)
+            return is_created
+
+        created = await asyncio.to_thread(_upsert_screen_meta)
         c.graph.add_node(screen_id)
 
         if capture.media and c.navigator is not None and c.media_dir is not None:
@@ -87,39 +97,45 @@ class ScreenObserver:
             if primary_media is not None:
                 primary_media.file_path = await c.navigator.download_media(msg, c.media_dir)
 
-        msg_rowid = c.state.insert_message(capture, screen_id)
-        c.state.insert_button_instances(c.bot, screen_id, msg_rowid, buttons)
-        if created:
-            fps = [button_fingerprint(b.label, b.callback_hex, b.url, b.button_type) for b in buttons]
-            c.state.insert_buttons(c.bot, screen_id, msg_rowid, buttons, fps)
+        def _persist_message_and_route() -> tuple[int, bool]:
+            msg_rowid = c.state.insert_message(capture, screen_id)
+            c.state.insert_button_instances(c.bot, screen_id, msg_rowid, buttons)
+            if created:
+                fps = [button_fingerprint(b.label, b.callback_hex, b.url, b.button_type) for b in buttons]
+                c.state.insert_buttons(c.bot, screen_id, msg_rowid, buttons, fps)
 
-        if create_route:
-            path_steps = list(parent_path)
-            if entry_action is not None:
-                step = {
-                    "screen_id": screen_id,
-                    "action": entry_action,
-                    "button_fp": entry_button_fp or "",
-                }
-                if entry_extra:
-                    step.update(entry_extra)
-                path_steps = path_steps + [step]
-            rfp = route_fingerprint(fp, parent_route_id, entry_action)
-            route_id = route_id_of(rfp)
-            c.state.upsert_route(c.bot, route_id, rfp, parent_route_id, screen_id, path_steps, depth)
-            if created and depth < c.cfg.max_depth and (pressable or requires_input):
-                c.state.push_frontier(c.bot, route_id, screen_id, path_steps, depth)
+            if create_route:
+                path_steps = list(parent_path)
+                if entry_action is not None:
+                    step = {
+                        "screen_id": screen_id,
+                        "action": entry_action,
+                        "button_fp": entry_button_fp or "",
+                    }
+                    if entry_extra:
+                        step.update(entry_extra)
+                    path_steps = path_steps + [step]
+                rfp = route_fingerprint(fp, parent_route_id, entry_action)
+                route_id = route_id_of(rfp)
+                c.state.upsert_route(c.bot, route_id, rfp, parent_route_id, screen_id, path_steps, depth)
+                if created and depth < c.cfg.max_depth and (pressable or requires_input):
+                    c.state.push_frontier(c.bot, route_id, screen_id, path_steps, depth)
+
+            screen_row = c.state.get_screen_by_fp(c.bot, fp)
+            eff_req_input = bool(screen_row["requires_input"]) if screen_row else requires_input
+            return msg_rowid, eff_req_input
+
+        msg_rowid, eff_req_input = await asyncio.to_thread(_persist_message_and_route)
 
         if c._current_msg is not None and getattr(msg, "id", None) == getattr(c._current_msg, "id", None):
             c._set_position(screen_id, msg, msg_rowid)
 
-        screen_row = c.state.get_screen_by_fp(c.bot, fp)
         return (
             ScreenRef(
                 screen_id=screen_id,
                 fingerprint=fp,
                 depth=depth,
-                requires_input=bool(screen_row["requires_input"]) if screen_row else requires_input,
+                requires_input=eff_req_input,
             ),
             created,
             msg_rowid,

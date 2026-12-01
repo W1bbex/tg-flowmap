@@ -206,6 +206,7 @@ CREATE TABLE IF NOT EXISTS metrics(
   UNIQUE(bot, key)
 );
 CREATE INDEX IF NOT EXISTS idx_screens_bot ON screens(bot);
+CREATE INDEX IF NOT EXISTS idx_messages_bot_screen ON messages(bot, screen_id);
 CREATE INDEX IF NOT EXISTS idx_buttons_screen ON buttons(bot, screen_id);
 CREATE INDEX IF NOT EXISTS idx_trans_from ON transitions(bot, from_screen);
 CREATE INDEX IF NOT EXISTS idx_frontier_status ON frontier(bot, status);

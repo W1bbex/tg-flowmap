@@ -419,3 +419,249 @@ def test_db_busy_timeout_matches_connection_timeout(tmp_path: Path):
         assert busy == 10000
     finally:
         db.close()
+
+
+def test_latest_messages_details_map_matches_screen_texts_map_ordering(tmp_path: Path):
+    from tg_flowmap.dast.reports import build_graph
+
+    state = State(tmp_path / "latest_order.db")
+    try:
+        state.register_bot("@order_bot")
+        state.upsert_screen("@order_bot", "s1", "fp_s1", 0, "hello")
+        state._exec(
+            "INSERT INTO messages (id, bot, chat_id, message_id, version, event_type, captured_at, screen_id, raw_text) "
+            "VALUES (1, '@order_bot', 100, 20, 1, 'new', '2026-01-01T00:00:00Z', 's1', 'Older capture higher msg_id')"
+        )
+        state._exec(
+            "INSERT INTO entities (message_rowid, type, offset, length) VALUES (1, 'url', 0, 5)"
+        )
+        state._exec(
+            "INSERT INTO messages (id, bot, chat_id, message_id, version, event_type, captured_at, screen_id, raw_text) "
+            "VALUES (2, '@order_bot', 100, 10, 1, 'new', '2026-01-01T00:00:05Z', 's1', 'Latest capture lower msg_id')"
+        )
+        state._exec(
+            "INSERT INTO entities (message_rowid, type, offset, length) VALUES (2, 'bold', 0, 6)"
+        )
+
+        texts = state.screen_texts_map("@order_bot")
+        details = state.latest_messages_details_map("@order_bot")
+        assert texts["s1"] == "Latest capture lower msg_id"
+        assert details["s1"]["raw_text"] == "Latest capture lower msg_id"
+        assert [e["type"] for e in details["s1"]["entities"]] == ["bold"]
+
+        graph = build_graph(state, "@order_bot")
+        node = graph["nodes"][0]
+        assert node["text"] == "Latest capture lower msg_id"
+        assert [e["type"] for e in node["entities"]] == ["bold"]
+    finally:
+        state.close()
+
+
+def test_press_reply_keyboard_false_skips_reply_buttons_without_burning_budget(tmp_path: Path):
+    from conftest import FakeMessage, FakeNavigator, make_crawler
+    from telethon.tl.types import KeyboardButton, KeyboardButtonRow, ReplyKeyboardMarkup
+
+    cfg = Config(root=tmp_path, press_reply_keyboard=False, wait_response_timeout=0.05, wait_stabilization=0.01)
+    state = State(tmp_path / "reply_skip.db")
+    try:
+        menu = FakeMessage(
+            1,
+            "Menu",
+            reply_markup=ReplyKeyboardMarkup(rows=[KeyboardButtonRow(buttons=[KeyboardButton(text="ReplyGo")])]),
+        )
+        nav = FakeNavigator(menu, {})
+        crawler, _ = make_crawler(cfg, state, nav, "@reply_bot", tmp_path)
+        status = asyncio.run(crawler.run())
+        assert status == "done"
+        assert nav.presses == []
+        assert state.errors_list("@reply_bot") == []
+        assert state.unexplored_actions_all("@reply_bot", include_reply=False) == {}
+    finally:
+        state.close()
+
+
+def test_stale_route_does_not_poison_screen_with_active_route(tmp_path: Path):
+    state = State(tmp_path / "stale_routes.db")
+    try:
+        state.register_bot("@r_bot")
+        state.upsert_screen("@r_bot", "s1", "fp1", 1, "Screen 1")
+        btn = ButtonRef(row=0, col=0, label="Go", button_type="callback", callback_data=b"go", message_id=1)
+        state._exec(
+            "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at, screen_id) "
+            "VALUES (1, '@r_bot', 1, 1, 'new', '2026-01-01T00:00:00Z', 's1')"
+        )
+        state.insert_button_instances("@r_bot", "s1", 1, [btn])
+        state.upsert_route("@r_bot", "r_stale", "rfp1", None, "s1", [], 1)
+        state.mark_route_stale("@r_bot", "r_stale")
+        state.upsert_route("@r_bot", "r_active", "rfp2", None, "s1", [], 1)
+
+        assert "s1" in state.unexplored_actions_all("@r_bot")
+
+        state.mark_route_stale("@r_bot", "r_active")
+        assert "s1" not in state.unexplored_actions_all("@r_bot")
+    finally:
+        state.close()
+
+
+def test_set_bot_status_running_clears_finished_at_index_and_emoji_dedup(tmp_path: Path):
+    state = State(tmp_path / "status_emoji.db")
+    try:
+        state.register_bot("@st_bot")
+        state.set_bot_status("@st_bot", "done")
+        assert state.bot_info("@st_bot")["finished_at"] is not None
+
+        state.set_bot_status("@st_bot", "running")
+        assert state.bot_info("@st_bot")["finished_at"] is None
+
+        idx = state._query_one(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_messages_bot_screen'"
+        )
+        assert idx is not None
+
+        state._exec(
+            "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at, screen_id) "
+            "VALUES (1, '@st_bot', 1, 10, 'new', '2026-01-01T00:00:00Z', 's_emo')"
+        )
+        btn = ButtonRef(row=0, col=0, label="VIP", button_type="callback", callback_data=b"v", custom_emoji_id="777001", message_id=10)
+        state.insert_button_instances("@st_bot", "s_emo", 1, [btn])
+        state.insert_button_instances("@st_bot", "s_emo", 1, [btn])
+
+        assert len(state.emoji_occurrences_all("@st_bot")) == 1
+        assert "777001" in state.screen_premium_emojis("@st_bot")["s_emo"]
+    finally:
+        state.close()
+
+
+def test_map_payload_omits_bloated_messages_and_comparison_zero_edit(tmp_path: Path):
+    from tg_flowmap.dast.comparison import build_comparison_md
+    from tg_flowmap.dast.map_render import build_map_payload
+
+    state = State(tmp_path / "map_zero.db")
+    try:
+        state.register_bot("@m_bot")
+        state.upsert_screen("@m_bot", "s0", "fp0", 0, "Root")
+        state._exec(
+            "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at, screen_id, raw_text) "
+            "VALUES (1, '@m_bot', 1, 1, 'new', '2026-01-01T00:00:00Z', 's0', 'Root full text')"
+        )
+        nodes, _ = build_map_payload(state, "@m_bot")
+        assert len(nodes) == 1
+        assert nodes[0]["messages_count"] == 1
+        assert "messages" not in nodes[0]
+    finally:
+        state.close()
+
+    md = build_comparison_md([
+        {
+            "bot": "@zero_bot",
+            "screens": 1,
+            "buttons": 0,
+            "blocked_buttons": 0,
+            "routes": 1,
+            "dead_ends": 0,
+            "missing_back": 0,
+            "product_screens": 0,
+            "photo_product_screens": 0,
+            "max_depth": 0,
+            "timeouts_errors": 0,
+            "transitions": 0,
+            "metrics": {},
+            "root_sections": [],
+            "result_counts": {"edit": 0, "new": 0},
+            "price_examples": [],
+            "no_stock_hits": 0,
+            "blocked_reasons": {},
+            "checkout_zone_screens": [],
+        }
+    ])
+    assert "переключение экранов через `edit_message`" not in md
+
+
+def test_exhausted_and_max_restarts_return_non_done_statuses(tmp_path: Path):
+    from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+
+    state = State(tmp_path / "limits.db")
+    try:
+        cfg_restarts = Config(root=tmp_path, max_restarts_per_bot=0, wait_response_timeout=0.05, wait_stabilization=0.01)
+        menu = FakeMessage(1, "Menu", reply_markup=inline_markup([[("Sub", b"sub")]]))
+        sub = FakeMessage(2, "Sub", reply_markup=inline_markup([[("Leaf", b"leaf")]]))
+        nav = FakeNavigator(menu, {b"sub": {"kind": "new", "msg": sub}})
+        crawler, _ = make_crawler(cfg_restarts, state, nav, "@rst_bot", tmp_path)
+
+        state.upsert_screen("@rst_bot", "s_sub", "fp_sub", 1, "Sub")
+        state.push_frontier("@rst_bot", "r0", "s_sub", [{"screen_id": "s_sub", "action": "Go"}], 1)
+        crawler._set_position("s_else", menu, 1)
+        assert asyncio.run(crawler.run(resume=True)) == "limit_reached"
+
+        cfg_exhausted = Config(
+            root=tmp_path,
+            frontier_strategy="graph_only",
+            wait_response_timeout=0.05,
+            wait_stabilization=0.01,
+        )
+        nav2 = FakeNavigator(FakeMessage(1, "Root", reply_markup=None), {})
+        crawler2, _ = make_crawler(cfg_exhausted, state, nav2, "@exh_bot", tmp_path)
+        state.upsert_screen("@exh_bot", "s_unreach", "fp_unreach", 1, "Unreachable")
+        state._exec(
+            "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at, screen_id) "
+            "VALUES (99, '@exh_bot', 1, 99, 'new', '2026-01-01T00:00:00Z', 's_unreach')"
+        )
+        btn = ButtonRef(row=0, col=0, label="Act", button_type="callback", callback_data=b"act", message_id=99)
+        state.insert_button_instances("@exh_bot", "s_unreach", 99, [btn])
+        assert asyncio.run(crawler2.run()) == "paused"
+    finally:
+        state.close()
+
+
+def test_maybe_answer_input_and_mid_screen_reposition_failure(tmp_path: Path):
+    from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+
+    state = State(tmp_path / "reposition.db")
+    try:
+        cfg = Config(root=tmp_path, wait_response_timeout=0.05, wait_stabilization=0.01)
+        ask_msg = FakeMessage(
+            1,
+            "Введите код:",
+            reply_markup=inline_markup([[("Away", b"away")]]),
+        )
+        other_msg = FakeMessage(2, "Other screen", reply_markup=inline_markup([[("Stay", b"stay")]]))
+        nav = FakeNavigator(ask_msg, {b"away": {"kind": "new", "msg": other_msg}})
+        nav.text_msg = FakeMessage(3, "Answered", reply_markup=None)
+        manual = {"@inp_bot": {"screens": [{"match": "Введите код:", "match_type": "exact", "answer": "SECRET"}]}}
+        crawler, _ = make_crawler(cfg, state, nav, "@inp_bot", tmp_path)
+        crawler.manual_answers = manual
+
+        async def _check_input_guard():
+            ref, _, rowid = await crawler._observe(ask_msg, "new", 0, None, [], "/start", None, create_route=True)
+            crawler._set_position(ref.screen_id, ask_msg, rowid)
+            crawler.recovery.return_to_screen = AsyncMock(return_value=False)
+            item = state.pop_frontier("@inp_bot")
+            ok = await crawler._explore(item)
+            assert ok is True
+            assert getattr(nav, "sent_texts", []) == []
+
+        asyncio.run(_check_input_guard())
+
+        msg_two = FakeMessage(
+            10,
+            "Two buttons",
+            reply_markup=inline_markup([[("First", b"first"), ("Second", b"second")]]),
+        )
+        nav2 = FakeNavigator(msg_two, {b"first": {"kind": "new", "msg": other_msg}})
+        crawler2, _ = make_crawler(cfg, state, nav2, "@mid_bot", tmp_path)
+
+        async def _check_mid_fail():
+            ref, _, rowid = await crawler2._observe(msg_two, "new", 0, None, [], "/start", None, create_route=True)
+            crawler2._set_position(ref.screen_id, msg_two, rowid)
+            crawler2.recovery.return_to_screen = AsyncMock(return_value=False)
+            item = state.pop_frontier("@mid_bot")
+            visits = {}
+            failed = set()
+            await crawler2._handle_frontier_item(item, visits, failed)
+            assert ref.screen_id in failed
+            row = state._query_one("SELECT status FROM frontier WHERE id=?", (item["id"],))
+            assert row["status"] == "skipped"
+
+        asyncio.run(_check_mid_fail())
+    finally:
+        state.close()

@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from .navigation_graph import EdgeInfo, NavigationGraph
 
@@ -50,7 +50,7 @@ class RoutePlanner:
         self,
         current_screen_id: str | None,
         unexplored_actions_by_screen: dict[str, list[dict | Any]],
-        known_routes: list[dict | Any] | None = None,
+        known_routes: list[dict | Any] | Callable[[], list[dict | Any]] | None = None,
     ) -> NavigationPlan:
         """Выбирает следующую цель и способ её достижения с учётом настроенной стратегии."""
         screens_with_work = {
@@ -107,8 +107,9 @@ class RoutePlanner:
         route_depth_map: dict[str, int] = {}
         route_path_map: dict[str, list[dict]] = {}
         route_id_map: dict[str, str | None] = {}
-        if known_routes:
-            for r in known_routes:
+        resolved_routes = known_routes() if callable(known_routes) else known_routes
+        if resolved_routes:
+            for r in resolved_routes:
                 r_status = r.get("status") if isinstance(r, dict) else getattr(r, "status", "ok")
                 if r_status == "stale":
                     continue

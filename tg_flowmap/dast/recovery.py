@@ -295,6 +295,10 @@ class RecoveryService:
             if r["screen_id"] == screen_id and r.get("status") != "stale":
                 base_path = list(r["path"])
                 break
+        if c._current_screen_id != screen_id or c._current_msg is None:
+            ok = await c._return_to_screen(screen_id, base_path, route_id)
+            if not ok or c._current_screen_id != screen_id:
+                return
         from_rowid = c._current_msg_rowid
         outcome = await c.navigator.send_text(answer, why="manual_answer")
         c._bump_action()

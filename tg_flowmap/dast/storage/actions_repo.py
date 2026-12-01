@@ -217,7 +217,14 @@ class ActionsRepository:
                 ids.append(b.db_id)
 
                 if b.custom_emoji_id:
-                    upsert_emoji_in_tx(conn, bot, b.custom_emoji_id, b.message_id, b.label)
+                    upsert_emoji_in_tx(
+                        conn,
+                        bot,
+                        b.custom_emoji_id,
+                        b.message_id,
+                        b.label,
+                        message_rowid=message_rowid,
+                    )
         return ids
 
     def button_instances_for_message(self, message_rowid: int) -> list[dict]:
@@ -269,18 +276,26 @@ class ActionsRepository:
                 out[bid] = {"to_screen": r["to_screen"], "result_type": r["result_type"]}
         return out
 
-    def unexplored_actions_all(self, bot: str) -> dict[str, list[dict]]:
+    def unexplored_actions_all(self, bot: str, include_reply: bool = True) -> dict[str, list[dict]]:
+        type_clause = "button_type IN ('callback', 'reply')" if include_reply else "button_type = 'callback'"
         rows = self._db.query(
-            """
-            SELECT * FROM stable_actions
-            WHERE bot=? AND explored=0 AND (blocked_reason IS NULL OR blocked_reason='')
-              AND button_type IN ('callback', 'reply')
-              AND source_screen_id NOT IN (
-                  SELECT screen_id FROM routes WHERE bot=? AND status='stale'
+            f"""
+            SELECT * FROM stable_actions sa
+            WHERE sa.bot=? AND sa.explored=0 AND (sa.blocked_reason IS NULL OR sa.blocked_reason='')
+              AND {type_clause}
+              AND NOT (
+                  EXISTS (
+                      SELECT 1 FROM routes r
+                      WHERE r.bot=sa.bot AND r.screen_id=sa.source_screen_id AND r.status='stale'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM routes r
+                      WHERE r.bot=sa.bot AND r.screen_id=sa.source_screen_id AND r.status!='stale'
+                  )
               )
-            ORDER BY source_screen_id, row, col
+            ORDER BY sa.source_screen_id, sa.row, sa.col
             """,
-            (bot, bot),
+            (bot,),
         )
         out: dict[str, list[dict]] = {}
         for r in rows:

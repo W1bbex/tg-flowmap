@@ -206,7 +206,10 @@ def build_comparison_md(stats: list[dict]) -> str:
         lines.append("- Фото в карточках товара используют: " + ", ".join(photo_users))
     lines.extend(["", "## Рекомендации (шаблон — не факты, проверяйте по report.md)", ""])
 
-    use_edit = any((s["result_counts"].get("edit", 0) >= s["result_counts"].get("new", 0)) for s in stats)
+    use_edit = any(
+        (s["result_counts"].get("edit", 0) > 0 and s["result_counts"].get("edit", 0) >= s["result_counts"].get("new", 0))
+        for s in stats
+    )
     hierarchy_seen = any(s["max_depth"] >= 2 and s["product_screens"] > 0 for s in stats)
     catalog_line = (
         "Каталог: у обойдённых ботов встречается иерархия уровней "

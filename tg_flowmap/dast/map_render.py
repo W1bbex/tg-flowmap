@@ -21,17 +21,13 @@ def _escape_js_json(data: Any) -> str:
 
 
 def build_map_payload(state: State, bot: str) -> tuple[list[dict], list[dict]]:
-    """Projects persisted bot screens, messages, buttons, and edges into diagram DTO lists."""
+    """Projects persisted bot screens, message counts, buttons, and edges into diagram DTO lists."""
     screens = state.screens_all(bot)
-    messages = state.messages_all(bot)
+    msg_counts = state.screen_message_counts(bot)
     buttons = state.buttons_all(bot)
     transitions = state.transitions_all(bot)
     edges = state.graph_edges_all(bot)
     actions = state.actions_all(bot)
-    msgs_by_screen: dict[str, list[dict]] = defaultdict(list)
-    for m in messages:
-        if m.get("screen_id"):
-            msgs_by_screen[m["screen_id"]].append(m)
     btns_by_screen: dict[str, list[dict]] = defaultdict(list)
     for b in buttons:
         if b.get("screen_id"):
@@ -40,7 +36,6 @@ def build_map_payload(state: State, bot: str) -> tuple[list[dict], list[dict]]:
     nodes = []
     for s in screens:
         sid = s["screen_id"]
-        s_msgs = msgs_by_screen.get(sid, [])
         s_btns = btns_by_screen.get(sid, [])
 
         is_checkout = any(b.get("blocked_reason") for b in s_btns)
@@ -58,19 +53,7 @@ def build_map_payload(state: State, bot: str) -> tuple[list[dict], list[dict]]:
             "depth_min": s.get("depth_min", 0),
             "requires_input": is_input,
             "type": node_type,
-            "messages_count": len(s_msgs),
-            "messages": [
-                {
-                    "message_id": m.get("message_id"),
-                    "version": m.get("version"),
-                    "event_type": m.get("event_type"),
-                    "raw_text": m.get("raw_text", ""),
-                    "captured_at": m.get("captured_at", ""),
-                    "entities": m.get("entities", []),
-                    "media": m.get("media", []),
-                }
-                for m in s_msgs
-            ],
+            "messages_count": msg_counts.get(sid, 0),
             "buttons": [
                 {
                     "row": b.get("row"),

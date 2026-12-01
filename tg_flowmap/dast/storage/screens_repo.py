@@ -24,12 +24,19 @@ def upsert_emoji_in_tx(
         "VALUES(?,?,?) ON CONFLICT(document_id) DO NOTHING",
         (document_id, utcnow(), symbol),
     )
-    conn.execute(
-        "INSERT INTO emoji_occurrences(bot, document_id, message_rowid, "
-        "message_id, utf16_offset, order_index, symbol, context) "
-        "VALUES(?,?,?,?,?,?,?,?)",
-        (bot, document_id, message_rowid, message_id, utf16_offset, order_index, symbol, context),
-    )
+    existing = conn.execute(
+        "SELECT 1 FROM emoji_occurrences "
+        "WHERE bot=? AND document_id=? AND message_rowid IS ? AND message_id IS ? "
+        "AND utf16_offset IS ? AND order_index IS ? AND context IS ? LIMIT 1",
+        (bot, document_id, message_rowid, message_id, utf16_offset, order_index, context),
+    ).fetchone()
+    if existing is None:
+        conn.execute(
+            "INSERT INTO emoji_occurrences(bot, document_id, message_rowid, "
+            "message_id, utf16_offset, order_index, symbol, context) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (bot, document_id, message_rowid, message_id, utf16_offset, order_index, symbol, context),
+        )
 
 
 class ScreensRepository:
@@ -49,13 +56,14 @@ class ScreensRepository:
         ts = utcnow()
         started = ts if status == "running" else None
         finished = ts if status in ("done", "error", "paused", "limit_reached") else None
+        finished_sql = "NULL" if status == "running" else "COALESCE(excluded.finished_at, bots.finished_at)"
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO bots(username, status, started_at, finished_at, error) "
                 "VALUES(?,?,?,?,?) ON CONFLICT(username) DO UPDATE SET "
                 "status=excluded.status, error=excluded.error, "
                 "started_at=COALESCE(excluded.started_at, bots.started_at), "
-                "finished_at=COALESCE(excluded.finished_at, bots.finished_at)",
+                f"finished_at={finished_sql}",
                 (username, status, started, finished, error),
             )
 
@@ -321,11 +329,19 @@ class ScreensRepository:
         )
         return {row["screen_id"] for row in rows if row["screen_id"]}
 
+    def screen_message_counts(self, bot: str) -> dict[str, int]:
+        rows = self._db.query(
+            "SELECT screen_id, COUNT(*) AS cnt FROM messages "
+            "WHERE bot=? AND screen_id IS NOT NULL GROUP BY screen_id",
+            (bot,),
+        )
+        return {r["screen_id"]: int(r["cnt"]) for r in rows}
+
     def latest_messages_details_map(self, bot: str) -> dict[str, dict]:
         latest_by_screen: dict[str, dict] = {}
         for r in self.messages_all(bot):
             sid = r.get("screen_id")
-            if sid:
+            if sid and (sid not in latest_by_screen or r["id"] > latest_by_screen[sid]["id"]):
                 latest_by_screen[sid] = r
         return latest_by_screen
 
