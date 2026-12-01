@@ -200,6 +200,15 @@
       nodeElements.set(nodeId, card);
     }
 
+    let _connectorsRaf = null;
+    function scheduleConnectors() {
+      if (_connectorsRaf !== null) return;
+      _connectorsRaf = window.requestAnimationFrame(() => {
+        _connectorsRaf = null;
+        renderConnectors();
+      });
+    }
+
     function setupCardDrag(card, handle, nodeId) {
       let dragStartX, dragStartY, cardStartX, cardStartY;
 
@@ -211,7 +220,7 @@
         card.style.left = `${newX}px`;
         card.style.top = `${newY}px`;
         nodePositions.set(nodeId, { x: newX, y: newY });
-        renderConnectors();
+        scheduleConnectors();
       };
 
       const onMouseUp = () => {
@@ -236,6 +245,7 @@
       createCard(nodeId, node);
     }
 
+    refineTreeWithDomHeights(rootId);
     const realCmdMaxY = refineDeckWithDomHeights(cmdLayout, "zone-commands");
     const realUtilMaxY = refineDeckWithDomHeights(utilLayout, "zone-popups");
     const realRemStartY = Math.max(realCmdMaxY, realUtilMaxY) + 100;
@@ -499,10 +509,10 @@
 
     function showTempTargetArrow(fromId, btnText) {
       removeTempTargetArrow();
-      const edge = rawData.edges.find(e => 
-        e.from_node_id === fromId && 
-        (e.button_text === btnText || (btnText && e.button_text && btnText.includes(e.button_text)))
-      );
+      const matchingEdges = rawData.edges.filter(e => e.from_node_id === fromId);
+      const edge =
+        matchingEdges.find(e => e.button_text === btnText) ||
+        matchingEdges.find(e => btnText && e.button_text && btnText.includes(e.button_text));
       if (!edge || !edge.to_node_id) return;
       const fromPos = nodePositions.get(edge.from_node_id);
       const toPos = nodePositions.get(edge.to_node_id);
@@ -825,7 +835,7 @@
     document.getElementById("btn-fit").addEventListener("click", () => fitView(700));
 
     window.addEventListener("resize", () => {
-      renderConnectors();
+      scheduleConnectors();
     });
 
     // Initial View on load

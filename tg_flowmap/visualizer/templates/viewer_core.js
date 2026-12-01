@@ -408,17 +408,39 @@ const ICON_SYMBOLS = {
       return Math.max(CARD_W, totalW);
     }
 
-    function shiftSubtree(nodeId, dx) {
-      if (dx === 0) return;
+    function estimateCardHeight(nodeId) {
+      const node = rawData.nodes[nodeId];
+      if (!node) return 260;
+      let h = 55;
+      const txt = node.text_template || "";
+      const lines = txt.split("\n").length;
+      h += Math.max(65, Math.min(450, lines * 19 + 35));
+      if (node.keyboard && node.keyboard.rows) {
+        h += node.keyboard.rows.length * 44 + 16;
+      }
+      return Math.max(220, h);
+    }
+
+    function shiftSubtree(nodeId, dx, dy = 0) {
+      if (dx === 0 && dy === 0) return;
       const pos = nodePositions.get(nodeId);
-      if (pos) pos.x += dx;
+      if (pos) {
+        pos.x += dx;
+        pos.y += dy;
+        const cardEl = typeof nodeElements !== "undefined" ? nodeElements.get(nodeId) : null;
+        if (cardEl) {
+          cardEl.style.left = `${pos.x}px`;
+          cardEl.style.top = `${pos.y}px`;
+        }
+      }
       const kids = treeChildren.get(nodeId) || [];
-      for (const kid of kids) shiftSubtree(kid, dx);
+      for (const kid of kids) shiftSubtree(kid, dx, dy);
     }
 
     function placeTreeNode(nodeId, leftX, levelY) {
       const children = treeChildren.get(nodeId) || [];
       const isHub = (nodeId === hubId);
+      const nextLevelY = levelY + Math.max(CARD_H, estimateCardHeight(nodeId)) + LEVEL_GAP_Y;
 
       if (isHub) {
         const leftKids = children.filter(c => getChildCategory(nodeId, c) === "left");
@@ -456,7 +478,7 @@ const ICON_SYMBOLS = {
           let childLeftX = leftX;
           for (const childId of leftKids) {
             const childW = computeSubtreeWidth(childId);
-            placeTreeNode(childId, childLeftX, levelY + CARD_H + LEVEL_GAP_Y);
+            placeTreeNode(childId, childLeftX, nextLevelY);
             childLeftX += childW + SIBLING_GAP_X;
           }
 
@@ -464,7 +486,7 @@ const ICON_SYMBOLS = {
           let childBottomX = centerBlockX + (centerBlockW - bottomW) / 2;
           for (const childId of bottomKids) {
             const childW = computeSubtreeWidth(childId);
-            placeTreeNode(childId, childBottomX, levelY + CARD_H + LEVEL_GAP_Y);
+            placeTreeNode(childId, childBottomX, nextLevelY);
             childBottomX += childW + SIBLING_GAP_X;
           }
 
@@ -479,7 +501,7 @@ const ICON_SYMBOLS = {
           let childRightX = centerBlockX + centerBlockW + gapRight;
           for (const childId of rightKids) {
             const childW = computeSubtreeWidth(childId);
-            placeTreeNode(childId, childRightX, levelY + CARD_H + LEVEL_GAP_Y);
+            placeTreeNode(childId, childRightX, nextLevelY);
             childRightX += childW + SIBLING_GAP_X;
           }
           return;
@@ -493,7 +515,7 @@ const ICON_SYMBOLS = {
       let childLeftX = leftX;
       for (const childId of children) {
         const childW = computeSubtreeWidth(childId);
-        placeTreeNode(childId, childLeftX, levelY + CARD_H + LEVEL_GAP_Y);
+        placeTreeNode(childId, childLeftX, nextLevelY);
         childLeftX += childW + SIBLING_GAP_X;
       }
     }
@@ -504,19 +526,6 @@ const ICON_SYMBOLS = {
     }
 
     const mainTreeWidth = rootId ? computeSubtreeWidth(rootId) : 0;
-
-    function estimateCardHeight(nodeId) {
-      const node = rawData.nodes[nodeId];
-      if (!node) return 260;
-      let h = 55;
-      const txt = node.text_template || "";
-      const lines = txt.split("\n").length;
-      h += Math.max(65, Math.min(450, lines * 19 + 35));
-      if (node.keyboard && node.keyboard.rows) {
-        h += node.keyboard.rows.length * 44 + 16;
-      }
-      return Math.max(220, h);
-    }
 
     function layoutDeck(nodeIds, cols, startX, startY, colGap = 60, rowGap = 50) {
       if (!nodeIds || nodeIds.length === 0) {
@@ -643,6 +652,31 @@ const ICON_SYMBOLS = {
     }
 
     // Pass 2: Exact DOM-measured height refinement to ensure zero collisions
+    function refineTreeWithDomHeights(nodeId) {
+      if (!nodeId) return;
+      const children = treeChildren.get(nodeId) || [];
+      if (children.length === 0) return;
+      const parentPos = nodePositions.get(nodeId);
+      const cardEl = nodeElements.get(nodeId);
+      if (parentPos && cardEl && cardEl.offsetHeight > 0) {
+        const minChildY = parentPos.y + cardEl.offsetHeight + LEVEL_GAP_Y;
+        let currentMinChildY = Infinity;
+        for (const childId of children) {
+          const cPos = nodePositions.get(childId);
+          if (cPos && cPos.y < currentMinChildY) currentMinChildY = cPos.y;
+        }
+        if (isFinite(currentMinChildY) && currentMinChildY < minChildY) {
+          const dy = minChildY - currentMinChildY;
+          for (const childId of children) {
+            shiftSubtree(childId, 0, dy);
+          }
+        }
+      }
+      for (const childId of children) {
+        refineTreeWithDomHeights(childId);
+      }
+    }
+
     function refineDeckWithDomHeights(deckLayout, zoneClass, customStartY = null) {
       if (!deckLayout || !deckLayout.nodeIds || deckLayout.nodeIds.length === 0) return (customStartY !== null ? customStartY : 0);
       const { nodeIds, cols, startX, rowGap, colGap } = deckLayout;
