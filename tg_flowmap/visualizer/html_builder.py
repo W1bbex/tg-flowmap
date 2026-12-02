@@ -6,6 +6,13 @@ from pathlib import Path
 from tg_flowmap.core.fs_utils import atomic_write_text
 from tg_flowmap.core.models import BotMap
 
+_SCRIPT_TEMPLATES = (
+    "viewer_core.js",
+    "viewer_cards.js",
+    "viewer_edges.js",
+    "viewer_controls.js",
+)
+
 
 class HtmlVisualizer:
     def __init__(self, bot_map: BotMap):
@@ -16,16 +23,15 @@ class HtmlVisualizer:
         """Renders an interactive, standalone single-file HTML visualization."""
         html_template_file = self.templates_dir / "viewer.html"
         css_file = self.templates_dir / "viewer.css"
-        core_js_file = self.templates_dir / "viewer_core.js"
-        ui_js_file = self.templates_dir / "viewer_ui.js"
+        script_files = [self.templates_dir / name for name in _SCRIPT_TEMPLATES]
 
-        if not core_js_file.is_file() or not ui_js_file.is_file():
-            missing = [p.name for p in (core_js_file, ui_js_file) if not p.is_file()]
+        missing = [path.name for path in script_files if not path.is_file()]
+        if missing:
             raise FileNotFoundError(f"Required visualizer JS templates missing: {', '.join(missing)}")
 
         html_template = html_template_file.read_text(encoding="utf-8")
         css_content = css_file.read_text(encoding="utf-8")
-        js_content = f"{core_js_file.read_text(encoding='utf-8')}\n{ui_js_file.read_text(encoding='utf-8')}"
+        js_content = "\n".join(path.read_text(encoding="utf-8") for path in script_files)
 
         # Escape HTML-sensitive chars to prevent premature </script> / comment breakout in HTML5 parsers
         data_json = (
