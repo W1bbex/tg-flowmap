@@ -9,6 +9,20 @@ from pathlib import Path
 from tg_flowmap.dast.schema import SCHEMA, _MIGRATION_COLUMNS
 
 
+def _enable_wal(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("PRAGMA journal_mode=WAL").fetchone()
+    except sqlite3.OperationalError as exc:
+        error_name = getattr(exc, "sqlite_errorname", None)
+        busy = error_name.startswith("SQLITE_BUSY") if error_name else str(exc) == "database is locked"
+        if not busy:
+            raise
+        # Switching journal modes can report BUSY before SQLite's busy timeout.
+        conn.execute("BEGIN EXCLUSIVE")
+        conn.rollback()
+        conn.execute("PRAGMA journal_mode=WAL").fetchone()
+
+
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -26,12 +40,13 @@ class Database:
         )
         try:
             self.conn.row_factory = sqlite3.Row
-            self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA busy_timeout=10000")
+            _enable_wal(self.conn)
             self.conn.execute("PRAGMA foreign_keys=ON")
             with self.lock:
-                self.conn.executescript(SCHEMA)
-                self._migrate()
+                # executescript commits any pending transaction before running its SQL.
+                self.conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}")
+                self._add_missing_columns()
                 self.conn.commit()
         except BaseException:
             self.conn.close()
@@ -39,12 +54,15 @@ class Database:
 
     def _migrate(self) -> None:
         """Idempotently adds missing columns without modifying existing data."""
+        with self.transaction():
+            self._add_missing_columns()
+
+    def _add_missing_columns(self) -> None:
         for table, cols in _MIGRATION_COLUMNS.items():
             existing = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             for name, decl in cols.items():
                 if name not in existing:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
-        self.conn.commit()
 
     def close(self) -> None:
         with self.lock:
