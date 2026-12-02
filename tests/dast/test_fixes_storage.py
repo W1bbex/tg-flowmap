@@ -186,12 +186,15 @@ def test_insert_message_commits_all_related_rows_or_rolls_them_back(state, failu
 
     before = counts()
     if failure_table:
+        attempts = []
+        state._conn.create_function("record_insert_attempt", 0, lambda: attempts.append(True))
         state._exec(
             f"CREATE TEMP TRIGGER fail_child_insert BEFORE INSERT ON {failure_table} "
-            "BEGIN SELECT RAISE(ABORT, 'injected child insert failure'); END"
+            "BEGIN SELECT record_insert_attempt(); SELECT RAISE(ABORT, 'injected child insert failure'); END"
         )
         with pytest.raises(sqlite3.IntegrityError, match="injected child insert failure"):
             state.insert_message(cap, "s_x")
+        assert attempts == [True]
         assert counts() == before
         assert not state._conn.in_transaction
         state._exec("DROP TRIGGER fail_child_insert")

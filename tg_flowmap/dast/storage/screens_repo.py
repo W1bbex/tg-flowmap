@@ -256,8 +256,15 @@ class ScreensRepository:
                                 context=emoji_context,
                             )
                 return rowid
-            except sqlite3.IntegrityError:
-                if attempt == 2:
+            except sqlite3.IntegrityError as exc:
+                # Python 3.10 provides the constraint details without an extended error name.
+                error_name = getattr(exc, "sqlite_errorname", "SQLITE_CONSTRAINT_UNIQUE")
+                version_conflict = (
+                    error_name == "SQLITE_CONSTRAINT_UNIQUE"
+                    and str(exc) == "UNIQUE constraint failed: messages.bot, messages.chat_id, "
+                    "messages.message_id, messages.version"
+                )
+                if attempt == 2 or not version_conflict:
                     raise
                 continue
         raise RuntimeError("unreachable")
