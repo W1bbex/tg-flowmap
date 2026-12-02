@@ -109,6 +109,7 @@ class RecoveryService:
                     f"Пропуск возврата по кнопке {btn_to_press.label!r} по live SafetyFilter: {block_reason}"
                 )
                 return False
+        await c._ensure_action_budget_async()
         outcome = await c.navigator.press_button(btn_to_press, c._current_msg.id)
         c._bump_action()
         if outcome.message is None:
@@ -151,6 +152,7 @@ class RecoveryService:
             c.bot, "replay", {"target": target_screen_id, "steps": len(path)}
         )
         try:
+            await c._ensure_action_budget_async()
             outcome = await c.navigator.send_start()
             c._bump_action()
             if outcome.message is None:
@@ -190,6 +192,7 @@ class RecoveryService:
         c = self._crawler
         expected_screen = step["screen_id"]
         if step.get("step_type") == "text":
+            await c._ensure_action_budget_async()
             c._bump_action()
             c.metrics.text_answers_sent += 1
             c.state.metric_incr(c.bot, "text_answers_sent", 1)
@@ -242,6 +245,7 @@ class RecoveryService:
                 )
                 return False
 
+        await c._ensure_action_budget_async()
         c._bump_action()
         if btn.button_type == "callback":
             c.metrics.callbacks_pressed += 1
@@ -300,6 +304,7 @@ class RecoveryService:
             if not ok or c._current_screen_id != screen_id:
                 return
         from_rowid = c._current_msg_rowid
+        await c._ensure_action_budget_async()
         outcome = await c.navigator.send_text(answer, why="manual_answer")
         c._bump_action()
         c.metrics.text_answers_sent += 1

@@ -665,3 +665,51 @@ def test_maybe_answer_input_and_mid_screen_reposition_failure(tmp_path: Path):
         asyncio.run(_check_mid_fail())
     finally:
         state.close()
+
+
+def test_action_budget_enforced_before_local_path_and_direct_action(tmp_path: Path):
+    """Проверка бюджета до внешнего клика в execute_local_path и execute_direct_action."""
+    from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+    from tg_flowmap.dast.crawler_helpers import AbortScan
+    from tg_flowmap.dast.navigation_graph import EdgeInfo
+
+    db_file = tmp_path / "budget_precheck.db"
+    state = State(db_file)
+    try:
+        cfg = Config(root=tmp_path, max_actions_per_bot=1, wait_response_timeout=0.05, wait_stabilization=0.01)
+        s0_msg = FakeMessage(1, "Screen 0", reply_markup=inline_markup([[("Step1", b"step1")]]))
+        s1_msg = FakeMessage(2, "Screen 1", reply_markup=inline_markup([[("Step2", b"step2")]]))
+        s2_msg = FakeMessage(3, "Screen 2", reply_markup=inline_markup([[("Leaf", b"leaf")]]))
+        nav = FakeNavigator(
+            s0_msg,
+            {
+                b"step1": {"kind": "edit", "msg": s1_msg},
+                b"step2": {"kind": "edit", "msg": s2_msg},
+                b"leaf": {"kind": "answer_only", "text": "ok"},
+            },
+        )
+        crawler, _ = make_crawler(cfg, state, nav, "@budget_bot", tmp_path)
+
+        async def _scenario():
+            r0, _, rowid0 = await crawler._observe(s0_msg, "new", 0, None, [], "/start", None, create_route=True)
+            r1, _, _ = await crawler._observe(s1_msg, "edit", 1, None, [], "Step1", None, create_route=False)
+            r2, _, _ = await crawler._observe(s2_msg, "edit", 2, None, [], "Step2", None, create_route=False)
+            crawler._set_position(r0.screen_id, s0_msg, rowid0)
+
+            act1 = state.actions_for_screen("@budget_bot", r0.screen_id)[0]
+            act2 = state.actions_for_screen("@budget_bot", r1.screen_id)[0]
+            edge1 = EdgeInfo(source_screen_id=r0.screen_id, action_id=act1["action_id"], destination_screen_id=r1.screen_id)
+            edge2 = EdgeInfo(source_screen_id=r1.screen_id, action_id=act2["action_id"], destination_screen_id=r2.screen_id)
+
+            with pytest.raises(AbortScan, match="max_actions_per_bot reached"):
+                await crawler._execute_local_path([edge1, edge2])
+            assert nav.presses == [b"step1"]
+
+            act3 = state.actions_for_screen("@budget_bot", r2.screen_id)[0]
+            with pytest.raises(AbortScan, match="max_actions_per_bot reached"):
+                await crawler._execute_direct_action(r2.screen_id, act3["action_id"])
+            assert nav.presses == [b"step1"]
+
+        asyncio.run(_scenario())
+    finally:
+        state.close()

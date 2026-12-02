@@ -144,6 +144,14 @@ class BotCrawler:
     def _actions(self) -> int:
         return int(self.state.progress_get(self.bot, "actions", "0"))
 
+    def _ensure_action_budget(self) -> None:
+        """Проверяет остаток бюджета действий строго до отправки внешнего запроса."""
+        if self._actions() >= self.cfg.max_actions_per_bot:
+            raise AbortScan("max_actions_per_bot reached")
+
+    async def _ensure_action_budget_async(self) -> None:
+        await asyncio.to_thread(self._ensure_action_budget)
+
     def _bump_action(self) -> int:
         """Считает каждое Telegram-действие в общем бюджете."""
         n = self.state.progress_incr(self.bot, "actions")
@@ -234,11 +242,13 @@ class BotCrawler:
 
     # ------------------------------------------------------------ сценарий обхода
     async def _start_conversation(self) -> bool:
+        await self._ensure_action_budget_async()
         outcome = await self.navigator.send_start()
         self._bump_action()
         self.metrics.start_count += 1
         self.state.metric_incr(self.bot, "start_count", 1)
         if outcome.message is None:
+            await self._ensure_action_budget_async()
             outcome = await self.navigator.send_start()
             self._bump_action()
             self.metrics.start_count += 1

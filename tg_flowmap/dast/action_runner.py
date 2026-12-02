@@ -67,6 +67,7 @@ class ActionRunner:
         depth = screen["depth_min"] if screen else 0
         from_rowid = c._current_msg_rowid
 
+        await c._ensure_action_budget_async()
         exec_res = await c.executor.execute_action_by_id(
             act,
             c._current_msg,
@@ -217,6 +218,7 @@ class ActionRunner:
 
             src_screen = c.state.get_screen(c.bot, edge.source_screen_id)
             next_depth = (src_screen["depth_min"] if src_screen else 0) + 1
+            await c._ensure_action_budget_async()
             res = await c.executor.execute_action_by_id(
                 act,
                 c._current_msg,
@@ -269,8 +271,7 @@ class ActionRunner:
                 return True
             if c.state.button_explored(c.bot, b.db_id):
                 continue
-            if c._actions() >= c.cfg.max_actions_per_bot:
-                raise AbortScan("max_actions_per_bot reached")
+            await c._ensure_action_budget_async()
             if c._current_screen_id != screen_id or c._current_msg is None:
                 ok = await c._return_to_screen(screen_id, path, item.get("route_id"))
                 if not ok:
@@ -320,6 +321,7 @@ class ActionRunner:
                     )
                     continue
 
+            await c._ensure_action_budget_async()
             outcome = await c.navigator.press_button(btn_to_press, c._current_msg.id)
             await c._record_press(btn_to_press, item, outcome, depth)
             if outcome.kind == "error":
