@@ -797,3 +797,75 @@ def test_html_visualizer_emits_tree_refinement_and_exact_edge_lookup(tmp_path: P
     assert "refineTreeWithDomHeights(rootId);" in html
     assert "scheduleConnectors();" in html
     assert "matchingEdges.find(e => e.button_text === btnText)" in html
+
+
+def test_callback_decorator_custom_filter_literal_not_extracted(tmp_path: Path):
+    """Строковый аргумент кастомного фильтра не должен превращаться в фантомный cb:-маршрут."""
+    (tmp_path / "filters.py").write_text(
+        """
+from aiogram import F, Router
+
+router = Router()
+
+@router.callback_query(RoleFilter("manager"))
+async def handle_role_only(call):
+    await call.message.answer("Role only")
+
+@router.callback_query(F.data == "settings")
+async def handle_settings(call):
+    await call.message.answer("Settings")
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert "cb:settings" in parser.nodes
+    assert "cb:manager" not in parser.nodes
+
+
+def test_ast_parser_node_collision_preserves_both_handlers(tmp_path: Path):
+    """Коллизия node_id между модулями сохраняет оба обработчика вместо затирания."""
+    (tmp_path / "a_handlers.py").write_text(
+        """
+from aiogram import F, Router
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+router = Router()
+
+@router.callback_query(F.data == "open_menu")
+async def open_menu_a(call):
+    await call.message.edit_text(
+        "Menu A",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="Go", callback_data="open_menu")]]
+        ),
+    )
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "b_handlers.py").write_text(
+        """
+from aiogram import F, Router
+
+router = Router()
+
+@router.callback_query(F.data == "open_menu")
+async def open_menu_b(call):
+    await call.message.edit_text("Menu B")
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert "cb:open_menu" in parser.nodes
+    assert "cb:open_menu#2" in parser.nodes
+    assert parser.nodes["cb:open_menu"].text_template == "Menu A"
+    assert parser.nodes["cb:open_menu#2"].text_template == "Menu B"
+
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    dangling = [i for i in bot_map.issues if i.issue_type == "dangling_handler"]
+    assert not any("open_menu" in i.node_id for i in dangling)
+

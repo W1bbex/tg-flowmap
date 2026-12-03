@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -110,6 +111,8 @@ def is_callback_in_project_keyboards(node_id: str, all_project_callbacks: set[st
     cb = node_id[3:]
     if not cb:
         return False
+    if cb not in all_project_callbacks:
+        cb = re.sub(r"#\d+$", "", cb)
     cb_prefix = cb[:-1] if cb.endswith("*") and len(cb) > 1 else None
     for pcb in all_project_callbacks:
         if not pcb:
@@ -147,7 +150,13 @@ def lint_dangling_handlers(
 
     issues: list[Issue] = []
     for node_id, node in nodes.items():
-        if node_id in called_targets or node_id in ROOT_NODE_IDS or node_id.startswith(("cmd:", "txt:")):
+        base_node_id = re.sub(r"#\d+$", "", node_id)
+        if (
+            node_id in called_targets
+            or base_node_id in called_targets
+            or base_node_id in ROOT_NODE_IDS
+            or node_id.startswith(("cmd:", "txt:"))
+        ):
             continue
         if is_callback_in_project_keyboards(node_id, all_project_callbacks):
             continue

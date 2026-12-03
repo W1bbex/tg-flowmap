@@ -255,12 +255,6 @@ def _extract_callback_decorator_routes(dec_str: str, func_name: str) -> List[str
         factory_name = m.group(1)
         act_m = re.search(r'action\s*==\s*["\']([\w:-]+)["\']', m.group(2))
         routes.append(f"{factory_name}:{act_m.group(1)}" if act_m else f"{factory_name}:*")
-    if not routes and "state" not in dec_str.lower():
-        for m in re.finditer(r'["\']([\w:-]+)["\']', dec_str):
-            val = m.group(1)
-            if val not in ("callback_query", "callback", "data", "text", "state"):
-                routes.append(val)
-                break
     return routes
 
 

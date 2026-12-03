@@ -339,4 +339,37 @@ class AstParser(
         else:
             node.node_type = "callback"
 
+        if node_id in self.nodes:
+            existing = self.nodes[node_id]
+            if existing.source_file == node.source_file and existing.line_number == node.line_number:
+                if existing.keyboard is None and node.keyboard is not None and node.keyboard.rows:
+                    existing.keyboard = node.keyboard
+                    if existing.node_type in ("callback", "popup"):
+                        existing.node_type = "message"
+                        existing.is_alert = False
+                for alias in node.aliases:
+                    if alias not in existing.aliases:
+                        existing.aliases.append(alias)
+                for cb_alias in node.callback_aliases:
+                    if cb_alias not in existing.callback_aliases:
+                        existing.callback_aliases.append(cb_alias)
+                return
+
+            suffix = 2
+            while f"{node_id}#{suffix}" in self.nodes:
+                suffix += 1
+            alt_id = f"{node_id}#{suffix}"
+            logger.warning(
+                "Duplicate node_id %s at %s:%s (keeping existing %s:%s); storing collision as %s",
+                node_id,
+                node.source_file,
+                node.line_number,
+                existing.source_file,
+                existing.line_number,
+                alt_id,
+            )
+            node.id = alt_id
+            self.nodes[alt_id] = node
+            return
+
         self.nodes[node_id] = node
