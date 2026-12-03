@@ -86,57 +86,79 @@ class BotCrawler:
             if hasattr(self.metrics, k):
                 setattr(self.metrics, k, v)
 
+    def _prepare_run_state(self, resume: bool) -> bool:
+        """Синхронно подготавливает состояние бота к запуску/возобновлению обхода."""
+        self.state.set_bot_status(self.bot, "running")
+        if resume:
+            self.state.mark_stale_pending(self.bot)
+            self.state.requeue_running_frontier(self.bot)
+        has_screens = bool(self.state.screens_all(self.bot))
+        return not has_screens or not resume or (
+            self.planner.frontier_strategy == "graph_only" and self._current_screen_id is None
+        )
+
+    def _finalize_loop_status(self) -> str:
+        """Определяет и сохраняет итоговый статус после штатного завершения _loop."""
+        if self.stopped or self.state.frontier_active_count(self.bot) > 0 or self._exhausted_unexplored:
+            status = "paused"
+        else:
+            status = "done"
+        self.state.set_bot_status(self.bot, status)
+        return status
+
+    def _handle_abort_status(self, reason: str) -> str:
+        """Фиксирует статус остановки по AbortScan."""
+        if reason in ("max_actions_per_bot reached", "max_restarts_per_bot reached"):
+            has_pending = (
+                self.state.frontier_active_count(self.bot) > 0
+                or bool(self.state.unexplored_actions_all(self.bot, include_reply=self.cfg.press_reply_keyboard))
+            )
+            status = (
+                "limit_reached"
+                if (reason == "max_restarts_per_bot reached" or has_pending)
+                else "done"
+            )
+            self.state.set_bot_status(self.bot, status)
+            return status
+        self.state.errors_add(self.bot, "abort", reason)
+        self.state.set_bot_status(self.bot, "error", reason)
+        return "error"
+
+    def _handle_crash_status(self, exc: Exception) -> None:
+        self.state.errors_add(self.bot, "crash", f"{type(exc).__name__}: {exc}")
+        self.state.set_bot_status(self.bot, "error", str(exc))
+
+    def _finalize_interrupted_status(self) -> None:
+        info = self.state.bot_info(self.bot)
+        if info and info.get("status") == "running":
+            self.state.set_bot_status(self.bot, "paused" if self.stopped else "error", "interrupted")
+
     async def run(self, resume: bool = False) -> str:
         """Запуск обхода. Возвращает финальный статус бота (done | limit_reached | paused | error)."""
         self._exhausted_unexplored = False
-        self.state.set_bot_status(self.bot, "running")
+        need_start = await asyncio.to_thread(self._prepare_run_state, resume)
         try:
-            if resume:
-                self.state.mark_stale_pending(self.bot)
-                self.state.requeue_running_frontier(self.bot)
-            has_screens = bool(self.state.screens_all(self.bot))
-            need_start = not has_screens or not resume or (
-                self.planner.frontier_strategy == "graph_only" and self._current_screen_id is None
-            )
             if need_start:
                 started = await self._start_conversation()
                 if not started:
-                    self.state.set_bot_status(self.bot, "error", "нет ответа на /start")
+                    await asyncio.to_thread(self.state.set_bot_status, self.bot, "error", "нет ответа на /start")
                     return "error"
             await self._loop()
-            if self.stopped or self.state.frontier_active_count(self.bot) > 0 or self._exhausted_unexplored:
-                status = "paused"
-            else:
-                status = "done"
-            self.state.set_bot_status(self.bot, status)
-            return status
+            return await asyncio.to_thread(self._finalize_loop_status)
         except asyncio.CancelledError:
-            self.state.set_bot_status(self.bot, "paused", "cancelled")
+            await asyncio.to_thread(self.state.set_bot_status, self.bot, "paused", "cancelled")
+            raise
+        except KeyboardInterrupt:
+            self.stopped = True
+            await asyncio.to_thread(self.state.set_bot_status, self.bot, "paused", "interrupted")
             raise
         except AbortScan as e:
-            if e.reason in ("max_actions_per_bot reached", "max_restarts_per_bot reached"):
-                has_pending = (
-                    self.state.frontier_active_count(self.bot) > 0
-                    or bool(self.state.unexplored_actions_all(self.bot, include_reply=self.cfg.press_reply_keyboard))
-                )
-                status = (
-                    "limit_reached"
-                    if (e.reason == "max_restarts_per_bot reached" or has_pending)
-                    else "done"
-                )
-                self.state.set_bot_status(self.bot, status)
-                return status
-            self.state.errors_add(self.bot, "abort", e.reason)
-            self.state.set_bot_status(self.bot, "error", e.reason)
-            return "error"
+            return await asyncio.to_thread(self._handle_abort_status, e.reason)
         except Exception as e:  # noqa: BLE001 — краш обхода не должен ронять соседнего бота
-            self.state.errors_add(self.bot, "crash", f"{type(e).__name__}: {e}")
-            self.state.set_bot_status(self.bot, "error", str(e))
+            await asyncio.to_thread(self._handle_crash_status, e)
             return "error"
         finally:
-            info = self.state.bot_info(self.bot)
-            if info and info.get("status") == "running":
-                self.state.set_bot_status(self.bot, "paused" if self.stopped else "error", "interrupted")
+            await asyncio.to_thread(self._finalize_interrupted_status)
 
     def stop(self) -> None:
         self.stopped = True
@@ -240,19 +262,32 @@ class BotCrawler:
     async def _record_press(self, b: ButtonRef, item: dict, outcome, depth: int) -> None:
         await self.action_runner.record_press(b, item, outcome, depth)
 
+    def _record_start_bump(self) -> None:
+        self._bump_action()
+        self.metrics.start_count += 1
+        self.state.metric_incr(self.bot, "start_count", 1)
+
+    def _commit_start_route(self, nav_ref: ScreenRef) -> None:
+        rfp = route_fingerprint(nav_ref.fingerprint, None, "/start")
+        route_id = route_id_of(rfp)
+        _, route_created = self.state.upsert_route(
+            self.bot, route_id, rfp, None, nav_ref.screen_id, [], 0
+        )
+        buttons = self.state.buttons_for_screen(self.bot, nav_ref.screen_id)
+        allowed_types = ("callback", "reply") if self.cfg.press_reply_keyboard else ("callback",)
+        pressable = [b for b in buttons if not b.blocked_reason and b.button_type in allowed_types]
+        if route_created and (pressable or nav_ref.requires_input):
+            self.state.push_frontier(self.bot, route_id, nav_ref.screen_id, [], 0)
+
     # ------------------------------------------------------------ сценарий обхода
     async def _start_conversation(self) -> bool:
         await self._ensure_action_budget_async()
         outcome = await self.navigator.send_start()
-        self._bump_action()
-        self.metrics.start_count += 1
-        self.state.metric_incr(self.bot, "start_count", 1)
+        await asyncio.to_thread(self._record_start_bump)
         if outcome.message is None:
             await self._ensure_action_budget_async()
             outcome = await self.navigator.send_start()
-            self._bump_action()
-            self.metrics.start_count += 1
-            self.state.metric_incr(self.bot, "start_count", 1)
+            await asyncio.to_thread(self._record_start_bump)
         if outcome.message is None:
             return False
 
@@ -261,18 +296,7 @@ class BotCrawler:
             return False
         nav_msg, nav_ref, nav_rowid = nav_res
 
-        rfp = route_fingerprint(nav_ref.fingerprint, None, "/start")
-        route_id = route_id_of(rfp)
-        _, route_created = self.state.upsert_route(
-            self.bot, route_id, rfp, None, nav_ref.screen_id, [], 0
-        )
-
-        buttons = self.state.buttons_for_screen(self.bot, nav_ref.screen_id)
-        allowed_types = ("callback", "reply") if self.cfg.press_reply_keyboard else ("callback",)
-        pressable = [b for b in buttons if not b.blocked_reason and b.button_type in allowed_types]
-        if route_created and (pressable or nav_ref.requires_input):
-            self.state.push_frontier(self.bot, route_id, nav_ref.screen_id, [], 0)
-
+        await asyncio.to_thread(self._commit_start_route, nav_ref)
         self._set_position(nav_ref.screen_id, nav_msg, nav_rowid)
         return True
 
@@ -287,24 +311,60 @@ class BotCrawler:
         screen_id = legacy_item["screen_id"]
         visits[screen_id] = visits.get(screen_id, 0) + 1
         if visits[screen_id] > self.cfg.max_same_screen_visits:
-            self.state.finish_frontier(legacy_item["id"], "skipped")
+            await asyncio.to_thread(self.state.finish_frontier, legacy_item["id"], "skipped")
             return
         try:
             positioned = await self._ensure_position(legacy_item)
             if positioned:
                 explored_ok = await self._explore(legacy_item)
                 if explored_ok is False:
-                    self.state.finish_frontier(legacy_item["id"], "skipped")
+                    await asyncio.to_thread(self.state.finish_frontier, legacy_item["id"], "skipped")
                     failed_targets.add(screen_id)
                 else:
-                    self.state.finish_frontier(legacy_item["id"], "done")
+                    await asyncio.to_thread(self.state.finish_frontier, legacy_item["id"], "done")
             else:
-                self.state.finish_frontier(legacy_item["id"], "skipped")
+                await asyncio.to_thread(self.state.finish_frontier, legacy_item["id"], "skipped")
                 failed_targets.add(screen_id)
                 self._bump_errors()
         except AbortScan:
-            self.state.requeue_frontier(legacy_item["id"])
+            await asyncio.to_thread(self.state.requeue_frontier, legacy_item["id"])
             raise
+
+    def _record_local_return_success(self, plan) -> None:
+        self.planner.clear_replan_failures(plan.target_screen_id)
+        self.metrics.successful_local_returns += 1
+        self.metrics.avoided_replays += 1
+        self.metrics.estimated_actions_saved += max(0, 3 - len(plan.path_edges))
+        self.state.metric_incr(self.bot, "successful_local_returns", 1)
+        self.state.metric_incr(self.bot, "avoided_replays", 1)
+
+    def _record_local_path_failure(self, target_screen_id: str) -> bool:
+        fails = self.planner.record_replan_failure(target_screen_id)
+        self.metrics.replans += 1
+        self.state.metric_incr(self.bot, "replans", 1)
+        exhausted = fails >= self.cfg.max_replans_per_target
+        if exhausted:
+            self.state.errors_add(
+                self.bot,
+                "local_path_exhausted",
+                f"локальный переход до экрана {target_screen_id} исчерпал {fails} попыток",
+            )
+        return exhausted
+
+    def _record_recovery_failure(self, target_screen_id: str) -> bool:
+        fails = self.planner.record_replan_failure(target_screen_id)
+        exhausted = fails >= self.cfg.max_replans_per_target
+        if exhausted:
+            err_type = "recovery_exhausted"
+            err_msg = f"целевой экран {target_screen_id} исчерпал {fails} попыток восстановления"
+        else:
+            err_type = "transient_recovery_error"
+            err_msg = (
+                f"целевой экран {target_screen_id} "
+                f"попытка восстановления {fails}/{self.cfg.max_replans_per_target}"
+            )
+        self.state.errors_add(self.bot, err_type, err_msg)
+        return exhausted
 
     async def _handle_graph_step(self, plan, failed_targets: set[str]) -> None:
         if plan.plan_type == "direct":
@@ -314,48 +374,25 @@ class BotCrawler:
         if plan.plan_type == "local_path":
             ok = await self._execute_local_path(plan.path_edges)
             if ok and self._current_screen_id == plan.target_screen_id:
-                self.planner.clear_replan_failures(plan.target_screen_id)
-                self.metrics.successful_local_returns += 1
-                self.metrics.avoided_replays += 1
-                self.metrics.estimated_actions_saved += max(0, 3 - len(plan.path_edges))
-                self.state.metric_incr(self.bot, "successful_local_returns", 1)
-                self.state.metric_incr(self.bot, "avoided_replays", 1)
+                await asyncio.to_thread(self._record_local_return_success, plan)
                 await self._execute_direct_action(plan.target_screen_id, plan.target_action_id)
                 return
-            fails = self.planner.record_replan_failure(plan.target_screen_id)
-            self.metrics.replans += 1
-            self.state.metric_incr(self.bot, "replans", 1)
-            self._bump_errors()
-            if fails >= self.cfg.max_replans_per_target:
+            if await asyncio.to_thread(self._record_local_path_failure, plan.target_screen_id):
                 failed_targets.add(plan.target_screen_id)
-                self.state.errors_add(
-                    self.bot,
-                    "local_path_exhausted",
-                    f"локальный переход до экрана {plan.target_screen_id} исчерпал {fails} попыток",
-                )
+            self._bump_errors()
             return
 
         if plan.plan_type == "recovery_start":
             self.metrics.recovery_start_count += 1
-            self.state.metric_incr(self.bot, "recovery_start_count", 1)
+            await asyncio.to_thread(self.state.metric_incr, self.bot, "recovery_start_count", 1)
             ok = await self._replay_path(plan.target_screen_id, plan.recovery_path_steps, plan.recovery_route_id)
             if ok:
                 self.planner.clear_replan_failures(plan.target_screen_id)
                 await self._execute_direct_action(plan.target_screen_id, plan.target_action_id)
                 return
-            fails = self.planner.record_replan_failure(plan.target_screen_id)
-            self._bump_errors()
-            if fails >= self.cfg.max_replans_per_target:
+            if await asyncio.to_thread(self._record_recovery_failure, plan.target_screen_id):
                 failed_targets.add(plan.target_screen_id)
-                err_type = "recovery_exhausted"
-                err_msg = f"целевой экран {plan.target_screen_id} исчерпал {fails} попыток восстановления"
-            else:
-                err_type = "transient_recovery_error"
-                err_msg = (
-                    f"целевой экран {plan.target_screen_id} "
-                    f"попытка восстановления {fails}/{self.cfg.max_replans_per_target}"
-                )
-            self.state.errors_add(self.bot, err_type, err_msg)
+            self._bump_errors()
 
     async def _loop(self) -> None:
         visits: dict[str, int] = {}

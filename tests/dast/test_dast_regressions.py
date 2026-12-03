@@ -713,3 +713,90 @@ def test_action_budget_enforced_before_local_path_and_direct_action(tmp_path: Pa
         asyncio.run(_scenario())
     finally:
         state.close()
+
+
+def test_crawler_keyboard_interrupt_sets_paused(tmp_path: Path):
+    """KeyboardInterrupt в BotCrawler.run() переводит бота в paused/interrupted."""
+    from conftest import FakeMessage, FakeNavigator, make_crawler
+
+    db_file = tmp_path / "kbd_interrupt.db"
+    state = State(db_file)
+    try:
+        cfg = Config(root=tmp_path, max_actions_per_bot=5, wait_response_timeout=0.05, wait_stabilization=0.01)
+        nav = FakeNavigator(FakeMessage(1, "Root"), {})
+        crawler, _ = make_crawler(cfg, state, nav, "@kbd_bot", tmp_path)
+
+        async def _raise_kbd():
+            raise KeyboardInterrupt
+
+        crawler._loop = _raise_kbd
+        with pytest.raises(KeyboardInterrupt):
+            asyncio.run(crawler.run())
+
+        assert crawler.stopped is True
+        info = state.bot_info("@kbd_bot")
+        assert info is not None
+        assert info["status"] == "paused"
+        assert info["error"] == "interrupted"
+    finally:
+        state.close()
+
+
+def test_dast_hot_coroutines_offload_state_calls_to_thread(tmp_path: Path):
+    """Горячие DAST-корутины не вызывают методы State на потоке event loop."""
+    import threading
+    from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+
+    db_file = tmp_path / "thread_offload.db"
+    state = State(db_file)
+    try:
+        cfg = Config(root=tmp_path, max_actions_per_bot=10, wait_response_timeout=0.05, wait_stabilization=0.01)
+        s0_msg = FakeMessage(1, "Root", reply_markup=inline_markup([[("Go", b"go")]]))
+        s1_msg = FakeMessage(2, "Sub", reply_markup=inline_markup([[("Leaf", b"leaf")], [("Back", b"back")]]))
+        nav = FakeNavigator(
+            s0_msg,
+            {
+                b"go": {"kind": "edit", "msg": s1_msg},
+                b"leaf": {"kind": "answer_only", "text": "ok"},
+                b"back": {"kind": "edit", "msg": s0_msg},
+            },
+        )
+        crawler, _ = make_crawler(cfg, state, nav, "@thread_bot", tmp_path)
+
+        call_threads: list[tuple[str, int]] = []
+        tracked = (
+            "set_bot_status",
+            "requeue_running_frontier",
+            "unexplored_actions_all",
+            "mark_action_explored",
+            "timeline_create",
+            "timeline_update",
+            "progress_incr",
+            "pop_frontier",
+            "finish_frontier",
+            "upsert_graph_edge",
+        )
+        for name in tracked:
+            orig = getattr(state, name)
+
+            def _make_wrapper(method_name: str, fn):
+                def _wrapped(*args, **kwargs):
+                    call_threads.append((method_name, threading.get_ident()))
+                    return fn(*args, **kwargs)
+
+                return _wrapped
+
+            setattr(state, name, _make_wrapper(name, orig))
+
+        async def _scenario():
+            loop_tid = threading.get_ident()
+            await crawler.run()
+            return loop_tid
+
+        loop_tid = asyncio.run(_scenario())
+        assert call_threads
+        on_loop = [(name, tid) for name, tid in call_threads if tid == loop_tid]
+        assert on_loop == [], f"Sync State calls ran on event loop thread: {on_loop}"
+    finally:
+        state.close()
+
