@@ -7,7 +7,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from .config import DEFAULT_BACK_WORDS
-from .crawler_helpers import AbortScan, _outcome_event_type, select_nav_index
+from .crawler_helpers import _outcome_event_type, select_nav_index
 from .fingerprint import match_button_instance, route_fingerprint, route_id_of, stable_action_id
 from .models import ButtonRef, ScreenRef
 
