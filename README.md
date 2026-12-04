@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-brightgreen.svg)]()
-[![Tests: 394 passed](https://img.shields.io/badge/tests-394%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/tg-flowmap.json)](https://github.com/W1bbex/tg-flowmap/actions/workflows/tests.yml)
 
 `tg-flowmap` — комплексный инженерный инструмент для аудита, визуализации и сравнения Telegram-ботов:
 1. **SAST (Static AST)**: сканирует исходный код вашего бота **без запуска**, находит тупики, битые коллбеки, забытые команды меню и нарушения спецификации Telegram Bot API за 50 мс без единой зависимости.
@@ -141,4 +141,4 @@ tg-flowmap compare path/to/my_bot @competitor_bot
 ```bash
 pytest tests -v
 ```
-**394 теста** (SAST, DAST, Safety, State, Regression), включая проверку кодов завершения DAST и сохранения отчётов при ошибке или прерывании.
+Автотесты (SAST, DAST, Safety, State, Regression), включая проверку кодов завершения DAST и сохранения отчётов при ошибке или прерывании.
