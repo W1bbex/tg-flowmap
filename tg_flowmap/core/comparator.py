@@ -158,7 +158,7 @@ class BotComparator:
         def _fmt_metric(val: Any) -> str:
             return "не измерено" if val is None else str(val)
 
-        def _leader(val_a: Any, val_b: Any, lower_is_better: bool = False) -> str:
+        def _leader(val_a: Any, val_b: Any) -> str:
             if val_a is None or val_b is None:
                 return "— (не измерено)"
             try:
@@ -166,9 +166,7 @@ class BotComparator:
                 v_b = float(val_b)
                 if v_a == v_b:
                     return "Ничья"
-                if lower_is_better:
-                    return self.bot_a_name if v_a < v_b else self.bot_b_name
-                return self.bot_a_name if v_a > v_b else self.bot_b_name
+                return self.bot_a_name if v_a < v_b else self.bot_b_name
             except (ValueError, TypeError):
                 return "Ничья" if val_a == val_b else "—"
 
@@ -190,10 +188,10 @@ class BotComparator:
             "",
             f"| Метрика интерфейса | {self.bot_a_name} | {self.bot_b_name} | Лидер |",
             "|---|---|---|---|",
-            f"| Всего экранов в структуре | {_fmt_metric(s_a)} | {_fmt_metric(s_b)} | {_leader(s_a, s_b)} |",
-            f"| Всего интерактивных действий | {_fmt_metric(b_a)} | {_fmt_metric(b_b)} | {_leader(b_a, b_b)} |",
-            f"| Тупиковые экраны (Dead-ends) | {_fmt_metric(d_a)} | {_fmt_metric(d_b)} | {_leader(d_a, d_b, lower_is_better=True)} (меньше = лучше) |",
-            f"| Экраны без кнопки возврата | {_fmt_metric(m_a)} | {_fmt_metric(m_b)} | {_leader(m_a, m_b, lower_is_better=True)} |",
+            f"| Всего экранов в структуре | {_fmt_metric(s_a)} | {_fmt_metric(s_b)} | — |",
+            f"| Всего интерактивных действий | {_fmt_metric(b_a)} | {_fmt_metric(b_b)} | — |",
+            f"| Тупиковые экраны (Dead-ends) | {_fmt_metric(d_a)} | {_fmt_metric(d_b)} | {_leader(d_a, d_b)} (меньше = лучше) |",
+            f"| Экраны без кнопки возврата | {_fmt_metric(m_a)} | {_fmt_metric(m_b)} | {_leader(m_a, m_b)} |",
             "",
             "---",
             "",

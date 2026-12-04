@@ -57,9 +57,21 @@ def test_comparator_leader_returns_draw_on_non_numeric_metrics():
 
     md = BotComparator("BotAlpha", a_data, "BotBeta", b_data).build_comparison_markdown()
     assert "| Всего экранов в структуре | N/A | 5 | — |" in md
-    assert "| Всего интерактивных действий | N/A | N/A | Ничья |" in md
+    assert "| Всего интерактивных действий | N/A | N/A | — |" in md
     assert "| Тупиковые экраны (Dead-ends) | unknown | 2 | — (меньше = лучше) |" in md
     assert "| Экраны без кнопки возврата | same | same | Ничья |" in md
+
+
+def test_comparator_screen_and_action_counts_are_informational_without_winner():
+    """Higher screen/action counts must not crown a winner in comparison markdown."""
+    bloated = {"metrics": {"screens_count": 40, "buttons_count": 120, "dead_ends": 3, "missing_back": 2}}
+    lean = {"metrics": {"screens_count": 8, "buttons_count": 15, "dead_ends": 0, "missing_back": 1}}
+
+    md = BotComparator("BloatedBot", bloated, "LeanBot", lean).build_comparison_markdown()
+    assert "| Всего экранов в структуре | 40 | 8 | — |" in md
+    assert "| Всего интерактивных действий | 120 | 15 | — |" in md
+    assert "| Тупиковые экраны (Dead-ends) | 3 | 0 | LeanBot (меньше = лучше) |" in md
+    assert "| Экраны без кнопки возврата | 2 | 1 | LeanBot |" in md
 
 
 def test_evaluator_recursion_guard_and_tuples_sets_unary():

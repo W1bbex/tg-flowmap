@@ -53,4 +53,4 @@ def test_compare_uses_edge_count_only_for_legacy_graphs_without_buttons(nodes, e
     assert loaded["metrics"]["buttons_count"] == expected_buttons
     comparator = BotComparator("Loaded", loaded, "Raw", graph)
     report = comparator.build_comparison_markdown()
-    assert f"| Всего интерактивных действий | {expected_buttons} | {expected_buttons} | Ничья |" in report
+    assert f"| Всего интерактивных действий | {expected_buttons} | {expected_buttons} | — |" in report
