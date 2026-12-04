@@ -217,7 +217,7 @@ def test_reply_keyboard_back_button_detection():
                 ],
             ),
         ),
-        "cmd:/start": MessageNode(id="cmd:/start", title="Start Screen"),
+        "cmd:/start": MessageNode(id="cmd:/start", title="Start Screen", aliases=["« Назад"]),
     }
     analyzer = GraphAnalyzer(nodes, {})
     bot_map = analyzer.build_map()

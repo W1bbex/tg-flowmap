@@ -74,7 +74,12 @@ class GraphAnalyzer:
                     status="ok",
                 )
             )
-        return btn_is_back and node_id not in ("cb:menu", "cmd:/start", "cb:start")
+        return (
+            matched_id is not None
+            and matched_id in self.nodes
+            and btn_is_back
+            and node_id not in ("cb:menu", "cmd:/start", "cb:start")
+        )
 
     def _resolve_node_edges(self, node_id: str, node: MessageNode, root_keyboards: Set[str]) -> None:
         if not node.keyboard:
@@ -115,10 +120,14 @@ class GraphAnalyzer:
                 or any(cb_low.endswith(s) for s in ("_close", "_cancel", "_back", "_exit", "_no"))
                 or "cancel" in cb_low
             )
-            if is_back and node_id not in ("cb:menu", "cmd:/start", "cb:start"):
-                has_back_button = True
-
             target_node_id, status = self._resolve_target(cb)
+            if (
+                is_back
+                and node_id not in ("cb:menu", "cmd:/start", "cb:start")
+                and target_node_id is not None
+                and target_node_id in self.nodes
+            ):
+                has_back_button = True
             self.edges.append(
                 Edge(
                     from_node_id=node_id,
@@ -197,7 +206,12 @@ class GraphAnalyzer:
         self.issues.extend(lint_orphan_commands(self.nodes, self.registered_commands, self.has_set_my_commands))
 
         stats = compute_map_stats(self.nodes, self.edges, self.issues)
-        return BotMap(nodes=self.nodes, edges=self.edges, issues=self.issues, stats=stats)
+        return BotMap(
+            nodes=dict(self.nodes),
+            edges=list(self.edges),
+            issues=list(self.issues),
+            stats=stats,
+        )
 
     def _resolve_target(self, cb: str) -> Tuple[str, str]:
         cb = str(cb) if cb is not None else ""
