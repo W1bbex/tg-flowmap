@@ -125,3 +125,15 @@ def test_button_comprehension_metadata_preserved(tmp_path: Path):
         assert b.callback_data == "cat_select"
         assert b.url == "https://example.com"
         assert b.icon_custom_emoji_id == "54321"
+
+
+def test_evaluator_joined_str_conversions_format_specs_and_empty_string():
+    local_vars = {"num": 7, "hex_val": 255, "word": "hi", "empty": ""}
+
+    assert evaluate_ast_node(ast.parse("f'id_{num:04d}'", mode="eval").body, local_vars) == "id_0007"
+    assert evaluate_ast_node(ast.parse("f'hex_{hex_val:04x}'", mode="eval").body, local_vars) == "hex_00ff"
+    assert evaluate_ast_node(ast.parse("f'{word!r}'", mode="eval").body, local_vars) == "'hi'"
+    assert evaluate_ast_node(ast.parse("f'{word!s:>4}'", mode="eval").body, local_vars) == "  hi"
+    assert evaluate_ast_node(ast.parse("f'{\"п\"!a}'", mode="eval").body, local_vars) == "'\\u043f'"
+    assert evaluate_ast_node(ast.parse("f'prefix_{empty}_suffix'", mode="eval").body, local_vars) == "prefix__suffix"
+    assert evaluate_ast_node(ast.parse("f'{unknown:04d}'", mode="eval").body, local_vars) == "*"

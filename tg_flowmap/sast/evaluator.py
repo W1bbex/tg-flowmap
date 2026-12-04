@@ -75,6 +75,33 @@ def _eval_bin_op(
     return None
 
 
+def _eval_format_spec(
+    spec: Optional[ast.expr],
+    local_vars: Dict[str, Any],
+    global_vars: Dict[str, Any],
+    depth: int,
+    max_depth: int,
+) -> Optional[str]:
+    if spec is None:
+        return None
+    if isinstance(spec, ast.Constant):
+        return str(spec.value)
+    if not isinstance(spec, ast.JoinedStr):
+        return None
+    spec_parts = []
+    for item in spec.values:
+        if isinstance(item, ast.Constant):
+            spec_parts.append(str(item.value))
+        elif isinstance(item, ast.FormattedValue):
+            item_val = evaluate_ast_node(item.value, local_vars, global_vars, depth + 1, max_depth)
+            if _is_unresolved(item_val):
+                return None
+            spec_parts.append(str(item_val))
+        else:
+            return None
+    return "".join(spec_parts)
+
+
 def _eval_joined_str(
     node: ast.JoinedStr,
     local_vars: Dict[str, Any],
@@ -88,10 +115,28 @@ def _eval_joined_str(
             parts.append(str(part.value))
         elif isinstance(part, ast.FormattedValue):
             val = evaluate_ast_node(part.value, local_vars, global_vars, depth + 1, max_depth)
-            if val is not None and str(val) != "" and not str(val).startswith("$"):
-                parts.append(str(val))
-            else:
+            if val is None or (isinstance(val, str) and val.startswith("$")):
                 parts.append("*")
+                continue
+
+            if part.conversion == 115:
+                val = str(val)
+            elif part.conversion == 114:
+                val = repr(val)
+            elif part.conversion == 97:
+                val = ascii(val)
+
+            if part.format_spec is not None:
+                fmt_spec = _eval_format_spec(part.format_spec, local_vars, global_vars, depth, max_depth)
+                if fmt_spec is None:
+                    parts.append("*")
+                    continue
+                try:
+                    parts.append(format(val, fmt_spec))
+                except (ValueError, TypeError):
+                    parts.append("*")
+            else:
+                parts.append(str(val))
         else:
             parts.append("*")
     return "".join(parts)
