@@ -863,3 +863,26 @@ def test_successful_recovery_clears_replan_counter(cfg, state, tmp_path):
     asyncio.run(scenario())
 
 
+def test_navigation_graph_outgoing_index_handles_instability_and_failures():
+    graph = NavigationGraph(bot="@idx_test")
+    e1 = graph.record_transition("scr_a", "act_open", "scr_b", success=True)
+    assert e1.is_stable is True
+    assert e1.confidence == 1.0
+
+    # Recording a second destination for the same (source, action) marks both unstable via outgoing lookup
+    e2 = graph.record_transition("scr_a", "act_open", "scr_c", success=True)
+    assert e1.is_stable is False
+    assert e2.is_stable is False
+    assert e1.confidence <= 0.5
+    assert e2.confidence <= 0.5
+
+    # Another screen's edge with the same action_id must not be affected
+    other = graph.record_transition("scr_other", "act_open", "scr_z", success=True)
+    graph.mark_edge_unstable("scr_a", "act_open")
+    assert other.is_stable is True
+    assert other.failure_count == 0
+    assert e1.failure_count == 1
+    assert e2.failure_count == 1
+
+
+

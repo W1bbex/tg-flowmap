@@ -122,8 +122,8 @@ class NavigationGraph:
 
         # Проверяем, наблюдались ли другие destinations для этой же пары (source, action)
         existing_for_action = [
-            e for (src, act, _dst), e in self.edges.items()
-            if src == source_screen_id and act == action_id
+            e for e in self.outgoing.get(source_screen_id, ())
+            if e.action_id == action_id
         ]
 
         key = (source_screen_id, action_id, destination_screen_id)
@@ -174,8 +174,8 @@ class NavigationGraph:
 
     def mark_edge_unstable(self, source_screen_id: str, action_id: str) -> None:
         """Понижает confidence ребра при неудачной попытке навигации."""
-        for (src, act, dst), edge in self.edges.items():
-            if src == source_screen_id and act == action_id:
+        for edge in self.outgoing.get(source_screen_id, ()):
+            if edge.action_id == action_id:
                 edge.is_stable = False
                 edge.failure_count += 1
                 edge.observations_count += 1
