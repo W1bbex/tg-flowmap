@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-brightgreen.svg)]()
-[![Tests: 389 passed](https://img.shields.io/badge/tests-389%20passed-brightgreen.svg)]()
+[![Tests: 394 passed](https://img.shields.io/badge/tests-394%20passed-brightgreen.svg)]()
 
 `tg-flowmap` — комплексный инженерный инструмент для аудита, визуализации и сравнения Telegram-ботов:
 1. **SAST (Static AST)**: сканирует исходный код вашего бота **без запуска**, находит тупики, битые коллбеки, забытые команды меню и нарушения спецификации Telegram Bot API за 50 мс без единой зависимости.
@@ -56,9 +56,9 @@ tg-flowmap compare path/to/my_bot @competitor_bot
 
 При частичном разборе исходников оба отчёта указывают число пропущенных файлов. Если ни один файл проблемного источника разобрать не удалось, команда завершается с кодом `1`.
 
-### 💡 Быстрый интерактивный запуск на Windows (1-Click)
+### 💡 Быстрый интерактивный запуск (1-Click / CLI)
 
-Дважды кликните **`run.bat`** (или перетащите файл/папку бота прямо на иконку `run.bat`):
+Запустите **`python run.py`** (кроссплатформенно: Windows / Linux / macOS) или дважды кликните **`run.bat`** на Windows (или перетащите файл/папку бота прямо на иконку `run.bat`):
 - Откроется удобное меню с выбором режима и встроенным мастером настройки Telegram API (`config.json`).
 - Пункт `[4]` сразу же строит карту для встроенного демо-бота `examples/sample_bot.py` и открывает её в браузере.
 
@@ -131,7 +131,7 @@ tg-flowmap compare path/to/my_bot @competitor_bot
 - `tg_flowmap/core/`: единая модель графа (`BotMap`), движок сравнения (`comparator.py`) и генератор промптов (`llm_exporter.py`).
 - `tg_flowmap/sast/`: статический двухпроходный AST-парсер, вычисление выражений без `eval()`, двусторонний линтер Bot API.
 - `tg_flowmap/dast/`: Telethon-краулер, навигация по Дейкстре, контекстный фильтр безопасности `safety.py`, SQLite state.
-- `tg_flowmap/visualizer/`: компилятор автономных HTML5/SVG интерактивных карт (ForceAtlas2, ClearType DirectWrite).
+- `tg_flowmap/visualizer/`: компилятор автономных HTML5/SVG интерактивных карт (иерархическая древовидная раскладка по зонам / tree-zone layout, ClearType DirectWrite).
 - `tg_flowmap/cli.py`: единый CLI-интерфейс с поддержкой команд `sast`, `dast`, `compare`.
 
 ---
@@ -141,4 +141,4 @@ tg-flowmap compare path/to/my_bot @competitor_bot
 ```bash
 pytest tests -v
 ```
-**389 тестов** (SAST, DAST, Safety, State, Regression), включая проверку кодов завершения DAST и сохранения отчётов при ошибке или прерывании.
+**394 теста** (SAST, DAST, Safety, State, Regression), включая проверку кодов завершения DAST и сохранения отчётов при ошибке или прерывании.
