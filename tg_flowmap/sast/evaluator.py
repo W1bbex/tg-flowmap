@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from typing import Any, Callable, Dict, Optional
 
 MAX_EVAL_STRING_LENGTH = 4096
@@ -97,7 +98,8 @@ def _eval_format_spec(
     if spec is None:
         return None
     if isinstance(spec, ast.Constant):
-        return str(spec.value)
+        res = str(spec.value)
+        return res if len(res) <= 128 else None
     if not isinstance(spec, ast.JoinedStr):
         return None
     spec_parts = []
@@ -111,7 +113,15 @@ def _eval_format_spec(
             spec_parts.append(str(item_val))
         else:
             return None
-    return "".join(spec_parts)
+    res = "".join(spec_parts)
+    return res if len(res) <= 128 else None
+
+
+def _format_spec_exceeds_limit(fmt_spec: str, max_len: int) -> bool:
+    for match in re.findall(r"\d+", fmt_spec):
+        if int(match) > max_len:
+            return True
+    return False
 
 
 def _eval_joined_str(
@@ -121,14 +131,26 @@ def _eval_joined_str(
     depth: int,
     max_depth: int,
 ) -> Any:
-    parts = []
+    parts: list[str] = []
+    total_len = 0
+
+    def _append_piece(piece: str) -> bool:
+        nonlocal total_len
+        if total_len + len(piece) > MAX_EVAL_STRING_LENGTH:
+            return False
+        parts.append(piece)
+        total_len += len(piece)
+        return True
+
     for part in node.values:
         if isinstance(part, ast.Constant):
-            parts.append(str(part.value))
+            if not _append_piece(str(part.value)):
+                return None
         elif isinstance(part, ast.FormattedValue):
             val = evaluate_ast_node(part.value, local_vars, global_vars, depth + 1, max_depth)
             if val is None or (isinstance(val, str) and val.startswith("$")):
-                parts.append("*")
+                if not _append_piece("*"):
+                    return None
                 continue
 
             if part.conversion == 115:
@@ -141,16 +163,23 @@ def _eval_joined_str(
             if part.format_spec is not None:
                 fmt_spec = _eval_format_spec(part.format_spec, local_vars, global_vars, depth, max_depth)
                 if fmt_spec is None:
-                    parts.append("*")
+                    if not _append_piece("*"):
+                        return None
                     continue
+                if _format_spec_exceeds_limit(fmt_spec, MAX_EVAL_STRING_LENGTH):
+                    return None
                 try:
-                    parts.append(format(val, fmt_spec))
+                    formatted = format(val, fmt_spec)
                 except (ValueError, TypeError):
-                    parts.append("*")
+                    formatted = "*"
+                if not _append_piece(formatted):
+                    return None
             else:
-                parts.append(str(val))
+                if not _append_piece(str(val)):
+                    return None
         else:
-            parts.append("*")
+            if not _append_piece("*"):
+                return None
     return "".join(parts)
 
 

@@ -596,4 +596,14 @@ def test_evaluator_bounds_string_multiplication_and_concatenation():
     assert evaluate_ast_node(add_node, {}, {}) is None
 
 
+def test_evaluator_bounds_fstring_format_spec_and_total_length():
+    from tg_flowmap.sast.evaluator import evaluate_ast_node
+
+    assert evaluate_ast_node(ast.parse('f"{42:04d}"', mode="eval").body, {}, {}) == "0042"
+    assert evaluate_ast_node(ast.parse('f"{1:1000000}"', mode="eval").body, {}, {}) is None
+
+    combined_fstr = ast.parse('f"{\'a\' * 3000}{\'b\' * 3000}"', mode="eval").body
+    assert evaluate_ast_node(combined_fstr, {}, {}) is None
+
+
 
