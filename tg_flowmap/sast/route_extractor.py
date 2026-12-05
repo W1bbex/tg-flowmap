@@ -222,6 +222,24 @@ def _extract_command_decorator_routes_ast(
                             _add(item.lstrip("/"), "command")
                         else:
                             _add(item, "text")
+            elif (
+                call_name in ("startswith", "endswith", "contains", "regexp")
+                and isinstance(node.func, ast.Attribute)
+                and _classify_operand_source(node.func.value) == "command"
+            ):
+                pattern_nodes = list(node.args[:1])
+                if not pattern_nodes and call_name == "regexp":
+                    pattern_nodes = [kw.value for kw in node.keywords if kw.arg == "pattern"]
+                for p_node in pattern_nodes:
+                    for item in _iter_eval_strings(p_node, active_constants):
+                        if call_name == "startswith":
+                            _add(f"{item}*", "text_pattern")
+                        elif call_name == "endswith":
+                            _add(f"*{item}", "text_pattern")
+                        elif call_name == "contains":
+                            _add(f"*{item}*", "text_pattern")
+                        elif call_name == "regexp":
+                            _add(f"re:{item}", "text_pattern")
             else:
                 for kw in node.keywords:
                     if kw.arg == "commands":
@@ -456,6 +474,13 @@ class RouteExtractorMixin:
                         trigger_pattern = f"/{c_clean}"
                         aliases: List[str] = []
                         fallback_title = f"Command /{c_clean}"
+                    elif msg_kind == "text_pattern":
+                        node_id = f"txt:{pat}"
+                        title = pat
+                        trigger_type = "text_pattern"
+                        trigger_pattern = pat
+                        aliases = []
+                        fallback_title = f"Handler {func_node.name}"
                     else:
                         node_id = f"txt:{pat}"
                         title = pat
