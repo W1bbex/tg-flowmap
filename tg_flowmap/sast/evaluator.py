@@ -3,6 +3,8 @@ from __future__ import annotations
 import ast
 from typing import Any, Callable, Dict, Optional
 
+MAX_EVAL_STRING_LENGTH = 4096
+
 
 def _is_unresolved(val: Any) -> bool:
     return val is None or (isinstance(val, str) and val.startswith("$"))
@@ -49,16 +51,26 @@ def _eval_bin_op(
     left = evaluate_ast_node(node.left, local_vars, global_vars, depth + 1, max_depth)
     right = evaluate_ast_node(node.right, local_vars, global_vars, depth + 1, max_depth)
     if isinstance(node.op, ast.Mult):
-        if isinstance(left, str) and isinstance(right, int):
+        if isinstance(left, str) and type(right) is int:
+            if right <= 0:
+                return ""
+            if left and len(left) * right > MAX_EVAL_STRING_LENGTH:
+                return None
             return left * right
-        if isinstance(left, int) and isinstance(right, str):
-            return right * left
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        if type(left) is int and isinstance(right, str):
+            if left <= 0:
+                return ""
+            if right and len(right) * left > MAX_EVAL_STRING_LENGTH:
+                return None
+            return left * right
+        if isinstance(left, (int, float)) and not isinstance(left, bool) and isinstance(right, (int, float)) and not isinstance(right, bool):
             return left * right
     elif isinstance(node.op, ast.Add):
         if isinstance(left, str) and isinstance(right, str):
+            if len(left) + len(right) > MAX_EVAL_STRING_LENGTH:
+                return None
             return left + right
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        if isinstance(left, (int, float)) and not isinstance(left, bool) and isinstance(right, (int, float)) and not isinstance(right, bool):
             return left + right
     elif isinstance(node.op, ast.Sub):
         if isinstance(left, (int, float)) and isinstance(right, (int, float)):

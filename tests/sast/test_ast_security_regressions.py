@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import tempfile
 from pathlib import Path
 import pytest
@@ -578,6 +579,21 @@ async def message_router(message):
         assert parser.nodes["cmd:/calc"].node_type == "command"
     finally:
         p.unlink(missing_ok=True)
+
+
+def test_evaluator_bounds_string_multiplication_and_concatenation():
+    from tg_flowmap.sast.evaluator import MAX_EVAL_STRING_LENGTH, evaluate_ast_node
+
+    assert evaluate_ast_node(ast.parse('"ab" * 3', mode="eval").body, {}, {}) == "ababab"
+    assert evaluate_ast_node(ast.parse('3 * "ab"', mode="eval").body, {}, {}) == "ababab"
+    assert evaluate_ast_node(ast.parse('"ab" * 0', mode="eval").body, {}, {}) == ""
+    assert evaluate_ast_node(ast.parse('"a" * 10**9', mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('10**9 * "a"', mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('"x" * True', mode="eval").body, {}, {}) is None
+
+    big_literal = ast.Constant("x" * (MAX_EVAL_STRING_LENGTH // 2 + 1))
+    add_node = ast.BinOp(left=big_literal, op=ast.Add(), right=big_literal)
+    assert evaluate_ast_node(add_node, {}, {}) is None
 
 
 
