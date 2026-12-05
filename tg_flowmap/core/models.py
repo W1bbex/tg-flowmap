@@ -13,6 +13,10 @@ class Button:
     style: Optional[str] = None
     web_app: Optional[str] = None
     switch_inline_query: Optional[str] = None
+    switch_inline_query_chosen_chat: Optional[str] = None
+    copy_text: Optional[str] = None
+    login_url: Optional[str] = None
+    callback_game: Optional[str] = None
     pay: Optional[bool] = None
     line_number: Optional[int] = None
 
@@ -23,6 +27,10 @@ class Button:
             "url": self.url,
             "web_app": self.web_app,
             "switch_inline_query": self.switch_inline_query,
+            "switch_inline_query_chosen_chat": self.switch_inline_query_chosen_chat,
+            "copy_text": self.copy_text,
+            "login_url": self.login_url,
+            "callback_game": self.callback_game,
             "pay": self.pay,
             "icon_custom_emoji_id": self.icon_custom_emoji_id,
             "style": self.style,

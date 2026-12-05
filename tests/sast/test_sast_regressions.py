@@ -869,3 +869,107 @@ async def open_menu_b(call):
     dangling = [i for i in bot_map.issues if i.issue_type == "dangling_handler"]
     assert not any("open_menu" in i.node_id for i in dangling)
 
+
+def test_positional_inline_keyboard_button_respects_telebot_and_url_signature(tmp_path: Path):
+    (tmp_path / "telebot_buttons.py").write_text(
+        """
+import telebot
+from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+bot = telebot.TeleBot("token")
+
+def menu_markup():
+    kb = InlineKeyboardMarkup()
+    kb.add(
+        InlineKeyboardButton("Открыть", "https://example.com"),
+        InlineKeyboardButton("Далее", None, "next"),
+        InlineKeyboardButton(text="Назад", callback_data="next"),
+    )
+    return kb
+
+@bot.message_handler(commands=["start"])
+def start_cmd(msg):
+    bot.send_message(msg.chat.id, "Привет", reply_markup=menu_markup())
+
+@bot.callback_query_handler(func=lambda c: c.data == "next")
+def next_cb(call):
+    bot.answer_callback_query(call.id, "Ок")
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "plain_url.py").write_text(
+        """
+def plain_url_kb():
+    return {"inline_keyboard": [[InlineKeyboardButton("Сайт", "https://example.org")]]}
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    buttons = parser.keyboards["menu_markup"].all_buttons()
+    assert buttons[0].url == "https://example.com"
+    assert buttons[0].callback_data is None
+    assert buttons[1].url is None
+    assert buttons[1].callback_data == "next"
+    assert buttons[2].url is None
+    assert buttons[2].callback_data == "next"
+
+    plain_btn = parser.keyboards["plain_url_kb"].all_buttons()[0]
+    assert plain_btn.url == "https://example.org"
+    assert plain_btn.callback_data is None
+
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    dead_ends = [i for i in bot_map.issues if i.issue_type == "dead_end"]
+    assert dead_ends == []
+
+
+def test_modern_telegram_button_actions_are_parsed_and_linted_as_valid(tmp_path: Path):
+    (tmp_path / "modern_buttons.py").write_text(
+        """
+from aiogram import Router
+from aiogram.filters import CommandStart
+from aiogram.types import (
+    CallbackGame,
+    CopyTextButton,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LoginUrl,
+    SwitchInlineQueryChosenChat,
+)
+
+router = Router()
+
+def modern_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Скопировать ID", copy_text=CopyTextButton(text="123456"))],
+        [InlineKeyboardButton(text="Выбрать чат", switch_inline_query_chosen_chat=SwitchInlineQueryChosenChat(query="abc"))],
+        [InlineKeyboardButton(text="Войти", login_url=LoginUrl(url="https://auth.example.com"))],
+        [InlineKeyboardButton(text="Играть", callback_game=CallbackGame())],
+    ])
+
+@router.message(CommandStart())
+async def cmd_start(message):
+    await message.answer("Готово", reply_markup=modern_kb())
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    btns = parser.keyboards["modern_kb"].all_buttons()
+    assert btns[0].copy_text == "123456"
+    assert btns[1].switch_inline_query_chosen_chat == "abc"
+    assert btns[2].login_url == "https://auth.example.com"
+    assert btns[3].callback_game == "CallbackGame"
+    assert btns[0].to_dict()["copy_text"] == "123456"
+
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    invalid_issues = [i for i in bot_map.issues if i.issue_type == "invalid_button"]
+    dead_ends = [i for i in bot_map.issues if i.issue_type == "dead_end"]
+    assert invalid_issues == []
+    assert dead_ends == []
+    assert [e for e in bot_map.edges if e.from_node_id == "cmd:/start"] == []
+

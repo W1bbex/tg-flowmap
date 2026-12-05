@@ -503,11 +503,16 @@ class KeyboardParserMixin:
         elt_node: ast.AST,
         local_vars: Optional[Dict[str, Any]] = None,
     ) -> Optional[Button]:
+        target = getattr(self, "_current_filepath", None)
+        framework = ""
+        if target is not None and hasattr(self, "_file_frameworks"):
+            framework = self._file_frameworks.get(str(target), "")
         return parse_button_element(
             elt_node=elt_node,
             local_vars=local_vars,
             active_constants=self._get_constants_for_file(),
             custom_emoji_ids=self.custom_emoji_ids,
+            framework=framework,
         )
 
     def _specialize_keyboard_call(

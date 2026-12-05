@@ -58,6 +58,38 @@ class AstParser(
         self.has_set_my_commands: bool = False
         self.skipped_files: List[Tuple[Path, str]] = []
         self.parsed_files: Set[Path] = set()
+        self._file_frameworks: Dict[str, str] = {}
+
+    @staticmethod
+    def _detect_file_framework(tree: ast.AST) -> str:
+        has_telebot = False
+        has_ptb = False
+        has_aiogram = False
+        for node in getattr(tree, "body", []):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".", 1)[0]
+                    if root == "telebot":
+                        has_telebot = True
+                    elif root == "telegram":
+                        has_ptb = True
+                    elif root == "aiogram":
+                        has_aiogram = True
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                root = node.module.split(".", 1)[0]
+                if root == "telebot":
+                    has_telebot = True
+                elif root == "telegram":
+                    has_ptb = True
+                elif root == "aiogram":
+                    has_aiogram = True
+        if has_telebot:
+            return "telebot"
+        if has_ptb:
+            return "ptb"
+        if has_aiogram:
+            return "aiogram"
+        return ""
 
     def _load_icons_json(self, base_dir: Path) -> None:
         """Loads optional icons.json / resources/icons.json bootstrap constants once per parse."""
@@ -140,6 +172,7 @@ class AstParser(
                 content = filepath.read_text(encoding="utf-8", errors="replace")
                 tree = ast.parse(content, filename=str(filepath))
                 parsed_trees.append((filepath, tree))
+                self._file_frameworks[str(filepath)] = self._detect_file_framework(tree)
                 self._extract_global_constants(tree, filepath)
             except (SyntaxError, UnicodeDecodeError, ValueError, RecursionError, OSError) as e:
                 self.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
@@ -185,6 +218,7 @@ class AstParser(
             return
 
         try:
+            self._file_frameworks[str(filepath)] = self._detect_file_framework(tree)
             self._extract_global_constants(tree, filepath)
             self._extract_keyboards(tree, filepath)
             self._extract_set_my_commands(tree, filepath)

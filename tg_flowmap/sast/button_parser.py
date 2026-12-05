@@ -44,6 +44,53 @@ def parse_helper_call(call_node: ast.Call, active_constants: dict[str, Any]) -> 
     return Button(text="« Назад", callback_data=target, line_number=getattr(call_node, "lineno", None))
 
 
+def _extract_action_field_value(
+    raw_node: ast.AST | None,
+    evaluated_val: Any,
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+) -> str | None:
+    if evaluated_val is not None:
+        if isinstance(evaluated_val, dict):
+            for key in ("text", "url", "query"):
+                inner = evaluated_val.get(key)
+                if inner is not None and str(inner) != "":
+                    return str(inner)
+            return str(evaluated_val) if evaluated_val else None
+        return str(evaluated_val)
+    if not isinstance(raw_node, ast.Call):
+        return None
+    for kw in raw_node.keywords:
+        if kw.arg in ("text", "url", "query"):
+            inner_val = _ast_to_value(kw.value, local_vars, active_constants)
+            if inner_val is not None:
+                return str(inner_val)
+    if raw_node.args:
+        arg_val = _ast_to_value(raw_node.args[0], local_vars, active_constants)
+        if arg_val is not None:
+            return str(arg_val)
+    call_name = getattr(raw_node.func, "attr", None) or getattr(raw_node.func, "id", "")
+    return str(call_name) if call_name else None
+
+
+def _call_framework_hint(func_node: ast.AST, file_framework: str) -> str:
+    parts: list[str] = []
+    cur = func_node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr.lower())
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id.lower())
+    joined = ".".join(reversed(parts))
+    if "telebot" in joined:
+        return "telebot"
+    if "telegram" in joined:
+        return "ptb"
+    if "aiogram" in joined:
+        return "aiogram"
+    return file_framework
+
+
 def parse_button_dict(
     elt_node: ast.Dict,
     local_vars: dict[str, Any],
@@ -52,9 +99,11 @@ def parse_button_dict(
 ) -> Button:
     """Parses a dict literal button representation like `{'text': '...', 'callback_data': '...'}`."""
     d: dict[str, Any] = {}
+    raw_nodes: dict[str, ast.AST] = {}
     for k, v in zip(elt_node.keys, elt_node.values):
         if isinstance(k, ast.Constant):
             key_name = str(k.value)
+            raw_nodes[key_name] = v
             val = _ast_to_value(v, local_vars, active_constants)
             if val is None and key_name == "callback_data" and isinstance(v, ast.Call):
                 val = _extract_callback_factory_value(v, local_vars, active_constants)
@@ -69,17 +118,32 @@ def parse_button_dict(
     if icon_emoji:
         custom_emoji_ids.add(str(icon_emoji))
     style = d.get("style")
-    web_app_val = d.get("web_app")
+    web_app_val = _extract_action_field_value(raw_nodes.get("web_app"), d.get("web_app"), local_vars, active_constants)
     switch_inline_val = d.get("switch_inline_query")
     if switch_inline_val is None:
         switch_inline_val = d.get("switch_inline_query_current_chat")
+    switch_chosen_val = _extract_action_field_value(
+        raw_nodes.get("switch_inline_query_chosen_chat"),
+        d.get("switch_inline_query_chosen_chat"),
+        local_vars,
+        active_constants,
+    )
+    copy_text_val = _extract_action_field_value(raw_nodes.get("copy_text"), d.get("copy_text"), local_vars, active_constants)
+    login_url_val = _extract_action_field_value(raw_nodes.get("login_url"), d.get("login_url"), local_vars, active_constants)
+    callback_game_val = _extract_action_field_value(
+        raw_nodes.get("callback_game"), d.get("callback_game"), local_vars, active_constants
+    )
     pay_val = bool(d.get("pay")) if "pay" in d else None
     return Button(
         text=text,
         callback_data=cb,
         url=url,
-        web_app=str(web_app_val) if web_app_val is not None else None,
+        web_app=web_app_val,
         switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
+        switch_inline_query_chosen_chat=switch_chosen_val,
+        copy_text=copy_text_val,
+        login_url=login_url_val,
+        callback_game=callback_game_val,
         pay=pay_val,
         icon_custom_emoji_id=str(icon_emoji) if icon_emoji is not None else None,
         style=str(style) if style else None,
@@ -112,12 +176,16 @@ def parse_button_call(
     local_vars: dict[str, Any],
     active_constants: dict[str, Any],
     custom_emoji_ids: set[str],
+    framework: str = "",
 ) -> Button:
     """Parses `InlineKeyboardButton(...)` / `KeyboardButton(...)` / `CallbackData.pack()`."""
     kwargs: dict[str, Any] = {}
+    raw_kwargs: dict[str, ast.AST] = {}
     for kw in elt_node.keywords:
+        if kw.arg:
+            raw_kwargs[kw.arg] = kw.value
         val = _ast_to_value(kw.value, local_vars, active_constants)
-        if val is None and isinstance(kw.value, ast.Call):
+        if val is None and kw.arg == "callback_data" and isinstance(kw.value, ast.Call):
             val = _extract_callback_factory_value(kw.value, local_vars, active_constants)
         kwargs[kw.arg] = val
 
@@ -125,12 +193,35 @@ def parse_button_call(
     if text_val is None and elt_node.args:
         text_val = _ast_to_value(elt_node.args[0], local_vars, active_constants)
 
+    call_fw = _call_framework_hint(elt_node.func, framework)
     cb_val = kwargs.get("callback_data")
-    if cb_val is None and len(elt_node.args) > 1:
-        cb_arg = elt_node.args[1]
-        cb_val = _ast_to_value(cb_arg, local_vars, active_constants)
-        if cb_val is None and isinstance(cb_arg, ast.Call):
-            cb_val = _extract_callback_factory_value(cb_arg, local_vars, active_constants)
+    url_val = kwargs.get("url")
+    if len(elt_node.args) >= 3:
+        if url_val is None:
+            pos_url = _ast_to_value(elt_node.args[1], local_vars, active_constants)
+            if pos_url is not None:
+                url_val = pos_url
+        if cb_val is None:
+            pos_cb = _ast_to_value(elt_node.args[2], local_vars, active_constants)
+            if pos_cb is None and isinstance(elt_node.args[2], ast.Call):
+                pos_cb = _extract_callback_factory_value(elt_node.args[2], local_vars, active_constants)
+            cb_val = pos_cb
+    elif len(elt_node.args) == 2:
+        second_arg = elt_node.args[1]
+        second_val = _ast_to_value(second_arg, local_vars, active_constants)
+        second_factory = (
+            _extract_callback_factory_value(second_arg, local_vars, active_constants)
+            if second_val is None and isinstance(second_arg, ast.Call)
+            else None
+        )
+        is_url_literal = isinstance(second_val, str) and second_val.strip().lower().startswith(
+            ("http://", "https://", "tg://")
+        )
+        if call_fw in ("telebot", "ptb") or is_url_literal:
+            if url_val is None and second_val is not None:
+                url_val = second_val
+        elif cb_val is None:
+            cb_val = second_val if second_val is not None else second_factory
 
     icon_emoji = kwargs.get("icon_custom_emoji_id")
     if icon_emoji:
@@ -139,18 +230,38 @@ def parse_button_call(
 
     text = str(text_val) if (text_val is not None and text_val != "") else "Button"
     cb = str(cb_val) if cb_val is not None else None
-    web_app_val = kwargs.get("web_app")
+    url = str(url_val) if (url_val is not None and str(url_val) != "") else None
+    web_app_val = _extract_action_field_value(raw_kwargs.get("web_app"), kwargs.get("web_app"), local_vars, active_constants)
     switch_inline_val = kwargs.get("switch_inline_query")
     if switch_inline_val is None:
         switch_inline_val = kwargs.get("switch_inline_query_current_chat")
+    switch_chosen_val = _extract_action_field_value(
+        raw_kwargs.get("switch_inline_query_chosen_chat"),
+        kwargs.get("switch_inline_query_chosen_chat"),
+        local_vars,
+        active_constants,
+    )
+    copy_text_val = _extract_action_field_value(
+        raw_kwargs.get("copy_text"), kwargs.get("copy_text"), local_vars, active_constants
+    )
+    login_url_val = _extract_action_field_value(
+        raw_kwargs.get("login_url"), kwargs.get("login_url"), local_vars, active_constants
+    )
+    callback_game_val = _extract_action_field_value(
+        raw_kwargs.get("callback_game"), kwargs.get("callback_game"), local_vars, active_constants
+    )
     pay_val = bool(kwargs.get("pay")) if "pay" in kwargs else None
 
     return Button(
         text=text,
         callback_data=cb,
-        url=str(kwargs.get("url", "")) if kwargs.get("url") else None,
-        web_app=str(web_app_val) if web_app_val is not None else None,
+        url=url,
+        web_app=web_app_val,
         switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
+        switch_inline_query_chosen_chat=switch_chosen_val,
+        copy_text=copy_text_val,
+        login_url=login_url_val,
+        callback_game=callback_game_val,
         pay=pay_val,
         icon_custom_emoji_id=str(icon_emoji) if icon_emoji is not None else None,
         style=str(style_val) if style_val else None,
@@ -163,11 +274,12 @@ def parse_button_element(
     local_vars: dict[str, Any] | None,
     active_constants: dict[str, Any],
     custom_emoji_ids: set[str],
+    framework: str = "",
 ) -> Button | None:
     """Parses a button AST node from dict literal or constructor call."""
     vars_map = local_vars or {}
     if isinstance(elt_node, ast.Dict):
         return parse_button_dict(elt_node, vars_map, active_constants, custom_emoji_ids)
     if isinstance(elt_node, ast.Call):
-        return parse_button_call(elt_node, vars_map, active_constants, custom_emoji_ids)
+        return parse_button_call(elt_node, vars_map, active_constants, custom_emoji_ids, framework=framework)
     return None

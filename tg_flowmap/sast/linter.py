@@ -72,6 +72,10 @@ def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
         or btn.url
         or getattr(btn, "web_app", None)
         or (getattr(btn, "switch_inline_query", None) is not None)
+        or (getattr(btn, "switch_inline_query_chosen_chat", None) is not None)
+        or getattr(btn, "copy_text", None)
+        or getattr(btn, "login_url", None)
+        or (getattr(btn, "callback_game", None) is not None)
         or getattr(btn, "pay", None)
     )
     if not is_reply and not has_action:
