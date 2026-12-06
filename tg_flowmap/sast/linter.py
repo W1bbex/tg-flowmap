@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 from tg_flowmap.core.models import Button, Edge, Issue, Keyboard, MessageNode
@@ -108,7 +109,31 @@ def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
     return issues
 
 
-def is_callback_in_project_keyboards(node_id: str, all_project_callbacks: set[str]) -> bool:
+def _callback_matches_target(pcb: str, target: str) -> bool:
+    if not pcb or not target:
+        return False
+    if pcb == target:
+        return True
+    target_prefix = target[:-1] if target.endswith("*") and len(target) > 1 else None
+    if target_prefix is not None and pcb.startswith(target_prefix):
+        return True
+    if pcb.endswith("*") and len(pcb) > 1 and target.startswith(pcb[:-1]):
+        return True
+    if "$" in pcb:
+        dyn_prefix = pcb.split("$", 1)[0]
+        if dyn_prefix and (
+            target.startswith(dyn_prefix)
+            or (target_prefix is not None and target_prefix.startswith(dyn_prefix))
+        ):
+            return True
+    return False
+
+
+def is_callback_in_project_keyboards(
+    node_id: str,
+    all_project_callbacks: set[str],
+    callback_aliases: Iterable[str] | None = None,
+) -> bool:
     """Checks if a callback node matches any button defined across project keyboards."""
     if not node_id.startswith("cb:"):
         return False
@@ -117,26 +142,14 @@ def is_callback_in_project_keyboards(node_id: str, all_project_callbacks: set[st
         return False
     if cb not in all_project_callbacks:
         cb = re.sub(r"#\d+$", "", cb)
-    cb_prefix = cb[:-1] if cb.endswith("*") and len(cb) > 1 else None
-    for pcb in all_project_callbacks:
-        if not pcb:
-            continue
-        if pcb == cb:
-            return True
-        if cb_prefix is not None and (
-            pcb.startswith(cb_prefix) or (cb_prefix.endswith(":") and pcb == cb_prefix[:-1])
-        ):
-            return True
-        if pcb.endswith("*") and len(pcb) > 1 and cb.startswith(pcb[:-1]):
-            return True
-        if "$" in pcb:
-            dyn_prefix = pcb.split("$", 1)[0]
-            if dyn_prefix and (
-                cb.startswith(dyn_prefix)
-                or (cb_prefix is not None and cb_prefix.startswith(dyn_prefix))
-            ):
-                return True
-    return False
+    candidates = [cb]
+    if callback_aliases:
+        candidates.extend(alias for alias in callback_aliases if alias)
+    return any(
+        _callback_matches_target(pcb, cand)
+        for pcb in all_project_callbacks
+        for cand in candidates
+    )
 
 
 def lint_dangling_handlers(
@@ -162,7 +175,7 @@ def lint_dangling_handlers(
             or node_id.startswith(("cmd:", "txt:"))
         ):
             continue
-        if is_callback_in_project_keyboards(node_id, all_project_callbacks):
+        if is_callback_in_project_keyboards(node_id, all_project_callbacks, node.callback_aliases):
             continue
         issues.append(
             Issue(
@@ -232,11 +245,13 @@ def lint_orphan_commands(
     for nid, node in nodes.items():
         if nid.startswith("cmd:/") or nid.startswith("cmd:"):
             clean = nid.split("cmd:/", 1)[-1] if "cmd:/" in nid else nid.split("cmd:", 1)[-1]
-            handled_commands[clean.strip().lstrip("/")] = node
-        elif getattr(node, "trigger_type", "") == "command":
-            clean = getattr(node, "trigger_pattern", "").strip().lstrip("/")
+            clean = re.sub(r"#\d+$", "", clean.strip()).lstrip("/")
             if clean:
-                handled_commands[clean] = node
+                handled_commands.setdefault(clean, node)
+        elif getattr(node, "trigger_type", "") == "command":
+            clean = re.sub(r"#\d+$", "", getattr(node, "trigger_pattern", "").strip()).lstrip("/")
+            if clean:
+                handled_commands.setdefault(clean, node)
 
         for alias in getattr(node, "aliases", []):
             if alias.startswith("/"):

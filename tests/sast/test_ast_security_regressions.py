@@ -565,9 +565,10 @@ async def message_router(message):
         assert "cmd:/start" in parser.nodes
         assert parser.nodes["cmd:/start"].node_type == "command"
 
-        assert "cmd:/otvet" in parser.nodes
-        assert parser.nodes["cmd:/otvet"].node_type == "command"
-        assert "otvet" in parser.nodes["cmd:/otvet"].aliases
+        assert "txt:otvet" in parser.nodes
+        assert parser.nodes["txt:otvet"].trigger_type == "text"
+        assert parser.nodes["txt:otvet"].node_type != "command"
+        assert "otvet" in parser.nodes["txt:otvet"].aliases
 
         assert "cmd:/settings" in parser.nodes
         assert parser.nodes["cmd:/settings"].node_type == "command"

@@ -146,3 +146,66 @@ def test_analyzer_dynamic_callback_placeholder() -> None:
     assert len(bot_map.edges) == 1
     assert bot_map.edges[0].status == "dynamic"
     assert bot_map.edges[0].to_node_id == "dynamic:$user_id"
+
+
+def test_startswith_prefix_does_not_match_bare_callback_without_suffix(tmp_path) -> None:
+    from tg_flowmap.sast.linter import is_callback_in_project_keyboards
+
+    bot = tmp_path / "prefix_vs_bare.py"
+    bot.write_text(
+        """
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+class MyCb(CallbackData, prefix="MyCb"):
+    pass
+
+@router.message(CommandStart())
+async def start(message):
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Bare", callback_data="item"),
+        InlineKeyboardButton(text="Prefixed", callback_data="item:42"),
+        InlineKeyboardButton(text="Actionless", callback_data=MyCb().pack()),
+        InlineKeyboardButton(text="EmbeddedDyn", callback_data="delete_$item_id"),
+    ]])
+    await message.answer("Home", reply_markup=kb)
+
+@router.callback_query(F.data.startswith("item:"))
+async def on_item_prefix(call):
+    await call.message.answer("Item", reply_markup=InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Back", callback_data="back")]]
+    ))
+
+@router.callback_query(MyCb.filter())
+async def on_my_cb(call):
+    await call.message.answer("MyCb")
+""",
+        encoding="utf-8",
+    )
+    output = tmp_path / "graph.json"
+    run_analysis(bot, output_json=output, strict=False)
+    graph = json.loads(output.read_text(encoding="utf-8"))
+
+    edges = {e["callback_data"]: (e["to_node_id"], e["status"]) for e in graph["edges"]}
+    assert edges["item"] == ("unresolved:item", "dead_end")
+    assert edges["item:42"] == ("cb:item:*", "dynamic")
+    assert edges["MyCb"][0] == "cb:MyCb:*"
+    assert edges["delete_$item_id"] == ("dynamic:delete_$item_id", "dynamic")
+    assert is_callback_in_project_keyboards("cb:item:*", {"item"}) is False
+    assert is_callback_in_project_keyboards("cb:MyCb:*", {"MyCb"}, callback_aliases=["MyCb"]) is True
+
+
+def test_duplicate_root_node_does_not_emit_missing_back() -> None:
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    kb = Keyboard(name="main_kb", rows=[[Button(text="Next", callback_data="next")]])
+    nodes = {
+        "cmd:/start": MessageNode(id="cmd:/start", title="/start", keyboard=kb),
+        "cmd:/start#2": MessageNode(id="cmd:/start#2", title="/start", keyboard=kb),
+        "cb:next": MessageNode(id="cb:next", title="Next"),
+    }
+    bot_map = GraphAnalyzer(nodes, {"main_kb": kb}).build_map()
+    missing_back_ids = {i.node_id for i in bot_map.issues if i.issue_type == "missing_back"}
+    assert "cmd:/start#2" not in missing_back_ids
+

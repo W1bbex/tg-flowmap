@@ -48,7 +48,8 @@ def beta_kb():
 
     parser = AstParser()
     assert isinstance(parser.state, AstParseState)
-    assert len(fields(AstParseState)) == 20
+    assert len(fields(AstParseState)) == 21
+    assert "stem_to_files" in {f.name for f in fields(AstParseState)}
 
     parser.parse_file(file_a)
     snapshot = parser.state

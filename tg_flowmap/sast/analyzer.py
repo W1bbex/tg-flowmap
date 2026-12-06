@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -78,13 +79,14 @@ class GraphAnalyzer:
             matched_id is not None
             and matched_id in self.nodes
             and btn_is_back
-            and node_id not in ("cb:menu", "cmd:/start", "cb:start")
+            and re.sub(r"#\d+$", "", node_id) not in ("cb:menu", "cmd:/start", "cb:start")
         )
 
     def _resolve_node_edges(self, node_id: str, node: MessageNode, root_keyboards: Set[str]) -> None:
         if not node.keyboard:
             return
 
+        base_node_id = re.sub(r"#\d+$", "", node_id)
         has_back_button = False
         for btn in node.keyboard.all_buttons():
             self.issues.extend(lint_button(btn, node))
@@ -136,7 +138,7 @@ class GraphAnalyzer:
             target_node_id, status = self._resolve_target(cb)
             if (
                 is_back
-                and node_id not in ("cb:menu", "cmd:/start", "cb:start")
+                and base_node_id not in ("cb:menu", "cmd:/start", "cb:start")
                 and target_node_id is not None
                 and target_node_id in self.nodes
             ):
@@ -174,7 +176,7 @@ class GraphAnalyzer:
             is_root_kb = node.keyboard.name in root_keyboards or any(
                 k in kb_n for k in ("main_menu", "mainmenu", "root_menu", "start_menu")
             )
-        if not has_back_button and node_id not in ROOT_NODE_IDS and not is_root_kb:
+        if not has_back_button and base_node_id not in ROOT_NODE_IDS and not is_root_kb:
             self.issues.append(
                 Issue(
                     severity="warning",
@@ -245,17 +247,14 @@ class GraphAnalyzer:
             if wildcard_target is None and any(
                 len(pattern) > 1
                 and pattern.endswith("*")
-                and (
-                    cb.startswith(pattern[:-1])
-                    or (pattern.endswith(":*") and cb == pattern[:-2])
-                )
+                and cb.startswith(pattern[:-1])
                 for pattern in patterns
             ):
                 wildcard_target = node_id
         if wildcard_target is not None:
             return wildcard_target, "dynamic"
 
-        if cb.startswith("$"):
+        if "$" in cb:
             return f"dynamic:{cb}", "dynamic"
 
         return f"unresolved:{cb}", "dead_end"

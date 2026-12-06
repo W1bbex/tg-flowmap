@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import ast
-import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
+import re
 
 from tg_flowmap.sast.evaluator import _ast_to_value
 
@@ -136,58 +137,256 @@ def _decorator_has_state_filter(dec: ast.AST) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class _CallbackRouteSpec:
+    pattern: str
+    extra_aliases: tuple[str, ...] = ()
+
+
+def _dedupe_callback_specs(specs: List[_CallbackRouteSpec]) -> List[_CallbackRouteSpec]:
+    by_pat: dict[str, _CallbackRouteSpec] = {}
+    order: List[str] = []
+    for spec in specs:
+        if spec.pattern not in by_pat:
+            by_pat[spec.pattern] = spec
+            order.append(spec.pattern)
+        else:
+            existing = by_pat[spec.pattern]
+            if spec.extra_aliases:
+                merged_aliases = tuple(dict.fromkeys([*existing.extra_aliases, *spec.extra_aliases]))
+                by_pat[spec.pattern] = _CallbackRouteSpec(spec.pattern, merged_aliases)
+    return [by_pat[p] for p in order]
+
+
+def _intersect_callback_specs(
+    left: List[_CallbackRouteSpec],
+    right: List[_CallbackRouteSpec],
+) -> List[_CallbackRouteSpec]:
+    matched: List[_CallbackRouteSpec] = []
+    for spec_a in left:
+        for spec_b in right:
+            cand: Optional[_CallbackRouteSpec] = None
+            pat_a, pat_b = spec_a.pattern, spec_b.pattern
+            if pat_a == pat_b:
+                common_aliases = tuple(a for a in spec_a.extra_aliases if a in spec_b.extra_aliases)
+                cand = _CallbackRouteSpec(pat_a, common_aliases)
+            elif (
+                pat_a.endswith("*")
+                and len(pat_a) > 1
+                and pat_b.endswith("*")
+                and len(pat_b) > 1
+            ):
+                pa, pb = pat_a[:-1], pat_b[:-1]
+                if pa.startswith(pb):
+                    common_aliases = tuple(a for a in spec_a.extra_aliases if a.startswith(pb) or a in spec_b.extra_aliases)
+                    cand = _CallbackRouteSpec(pat_a, common_aliases)
+                elif pb.startswith(pa):
+                    common_aliases = tuple(a for a in spec_b.extra_aliases if a.startswith(pa) or a in spec_a.extra_aliases)
+                    cand = _CallbackRouteSpec(pat_b, common_aliases)
+            elif pat_a.endswith("*") and len(pat_a) > 1:
+                if pat_b.startswith(pat_a[:-1]) or pat_b in spec_a.extra_aliases:
+                    cand = _CallbackRouteSpec(pat_b, ())
+            elif pat_b.endswith("*") and len(pat_b) > 1:
+                if pat_a.startswith(pat_b[:-1]) or pat_a in spec_b.extra_aliases:
+                    cand = _CallbackRouteSpec(pat_a, ())
+            if cand is not None:
+                matched.append(cand)
+    return _dedupe_callback_specs(matched)
+
+
+def _eval_action_filter_expr(expr: ast.AST, active_constants: dict[str, Any]) -> Optional[List[str]]:
+    """Evaluates boolean action filter constraints inside `<Factory>.filter(...)`."""
+    if isinstance(expr, ast.BoolOp):
+        is_and = isinstance(expr.op, ast.And)
+        acc: Optional[List[str]] = None
+        for val_node in expr.values:
+            sub = _eval_action_filter_expr(val_node, active_constants)
+            if is_and:
+                if sub is None:
+                    continue
+                acc = list(dict.fromkeys(sub)) if acc is None else [a for a in acc if a in sub]
+                if not acc:
+                    return []
+            else:
+                if sub is None:
+                    return None
+                acc = list(dict.fromkeys([*(acc or []), *sub]))
+        return acc
+
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.BitAnd, ast.BitOr)):
+        left = _eval_action_filter_expr(expr.left, active_constants)
+        right = _eval_action_filter_expr(expr.right, active_constants)
+        if isinstance(expr.op, ast.BitAnd):
+            if left is None:
+                return right
+            if right is None:
+                return left
+            return [a for a in left if a in right]
+        if left is None or right is None:
+            return None
+        return list(dict.fromkeys([*left, *right]))
+
+    if isinstance(expr, ast.Compare):
+        if len(expr.ops) == 1 and len(expr.comparators) == 1:
+            op = expr.ops[0]
+            comp = expr.comparators[0]
+            if isinstance(op, ast.Eq) and getattr(expr.left, "attr", "") in ("action", "act", "type"):
+                return _iter_eval_strings(comp, active_constants) or None
+            if isinstance(op, ast.Eq) and getattr(comp, "attr", "") in ("action", "act", "type"):
+                return _iter_eval_strings(expr.left, active_constants) or None
+            if isinstance(op, ast.In) and getattr(expr.left, "attr", "") in ("action", "act", "type"):
+                return _iter_eval_strings(comp, active_constants) or None
+        return None
+
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "in_" and expr.args:
+        if getattr(expr.func.value, "attr", "") in ("action", "act", "type"):
+            return _iter_eval_strings(expr.args[0], active_constants) or None
+    return None
+
+
+def _eval_callback_factory_filter(node: ast.Call, active_constants: dict[str, Any]) -> Optional[List[_CallbackRouteSpec]]:
+    factory_name = getattr(node.func.value, "id", "") or getattr(node.func.value, "attr", "")
+    if not factory_name:
+        return None
+    actions: Optional[List[str]] = None
+    for kw in node.keywords:
+        if kw.arg in ("action", "act", "type"):
+            vals = _iter_eval_strings(kw.value, active_constants)
+            if vals:
+                actions = list(dict.fromkeys(vals)) if actions is None else [a for a in actions if a in vals]
+                if not actions:
+                    return []
+    for arg in node.args:
+        sub = _eval_action_filter_expr(arg, active_constants)
+        if sub is None:
+            continue
+        actions = list(dict.fromkeys(sub)) if actions is None else [a for a in actions if a in sub]
+        if not actions:
+            return []
+    if actions is None:
+        return [_CallbackRouteSpec(f"{factory_name}:*", (factory_name,))]
+    return [_CallbackRouteSpec(f"{factory_name}:{act}") for act in actions]
+
+
+def _eval_callback_filter_expr(expr: ast.AST, active_constants: dict[str, Any]) -> Optional[List[_CallbackRouteSpec]]:
+    """Evaluates boolean AND/OR semantics for callback decorator filter expressions.
+
+    Returns:
+        None when the expression places no callback_data constraint,
+        [] when callback_data constraints contradict each other,
+        or the list of matched callback route specs.
+    """
+    if isinstance(expr, ast.Lambda):
+        return _eval_callback_filter_expr(expr.body, active_constants)
+
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.Invert, ast.Not)):
+        return None
+
+    if isinstance(expr, ast.BoolOp) and isinstance(expr.op, (ast.And, ast.Or)):
+        return _combine_callback_exprs(expr.values, is_and=isinstance(expr.op, ast.And), active_constants=active_constants)
+
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.BitAnd, ast.BitOr)):
+        return _combine_callback_exprs(
+            [expr.left, expr.right],
+            is_and=isinstance(expr.op, ast.BitAnd),
+            active_constants=active_constants,
+        )
+
+    if isinstance(expr, ast.Compare):
+        specs = [
+            _CallbackRouteSpec(val)
+            for val, kind in _extract_compare_routes(expr, active_constants)
+            if kind == "callback"
+        ]
+        return _dedupe_callback_specs(specs) if specs else None
+
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Attribute):
+            attr = expr.func.attr
+            if attr == "startswith":
+                specs = [
+                    _CallbackRouteSpec(val)
+                    for val, kind in _extract_startswith_routes(expr, active_constants)
+                    if kind == "callback"
+                ]
+                return _dedupe_callback_specs(specs) if specs else None
+            if attr == "in_" and expr.args and _classify_operand_source(expr.func.value) == "callback":
+                specs = [_CallbackRouteSpec(item) for item in _iter_eval_strings(expr.args[0], active_constants)]
+                return _dedupe_callback_specs(specs) if specs else None
+            if attr == "filter":
+                return _eval_callback_factory_filter(expr, active_constants)
+
+        call_name = (getattr(expr.func, "attr", None) or getattr(expr.func, "id", "") or "").lower()
+        if call_name in ("and_f", "all_"):
+            return _combine_callback_exprs(expr.args, is_and=True, active_constants=active_constants)
+        if call_name in ("or_f", "any_"):
+            return _combine_callback_exprs(expr.args, is_and=False, active_constants=active_constants)
+        if call_name == "invert_f":
+            return None
+
+    return None
+
+
+def _combine_callback_exprs(
+    nodes: List[ast.AST],
+    is_and: bool,
+    active_constants: dict[str, Any],
+) -> Optional[List[_CallbackRouteSpec]]:
+    acc: Optional[List[_CallbackRouteSpec]] = None
+    for sub_node in nodes:
+        sub = _eval_callback_filter_expr(sub_node, active_constants)
+        if is_and:
+            if sub is None:
+                continue
+            if not sub:
+                return []
+            acc = _dedupe_callback_specs(sub) if acc is None else _intersect_callback_specs(acc, sub)
+            if not acc:
+                return []
+        else:
+            if sub is None:
+                return None
+            acc = _dedupe_callback_specs([*(acc or []), *sub])
+    return acc
+
+
+def _extract_callback_decorator_specs_ast(
+    dec: ast.AST, func_name: str, active_constants: dict[str, Any]
+) -> List[_CallbackRouteSpec]:
+    if isinstance(dec, ast.Call):
+        filter_nodes: List[ast.AST] = list(dec.args)
+        for kw in dec.keywords:
+            if kw.arg in ("func", "filter", "filters"):
+                filter_nodes.append(kw.value)
+        if filter_nodes:
+            evaluated = _combine_callback_exprs(filter_nodes, is_and=True, active_constants=active_constants)
+            if evaluated is not None:
+                return evaluated
+    else:
+        evaluated = _eval_callback_filter_expr(dec, active_constants)
+        if evaluated is not None:
+            return evaluated
+
+    if _decorator_has_state_filter(dec):
+        return []
+
+    dec_str = ast.unparse(dec) if hasattr(ast, "unparse") else ""
+    fallback_routes = _extract_callback_decorator_routes(dec_str, func_name)
+    specs: List[_CallbackRouteSpec] = []
+    seen: set[str] = set()
+    for route in fallback_routes:
+        if route in seen:
+            continue
+        seen.add(route)
+        aliases = (route[:-2],) if route.endswith(":*") and f"{route[:-2]}.filter(" in dec_str else ()
+        specs.append(_CallbackRouteSpec(route, aliases))
+    return specs
+
+
 def _extract_callback_decorator_routes_ast(
     dec: ast.AST, func_name: str, active_constants: dict[str, Any]
 ) -> List[str]:
-    routes: List[str] = []
-    for node in ast.walk(dec):
-        if isinstance(node, ast.Compare):
-            for val, kind in _extract_compare_routes(node, active_constants):
-                if kind == "callback" and val not in routes:
-                    routes.append(val)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            attr = node.func.attr
-            if attr == "startswith":
-                for val, kind in _extract_startswith_routes(node, active_constants):
-                    if kind == "callback" and val not in routes:
-                        routes.append(val)
-            elif attr == "in_" and node.args and _classify_operand_source(node.func.value) == "callback":
-                for item in _iter_eval_strings(node.args[0], active_constants):
-                    if item not in routes:
-                        routes.append(item)
-            elif attr == "filter":
-                factory_name = getattr(node.func.value, "id", "") or getattr(node.func.value, "attr", "")
-                if not factory_name:
-                    continue
-                found_actions: List[str] = []
-                for kw in node.keywords:
-                    if kw.arg in ("action", "act", "type"):
-                        for act in _iter_eval_strings(kw.value, active_constants):
-                            found_actions.append(act)
-                for arg in node.args:
-                    for sub in ast.walk(arg):
-                        if isinstance(sub, ast.Compare) and getattr(sub.left, "attr", "") in ("action", "act", "type"):
-                            for comp in sub.comparators:
-                                for act in _iter_eval_strings(comp, active_constants):
-                                    found_actions.append(act)
-                        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "in_" and sub.args:
-                            if getattr(sub.func.value, "attr", "") in ("action", "act", "type"):
-                                for act in _iter_eval_strings(sub.args[0], active_constants):
-                                    found_actions.append(act)
-                if found_actions:
-                    for act in found_actions:
-                        cand = f"{factory_name}:{act}"
-                        if cand not in routes:
-                            routes.append(cand)
-                else:
-                    cand = f"{factory_name}:*"
-                    if cand not in routes:
-                        routes.append(cand)
-    if routes:
-        return routes
-    if _decorator_has_state_filter(dec):
-        return []
-    return _extract_callback_decorator_routes(ast.unparse(dec) if hasattr(ast, "unparse") else "", func_name)
+    return [spec.pattern for spec in _extract_callback_decorator_specs_ast(dec, func_name, active_constants)]
 
 
 def _extract_command_decorator_routes_ast(
@@ -276,26 +475,6 @@ def _extract_callback_decorator_routes(dec_str: str, func_name: str) -> List[str
     return routes
 
 
-def _extract_command_decorator_routes(dec_str: str, func_name: str) -> List[str]:
-    commands: List[str] = []
-    for m in re.finditer(r'Command\(\s*([^)]+)\)', dec_str):
-        for item in re.finditer(r'["\']([\w-]+)["\']', m.group(1)):
-            commands.append(item.group(1))
-    for m in re.finditer(r'commands\s*=\s*\[([^\]]+)\]', dec_str):
-        for item in re.finditer(r'["\']([\w-]+)["\']', m.group(1)):
-            commands.append(item.group(1))
-    if re.search(r'\bCommandStart\b', dec_str):
-        commands.append("start")
-    for m in re.finditer(r'["\']/([\w-]+)["\']', dec_str):
-        if any(k in dec_str for k in ("==", "in", "equals")):
-            commands.append(m.group(1))
-    if not commands and (func_name.startswith("cmd_") or func_name.startswith("command_")):
-        commands.append(func_name.split("_", 1)[1])
-    elif not commands and func_name in ("start", "start_handler", "start_command"):
-        commands.append("start")
-    return commands
-
-
 class RouteExtractorMixin:
     """Mixin inspecting if-routes, match-routes, and aiogram/telebot decorated handlers."""
 
@@ -376,26 +555,37 @@ class RouteExtractorMixin:
         text_template, kb_ref, inline_kb = self._find_message_dispatch(if_node.body, filepath)
         canonical_key, trigger_type = route_keys[0]
         for k, t in route_keys:
-            if k.startswith("/") or k in ("start", "menu", "exit", "quit"):
+            if k.startswith("/"):
                 canonical_key, trigger_type = k, t
                 break
+        if not canonical_key.startswith("/"):
+            for k, t in route_keys:
+                if k in ("start", "menu", "exit", "quit"):
+                    canonical_key, trigger_type = k, t
+                    break
 
+        aliases = [k for k, _ in route_keys if k != canonical_key]
         if trigger_type == "command":
-            c_clean = canonical_key.lstrip("/")
-            node_id = f"cmd:/{c_clean}"
-            title_str = f"/{c_clean}" if canonical_key.startswith("/") else canonical_key
-            trigger_pattern = f"/{c_clean}"
+            if canonical_key.startswith("/"):
+                c_clean = canonical_key.lstrip("/")
+                node_id = f"cmd:/{c_clean}"
+                title_str = f"/{c_clean}"
+                trigger_pattern = f"/{c_clean}"
+            else:
+                node_id = f"txt:{canonical_key}"
+                title_str = canonical_key
+                trigger_type = "text"
+                trigger_pattern = canonical_key
+                if canonical_key not in aliases:
+                    aliases.append(canonical_key)
         else:
             node_id = f"cb:{canonical_key}"
             title_str = canonical_key
             trigger_pattern = canonical_key
 
-        aliases = [k for k, _ in route_keys if k != canonical_key]
-        if trigger_type == "command" and not canonical_key.startswith("/") and canonical_key not in aliases:
-            aliases.append(canonical_key)
-
-        if aliases:
-            title_str = f"{title_str} ({', '.join(aliases[:2])})"
+        display_aliases = [a for a in aliases if a != canonical_key]
+        if display_aliases:
+            title_str = f"{title_str} ({', '.join(display_aliases[:2])})"
 
         self._add_node(
             node_id=node_id,
@@ -504,21 +694,22 @@ class RouteExtractorMixin:
             dec_kind = self._decorator_kind(dec)
 
             if dec_kind == "callback":
-                routes = _extract_callback_decorator_routes_ast(dec, func_node.name, active_constants)
-                if not routes:
+                specs = _extract_callback_decorator_specs_ast(dec, func_node.name, active_constants)
+                if not specs:
                     continue
                 text_template, kb_ref, inline_kb = self._find_message_dispatch(func_node.body, filepath)
-                for route_name in routes:
+                for spec in specs:
                     self._add_node(
-                        node_id=f"cb:{route_name}",
-                        title=route_name,
+                        node_id=f"cb:{spec.pattern}",
+                        title=spec.pattern,
                         text_template=text_template or f"Handler {func_node.name}",
                         source_file=filepath,
                         lineno=func_node.lineno,
                         trigger_type="callback",
-                        trigger_pattern=route_name,
+                        trigger_pattern=spec.pattern,
                         kb_ref=kb_ref,
                         inline_kb=inline_kb,
+                        callback_aliases=list(spec.extra_aliases),
                     )
             elif dec_kind == "message":
                 commands = _extract_command_decorator_routes_ast(dec, func_node.name, active_constants)

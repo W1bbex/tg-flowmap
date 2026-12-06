@@ -186,3 +186,36 @@ async def on_startup(bot):
     assert parser.has_set_my_commands is True
     assert "start" in parser.registered_menu_commands
     assert "help" in parser.registered_menu_commands
+
+
+def test_duplicate_registered_command_handler_does_not_emit_orphan_warning(tmp_path: Path):
+    code = """
+from aiogram.filters import Command
+from aiogram.types import BotCommand
+
+@router.message(Command("start"))
+async def cmd_start_a(msg):
+    await msg.answer("Start A")
+
+@router.message(Command("start"))
+async def cmd_start_b(msg):
+    await msg.answer("Start B")
+
+async def setup(bot):
+    await bot.set_my_commands([BotCommand(command="start", description="Start")])
+"""
+    file_path = tmp_path / "dup_cmd.py"
+    file_path.write_text(code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(file_path)
+    assert "cmd:/start#2" in parser.nodes
+
+    bot_map = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+    ).build_map()
+    assert not any(i.issue_type == "orphan_command" for i in bot_map.issues)
+
