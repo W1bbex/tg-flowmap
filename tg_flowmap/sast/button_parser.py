@@ -14,9 +14,20 @@ def deduplicate_rows(rows: list[list[Button]]) -> list[list[Button]]:
     deduped: list[list[Button]] = []
     for row in rows:
         clean_row: list[Button] = []
-        seen_in_row: set[tuple[str | None, str | None, str | None]] = set()
+        seen_in_row: set[tuple[Any, ...]] = set()
         for btn in row:
-            key = (btn.text, btn.callback_data, btn.url)
+            key = (
+                btn.text,
+                btn.callback_data,
+                btn.url,
+                btn.web_app,
+                btn.switch_inline_query,
+                btn.switch_inline_query_chosen_chat,
+                btn.copy_text,
+                btn.login_url,
+                btn.callback_game,
+                btn.pay,
+            )
             if key not in seen_in_row:
                 seen_in_row.add(key)
                 clean_row.append(btn)

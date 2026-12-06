@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.builder_utils import (
+    BuilderAdjust,
     build_keyboard_from_builder,
     collect_builder_chain,
     detect_builder_type,
@@ -219,11 +221,11 @@ class KeyboardParserMixin:
         func_node: ast.FunctionDef | ast.AsyncFunctionDef,
         active_constants: Dict[str, Any],
         local_vars: Dict[str, List[ast.AST]],
-    ) -> tuple[Dict[str, List[ast.AST]], Dict[str, List[Button]], Dict[str, str], Dict[str, int]]:
+    ) -> tuple[Dict[str, List[ast.AST]], Dict[str, List[Button]], Dict[str, str], Dict[str, BuilderAdjust]]:
         list_mutations: Dict[str, List[ast.AST]] = {}
         builders: Dict[str, List[Button]] = {}
         builder_types: Dict[str, str] = {}
-        builder_adjust: Dict[str, int] = {}
+        builder_adjust: Dict[str, BuilderAdjust] = {}
 
         for stmt in iter_scope_nodes(func_node):
             if isinstance(stmt, ast.Assign):
@@ -277,6 +279,8 @@ class KeyboardParserMixin:
             func_node, active_constants, local_vars
         )
 
+        branch_kbs: List[Keyboard] = []
+        seen_builder_returns: set[str] = set()
         for stmt in iter_scope_nodes(func_node):
             if not (isinstance(stmt, ast.Return) and stmt.value):
                 continue
@@ -287,6 +291,9 @@ class KeyboardParserMixin:
                     if kb_name not in self.keyboard_aliases:
                         self.keyboard_aliases[kb_name] = delegated_name
                 if getattr(stmt.value.func, "attr", "") == "as_markup":
+                    b_rec = extract_receiver_name(getattr(stmt.value.func, "value", None))
+                    if b_rec and b_rec in seen_builder_returns:
+                        continue
                     built_kb = resolve_as_markup_call(
                         call_node=stmt.value,
                         builders=builders,
@@ -299,12 +306,30 @@ class KeyboardParserMixin:
                         filepath=filepath,
                         lineno=stmt.lineno,
                     )
-                    if built_kb:
-                        return built_kb
+                    if built_kb and built_kb.rows:
+                        if b_rec:
+                            seen_builder_returns.add(b_rec)
+                        branch_kbs.append(built_kb)
+                        continue
 
             kb = self._parse_keyboard_expr(stmt.value, kb_name, filepath, stmt.lineno, local_vars, list_mutations)
             if kb and kb.rows:
-                return kb
+                branch_kbs.append(kb)
+
+        if branch_kbs:
+            if len(branch_kbs) == 1:
+                return branch_kbs[0]
+            merged_rows: List[List[Button]] = []
+            for b_kb in branch_kbs:
+                merged_rows.extend(b_kb.rows)
+            primary = branch_kbs[0]
+            return Keyboard(
+                name=kb_name,
+                rows=deduplicate_rows(merged_rows),
+                keyboard_type=primary.keyboard_type,
+                source_file=primary.source_file or str(filepath),
+                line_number=primary.line_number or func_node.lineno,
+            )
 
         for b_name in builders:
             fallback_kb = build_keyboard_from_builder(
@@ -432,13 +457,7 @@ class KeyboardParserMixin:
                 items_val = self._get_constants_for_file().get(iter_obj.id)
                 if isinstance(items_val, list):
                     return [
-                        Button(
-                            text=str(item_str),
-                            callback_data=elt_btn.callback_data,
-                            url=elt_btn.url,
-                            icon_custom_emoji_id=elt_btn.icon_custom_emoji_id,
-                            style=elt_btn.style,
-                        )
+                        replace(elt_btn, text=str(item_str))
                         for item_str in items_val
                     ]
         return [elt_btn]
@@ -460,7 +479,11 @@ class KeyboardParserMixin:
             for c_elt in candidate_elts:
                 sub_elts = [c_elt.body, c_elt.orelse] if isinstance(c_elt, ast.IfExp) else [c_elt]
                 for s_elt in sub_elts:
-                    btn = self._parse_button_element(s_elt, local_vars)
+                    btn = (
+                        self._parse_helper_call(s_elt)
+                        if isinstance(s_elt, ast.Call)
+                        else None
+                    ) or self._parse_button_element(s_elt, local_vars)
                     if btn:
                         buttons.append(btn)
         return buttons
