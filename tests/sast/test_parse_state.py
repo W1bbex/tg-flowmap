@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+from dataclasses import fields
+from pathlib import Path
+
+import pytest
+
+from tg_flowmap.sast import keyboard_parser
+from tg_flowmap.sast.keyboard_store import KeyboardStore
+from tg_flowmap.sast.parse_state import AstParseState
+from tg_flowmap.sast.parser import AstParser
+
+
+def test_ast_parse_state_resets_cleanly_without_mutating_prior_snapshot(tmp_path: Path):
+    file_a = tmp_path / "alpha.py"
+    file_a.write_text(
+        """
+from aiogram import Router
+from aiogram.filters import Command
+from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
+
+TITLE_A = "Alpha"
+
+def alpha_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Go", callback_data="go")]])
+
+router = Router()
+
+@router.message(Command("start"))
+async def cmd_start(msg):
+    await msg.answer('<tg-emoji emoji-id="111222333">*</tg-emoji> Hi', reply_markup=alpha_kb())
+
+async def setup(bot):
+    await bot.set_my_commands([BotCommand(command="start", description="Start")])
+""",
+        encoding="utf-8",
+    )
+    file_b = tmp_path / "beta.py"
+    file_b.write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def beta_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Beta", callback_data="beta")]])
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    assert isinstance(parser.state, AstParseState)
+    assert len(fields(AstParseState)) == 20
+
+    parser.parse_file(file_a)
+    snapshot = parser.state
+    assert "cmd:/start" in snapshot.nodes
+    assert "alpha_kb" in parser.keyboards
+    assert snapshot.global_constants["TITLE_A"] == "Alpha"
+    assert snapshot.custom_emoji_ids == {"111222333"}
+    assert snapshot.registered_menu_commands == {"start"}
+    assert snapshot.has_set_my_commands is True
+    assert snapshot.file_frameworks[str(file_a)] == "aiogram"
+    assert file_a in snapshot.parsed_files
+
+    parser.parse_file(file_b, reset=True)
+    assert parser.state is not snapshot
+    assert "cmd:/start" in snapshot.nodes
+    assert "cmd:/start" not in parser.nodes
+    assert "alpha_kb" not in parser.keyboards
+    assert "beta_kb" in parser.keyboards
+    assert parser.has_set_my_commands is False
+    assert parser.registered_menu_commands == set()
+    assert parser.custom_emoji_ids == set()
+    assert file_a not in parser.parsed_files
+    assert file_b in parser.parsed_files
+
+
+def test_keyboard_store_extracted_and_resolves_module_collisions(tmp_path: Path):
+    assert not hasattr(keyboard_parser, "KeyboardStore")
+
+    mod_a = tmp_path / "admin" / "handlers.py"
+    mod_b = tmp_path / "user" / "handlers.py"
+    mod_a.parent.mkdir()
+    mod_b.parent.mkdir()
+    mod_a.write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def menu_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Admin", callback_data="adm")]])
+""",
+        encoding="utf-8",
+    )
+    mod_b.write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def menu_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="User", callback_data="usr")]])
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert isinstance(parser.keyboards, KeyboardStore)
+    assert "menu_kb" in parser.keyboards
+    assert len(list(parser.keyboards.values())) >= 2
+    assert set(parser.keyboards.keys()) == {k for k, _ in parser.keyboards.items()}
+    assert parser.keyboards.get("missing_kb") is None
+    with pytest.raises(KeyError):
+        _ = parser.keyboards["missing_kb"]
+
+
+def test_ast_parser_public_properties_delegate_to_state():
+    parser = AstParser()
+
+    assert parser.nodes is parser.state.nodes
+    assert parser.module_keyboards is parser.state.module_keyboards
+    assert parser.keyboard_param_defaults is parser.state.keyboard_param_defaults
+    assert parser.module_param_defaults is parser.state.module_param_defaults
+    assert parser.keyboard_aliases is parser.state.keyboard_aliases
+    assert parser.module_keyboard_aliases is parser.state.module_keyboard_aliases
+    assert parser.screen_aliases is parser.state.screen_aliases
+    assert parser.hub_return_nodes is parser.state.hub_return_nodes
+    assert parser.global_constants is parser.state.global_constants
+    assert parser.module_constants is parser.state.module_constants
+    assert parser.custom_emoji_ids is parser.state.custom_emoji_ids
+    assert parser.registered_menu_commands is parser.state.registered_menu_commands
+    assert parser.has_set_my_commands is parser.state.has_set_my_commands
+    assert parser.skipped_files is parser.state.skipped_files
+    assert parser.parsed_files is parser.state.parsed_files
+
+    parser.has_set_my_commands = True
+    assert parser.state.has_set_my_commands is True
+
+    custom_aliases = {"cmd:/a": "cb:a"}
+    parser.screen_aliases = custom_aliases
+    assert parser.state.screen_aliases is custom_aliases

@@ -301,7 +301,7 @@ class RouteExtractorMixin:
 
     def _extract_handlers(self, tree: ast.AST, filepath: Path) -> None:
         """Finds if-else blocks, match-case, or decorators handling callback_data or commands."""
-        self._current_filepath = filepath
+        self.state.current_filepath = filepath
         for node in ast.walk(tree):
             if isinstance(node, ast.If):
                 self._inspect_if_route(node, filepath)

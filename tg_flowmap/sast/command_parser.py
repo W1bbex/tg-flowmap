@@ -21,7 +21,7 @@ class CommandParserMixin:
             if func_name not in ("set_my_commands", "setMyCommands"):
                 continue
 
-            self.has_set_my_commands = True
+            self.state.has_set_my_commands = True
             commands_node = None
 
             for kw in node.keywords:
@@ -50,17 +50,17 @@ class CommandParserMixin:
             for elt in node.elts:
                 cmd_name = self._extract_single_bot_command(elt, active_constants=consts)
                 if cmd_name:
-                    self.registered_menu_commands.add(str(cmd_name).strip().lstrip("/"))
+                    self.state.registered_menu_commands.add(str(cmd_name).strip().lstrip("/"))
         elif isinstance(node, ast.Name):
             var_val = consts.get(node.id)
             found_any = False
             if isinstance(var_val, list):
                 for item in var_val:
                     if isinstance(item, str):
-                        self.registered_menu_commands.add(item.strip().lstrip("/"))
+                        self.state.registered_menu_commands.add(item.strip().lstrip("/"))
                         found_any = True
                     elif isinstance(item, dict) and "command" in item:
-                        self.registered_menu_commands.add(str(item["command"]).strip().lstrip("/"))
+                        self.state.registered_menu_commands.add(str(item["command"]).strip().lstrip("/"))
                         found_any = True
             if not found_any and tree is not None:
                 if visited_names is None:

@@ -254,7 +254,7 @@ class DispatchParserMixin:
         body: list[ast.stmt],
         filepath: Path,
     ) -> tuple[str, Optional[str], Optional[Keyboard]]:
-        self._current_filepath = filepath
+        self.state.current_filepath = filepath
         active_constants = self._get_constants_for_file(filepath)
         state = self._collect_dispatch_body_state(body, active_constants)
 
