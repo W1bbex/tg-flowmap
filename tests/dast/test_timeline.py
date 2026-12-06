@@ -135,3 +135,54 @@ def test_navigator_send_text_masks_secret_in_timeline(tmp_path):
     finally:
         writer.close()
         state.close()
+
+
+def test_timeline_writer_cancel_mid_write_does_not_race_with_close(tmp_path):
+    import threading
+    import time
+
+    tl_file = tmp_path / "cancel_race.jsonl"
+    writer = TimelineWriter(tl_file)
+    entered = threading.Event()
+    release = threading.Event()
+    real_write = writer._fh.write
+
+    class BlockingFileProxy:
+        def __init__(self, fh):
+            self._fh = fh
+
+        @property
+        def closed(self):
+            return self._fh.closed
+
+        def write(self, data):
+            entered.set()
+            release.wait(timeout=1.0)
+            return real_write(data)
+
+        def flush(self):
+            return self._fh.flush()
+
+        def close(self):
+            return self._fh.close()
+
+    writer._fh = BlockingFileProxy(writer._fh)
+
+    async def scenario():
+        task = asyncio.create_task(writer.write({"action_id": "a1", "bot": BOT, "status": "pending"}))
+        while not entered.is_set():
+            await asyncio.sleep(0.005)
+        task.cancel()
+        release.set()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        writer.close()
+
+    asyncio.run(scenario())
+    events, skipped = read_valid_lines(tl_file)
+    assert skipped == 0
+    assert len(events) == 1
+    assert events[0]["action_id"] == "a1"
+

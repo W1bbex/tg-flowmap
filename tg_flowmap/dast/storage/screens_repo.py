@@ -274,7 +274,7 @@ class ScreensRepository:
             "SELECT raw_text FROM messages WHERE bot=? AND screen_id=? ORDER BY id DESC LIMIT 1",
             (bot, screen_id),
         )
-        return msg_row["raw_text"] if msg_row else ""
+        return (msg_row["raw_text"] or "") if msg_row else ""
 
     def latest_message_with_details(self, bot: str, screen_id: str) -> dict | None:
         rows = self._db.query(
@@ -290,7 +290,10 @@ class ScreensRepository:
 
     def screen_texts_map(self, bot: str) -> dict[str, str]:
         out: dict[str, str] = {}
-        for row in self._db.query("SELECT screen_id, raw_text FROM messages WHERE bot=? ORDER BY id", (bot,)):
+        for row in self._db.query(
+            "SELECT screen_id, raw_text FROM messages WHERE bot=? AND screen_id IS NOT NULL ORDER BY id",
+            (bot,),
+        ):
             out[row["screen_id"]] = row["raw_text"] or ""
         return out
 
@@ -344,13 +347,41 @@ class ScreensRepository:
         )
         return {r["screen_id"]: int(r["cnt"]) for r in rows}
 
+    def _attach_entities_and_media(self, rows: list[dict]) -> list[dict]:
+        if not rows:
+            return rows
+        row_ids = [r["id"] for r in rows]
+        entities_by_rowid: dict[int, list[dict]] = {}
+        media_by_rowid: dict[int, list[dict]] = {}
+        chunk_size = 900
+        for i in range(0, len(row_ids), chunk_size):
+            chunk = row_ids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            for e in self._db.query(f"SELECT * FROM entities WHERE message_rowid IN ({placeholders})", tuple(chunk)):
+                entities_by_rowid.setdefault(e["message_rowid"], []).append(dict(e))
+            for m in self._db.query(f"SELECT * FROM media WHERE message_rowid IN ({placeholders})", tuple(chunk)):
+                media_by_rowid.setdefault(m["message_rowid"], []).append(dict(m))
+        for r in rows:
+            r["entities"] = entities_by_rowid.get(r["id"], [])
+            r["media"] = media_by_rowid.get(r["id"], [])
+        return rows
+
     def latest_messages_details_map(self, bot: str) -> dict[str, dict]:
-        latest_by_screen: dict[str, dict] = {}
-        for r in self.messages_all(bot):
-            sid = r.get("screen_id")
-            if sid and (sid not in latest_by_screen or r["id"] > latest_by_screen[sid]["id"]):
-                latest_by_screen[sid] = r
-        return latest_by_screen
+        rows = [
+            dict(r)
+            for r in self._db.query(
+                "SELECT m.* FROM messages m "
+                "JOIN ("
+                "    SELECT screen_id, MAX(id) AS max_id "
+                "    FROM messages "
+                "    WHERE bot=? AND screen_id IS NOT NULL "
+                "    GROUP BY screen_id"
+                ") latest ON m.id = latest.max_id",
+                (bot,),
+            )
+        ]
+        self._attach_entities_and_media(rows)
+        return {r["screen_id"]: r for r in rows if r.get("screen_id")}
 
     def screen_message_versions_map(self, bot: str) -> dict[str, list[dict]]:
         out: dict[str, list[dict]] = defaultdict(list)
@@ -409,22 +440,7 @@ class ScreensRepository:
         if not rows:
             return []
 
-        row_ids = [r["id"] for r in rows]
-        entities_by_rowid: dict[int, list[dict]] = {}
-        media_by_rowid: dict[int, list[dict]] = {}
-        chunk_size = 900
-        for i in range(0, len(row_ids), chunk_size):
-            chunk = row_ids[i : i + chunk_size]
-            placeholders = ",".join("?" for _ in chunk)
-            for e in self._db.query(f"SELECT * FROM entities WHERE message_rowid IN ({placeholders})", tuple(chunk)):
-                entities_by_rowid.setdefault(e["message_rowid"], []).append(dict(e))
-            for m in self._db.query(f"SELECT * FROM media WHERE message_rowid IN ({placeholders})", tuple(chunk)):
-                media_by_rowid.setdefault(m["message_rowid"], []).append(dict(m))
-
-        for r in rows:
-            r["entities"] = entities_by_rowid.get(r["id"], [])
-            r["media"] = media_by_rowid.get(r["id"], [])
-        return rows
+        return self._attach_entities_and_media(rows)
 
     def emoji_documents_all(self) -> list[dict]:
         return [dict(r) for r in self._db.query("SELECT * FROM emoji_documents ORDER BY document_id")]

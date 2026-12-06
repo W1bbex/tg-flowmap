@@ -382,3 +382,83 @@ def test_media_file_name_scheme():
     msg = FakeMessage(9, "")
     name = media_file_name(msg, "photo", "12345", doc=Doc())
     assert name.startswith("msg9_photo_") and "12345" in name and name.endswith(".png")
+
+
+def test_transaction_rolls_back_when_commit_fails(tmp_path):
+    from tg_flowmap.dast.storage.db import Database
+
+    db = Database(tmp_path / "tx_commit_fail.db")
+    real_conn = db.conn
+    try:
+        class FailingCommitConn:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, *args, **kwargs):
+                return self._inner.execute(*args, **kwargs)
+
+            def rollback(self):
+                return self._inner.rollback()
+
+            def commit(self):
+                raise sqlite3.OperationalError("simulated commit failure")
+
+        db.conn = FailingCommitConn(real_conn)
+        with pytest.raises(sqlite3.OperationalError, match="simulated commit failure"):
+            with db.transaction() as conn:
+                conn.execute("INSERT INTO bots(username) VALUES(?)", ("@fail_commit",))
+
+        db.conn = real_conn
+        assert real_conn.in_transaction is False
+        with db.transaction() as conn:
+            conn.execute("INSERT INTO bots(username) VALUES(?)", ("@after_recover",))
+        assert db.query_one("SELECT username FROM bots WHERE username=?", ("@fail_commit",)) is None
+        assert db.query_one("SELECT username FROM bots WHERE username=?", ("@after_recover",)) is not None
+    finally:
+        db.conn = real_conn
+        db.close()
+
+
+def test_screens_repo_null_screen_id_raw_text_and_sql_latest_map(state, monkeypatch):
+    from tg_flowmap.dast.models import EntityInfo, MediaInfo, MessageCapture
+    from tg_flowmap.dast.state import utcnow
+
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "s1", "fp_s1", 0, "first")
+    ts = utcnow()
+    cap_null_sid = MessageCapture(
+        bot=BOT, chat_id=1, message_id=10, version=1, event_type="new",
+        captured_at=ts, raw_text="orphan", html="", date=None, edit_date=None,
+        reply_to_msg_id=None,
+    )
+    state.insert_message(cap_null_sid, None)
+
+    cap_v1 = MessageCapture(
+        bot=BOT, chat_id=1, message_id=11, version=1, event_type="new",
+        captured_at=ts, raw_text="v1", html="", date=None, edit_date=None,
+        reply_to_msg_id=None,
+        entities=[EntityInfo(type="bold", offset=0, length=2)],
+    )
+    cap_v2_null_text = MessageCapture(
+        bot=BOT, chat_id=1, message_id=11, version=2, event_type="edit",
+        captured_at=ts, raw_text=None, html="", date=None, edit_date=None,
+        reply_to_msg_id=None,
+        media=[MediaInfo(kind="photo", tg_id="p2")],
+    )
+    state.insert_message(cap_v1, "s1")
+    state.insert_message(cap_v2_null_text, "s1")
+
+    texts_map = state.screen_texts_map(BOT)
+    assert None not in texts_map
+    assert texts_map == {"s1": ""}
+    assert state.latest_message_text(BOT, "s1") == ""
+
+    def forbid_messages_all(_bot: str):
+        raise AssertionError("messages_all must not be called")
+
+    monkeypatch.setattr(state.screens, "messages_all", forbid_messages_all)
+    details_map = state.latest_messages_details_map(BOT)
+    assert set(details_map.keys()) == {"s1"}
+    assert details_map["s1"]["version"] == 2
+    assert len(details_map["s1"]["media"]) == 1
+

@@ -99,10 +99,20 @@ class Database:
                 try:
                     yield self.conn
                 except BaseException:
-                    self.conn.rollback()
+                    try:
+                        self.conn.rollback()
+                    except sqlite3.Error:
+                        pass
                     raise
                 else:
-                    self.conn.commit()
+                    try:
+                        self.conn.commit()
+                    except BaseException:
+                        try:
+                            self.conn.rollback()
+                        except sqlite3.Error:
+                            pass
+                        raise
                 finally:
                     self._tx_depth = 0
             else:
@@ -112,10 +122,21 @@ class Database:
                 try:
                     yield self.conn
                 except BaseException:
-                    self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
-                    self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    try:
+                        self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                        self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    except sqlite3.Error:
+                        pass
                     raise
                 else:
-                    self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    try:
+                        self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    except BaseException:
+                        try:
+                            self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                            self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                        except sqlite3.Error:
+                            pass
+                        raise
                 finally:
                     self._tx_depth = depth

@@ -73,23 +73,41 @@ def _dedupe_bots(bots: list[str]) -> list[str]:
     return out
 
 
+def _collect_progress_lines(state: State, bots: list[str]) -> list[str]:
+    lines = []
+    for b in bots:
+        screens_n = len(state.screens_all(b))
+        actions_n = int(state.progress_get(b, "actions", "0"))
+        frontier_n = state.frontier_active_count(b)
+        metrics = state.metrics_all(b)
+        starts_n = int(metrics.get("start_count", state.progress_get(b, "restarts", "0")))
+        errors_n = len(state.errors_list(b))
+        status = (state.bot_info(b) or {}).get("status", "running")
+        lines.append(
+            f"[{b}] status: {status} | screens: {screens_n} | actions: {actions_n} "
+            f"| frontier: {frontier_n} | starts: {starts_n} | errors: {errors_n}"
+        )
+    return lines
+
+
+async def _run_db_shielded(fn, *args):
+    fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+    try:
+        return await asyncio.shield(fut)
+    except asyncio.CancelledError:
+        try:
+            await fut
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
+
 async def _progress_monitor(state: State, bots: list[str], interval: float) -> None:
     """Периодически выводит компактную строку прогресса:
     bot | screens | actions | frontier | starts | errors"""
     while True:
         await asyncio.sleep(interval)
-        lines = []
-        for b in bots:
-            screens_n = len(state.screens_all(b))
-            actions_n = int(state.progress_get(b, "actions", "0"))
-            frontier_n = state.frontier_active_count(b)
-            starts_n = int(state.progress_get(b, "start_count", state.progress_get(b, "restarts", "0")))
-            errors_n = len(state.errors_list(b))
-            status = (state.bot_info(b) or {}).get("status", "running")
-            lines.append(
-                f"[{b}] status: {status} | screens: {screens_n} | actions: {actions_n} "
-                f"| frontier: {frontier_n} | starts: {starts_n} | errors: {errors_n}"
-            )
+        lines = await _run_db_shielded(_collect_progress_lines, state, bots)
         if lines:
             logger.info(" | ".join(lines))
 
@@ -117,11 +135,11 @@ async def _setup_bot_runner(
 
     try:
         entity = await _resolve_entity(client, username, global_limiter, flood_gate)
-        state.register_bot(username, entity.id)
+        await asyncio.to_thread(state.register_bot, username, entity.id)
     except Exception as e:  # noqa: BLE001
         logger.error("Ошибка разрешения бота %s: %s", username, e, exc_info=True)
-        state.register_bot(username)
-        state.set_bot_status(username, "error", f"resolve failed: {e}")
+        await asyncio.to_thread(state.register_bot, username)
+        await asyncio.to_thread(state.set_bot_status, username, "error", f"resolve failed: {e}")
         return None, f"error: resolve failed: {e}"
 
     router = EventRouter()
@@ -165,7 +183,7 @@ async def _setup_bot_runner(
                 return await c.run(resume=resume)
             except Exception as exc:  # noqa: BLE001
                 logger.error("Ошибка обходчика для %s: %s", uname, exc, exc_info=True)
-                state.set_bot_status(uname, "error", str(exc))
+                await asyncio.to_thread(state.set_bot_status, uname, "error", str(exc))
                 return "error"
 
     return asyncio.create_task(_runner(), name=f"crawl:{username}"), None
@@ -181,13 +199,13 @@ async def _teardown_scan(
     state: State | None,
 ) -> None:
     """Корректно отменяет задачи, снимает обработчики событий и закрывает ресурсы."""
+    for crawler in crawlers.values():
+        crawler.stop()
     pending_tasks = [t for t in tasks if not t.done()]
     if progress_task is not None:
         progress_task.cancel()
         if not progress_task.done():
             pending_tasks.append(progress_task)
-    for crawler in crawlers.values():
-        crawler.stop()
     try:
         for task in pending_tasks:
             task.cancel()
@@ -200,9 +218,9 @@ async def _teardown_scan(
             except Exception:  # noqa: BLE001
                 pass
         for w in writers:
-            w.close()
+            await asyncio.to_thread(w.close)
         if state is not None:
-            state.close()
+            await asyncio.to_thread(state.close)
         try:
             await client.disconnect()
         except Exception:  # noqa: BLE001
@@ -280,7 +298,7 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
             for bot, res in zip(scheduled_bots, results):
                 if isinstance(res, BaseException):
                     statuses[bot] = f"error: {res}"
-                    state.set_bot_status(bot, "error", str(res))
+                    await asyncio.to_thread(state.set_bot_status, bot, "error", str(res))
                 else:
                     statuses[bot] = str(res)
         return statuses

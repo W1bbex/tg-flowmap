@@ -13,10 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .tl_serial import clean
+
+logger = logging.getLogger(__name__)
 
 
 def utcnow() -> str:
@@ -24,34 +28,47 @@ def utcnow() -> str:
 
 
 class TimelineWriter:
-    """Единый writer на файл: строки добавляются атомарно под asyncio.Lock."""
+    """Единый writer на файл: строки добавляются атомарно под asyncio.Lock и threading.Lock."""
 
     def __init__(self, path: Path | str):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = asyncio.Lock()
+        self._io_lock = threading.Lock()
+        self._closed = False
         self._fh = open(self.path, "a", encoding="utf-8", newline="\n")
 
     def _write_line_sync(self, line: str) -> None:
-        if self._fh.closed:
-            return
-        self._fh.write(line + "\n")
-        self._fh.flush()
+        with self._io_lock:
+            if self._closed or self._fh.closed:
+                return
+            self._fh.write(line + "\n")
+            self._fh.flush()
 
     async def write(self, event: dict) -> None:
         line = json.dumps(clean(event), ensure_ascii=False)
         async with self._lock:
-            if self._fh.closed:
+            if self._closed or self._fh.closed:
                 return
-            await asyncio.to_thread(self._write_line_sync, line)
+            fut = asyncio.ensure_future(asyncio.to_thread(self._write_line_sync, line))
+            try:
+                await asyncio.shield(fut)
+            except asyncio.CancelledError:
+                try:
+                    await fut
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Ошибка записи timeline при отмене: %s", exc)
+                raise
 
     def close(self) -> None:
-        try:
-            if not self._fh.closed:
-                self._fh.flush()
-                self._fh.close()
-        except Exception:  # noqa: BLE001
-            pass
+        with self._io_lock:
+            self._closed = True
+            try:
+                if not self._fh.closed:
+                    self._fh.flush()
+                    self._fh.close()
+            except OSError as exc:
+                logger.warning("Не удалось закрыть timeline %s: %s", self.path, exc)
 
 
 def read_valid_lines(path: Path | str) -> tuple[list[dict], int]:
