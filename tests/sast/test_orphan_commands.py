@@ -165,3 +165,24 @@ async def cmd_start(msg):
 
     orphan_issues = [i for i in bot_map.issues if i.issue_type == "orphan_command"]
     assert len(orphan_issues) == 0
+
+
+def test_ast_parser_bot_command_list_variable(tmp_path: Path):
+    """Verifies set_my_commands correctly extracts commands from variable lists."""
+    bot_code = """
+COMMANDS = [
+    BotCommand("start", "Запуск бота"),
+    BotCommand("help", "Помощь"),
+]
+
+async def on_startup(bot):
+    await bot.set_my_commands(COMMANDS)
+"""
+    file_path = tmp_path / "bot_cmds.py"
+    file_path.write_text(bot_code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(file_path)
+    assert parser.has_set_my_commands is True
+    assert "start" in parser.registered_menu_commands
+    assert "help" in parser.registered_menu_commands

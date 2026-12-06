@@ -95,3 +95,33 @@ def test_buttons_signature_rows_sorted():
     sig = buttons_signature(BUTTONS)
     assert sig == [[[0, "catalog", "callback", None, 0, 0, 0, "", 0],
                     [1, "profile", "callback", None, 0, 0, 0, "", 0]]]
+
+
+def test_screen_identity_buttons_signature_none_url_comparison() -> None:
+    """Verifies that buttons with None URL do not crash sorted() and preserve permutation invariance."""
+    from tg_flowmap.dast.screen_identity import buttons_signature as identity_buttons_signature
+
+    btn1 = {"row": 0, "col": 0, "label": "Btn", "button_type": "url", "url": None}
+    btn2 = {"row": 0, "col": 0, "label": "Btn", "button_type": "url", "url": "https://example.com"}
+    sig_ab = identity_buttons_signature([btn1, btn2])
+    sig_ba = identity_buttons_signature([btn2, btn1])
+    assert sig_ab == sig_ba
+    assert len(sig_ab) == 1
+    assert len(sig_ab[0]) == 2
+    assert [entry[3] for entry in sig_ab[0]] == [None, "https://example.com"]
+
+
+def test_screen_identity_row_col_none_fallback() -> None:
+    """Verifies that explicit None in row/col does not cause TypeError in int()."""
+    from tg_flowmap.dast.screen_identity import (
+        buttons_signature as identity_buttons_signature,
+        match_button_instance,
+    )
+
+    btn = {"row": None, "col": None, "label": "Test", "button_type": "callback"}
+    sig = identity_buttons_signature([btn])
+    assert len(sig) == 1
+
+    matched, conf, _ = match_button_instance({"row": None, "col": None, "label": "Test", "button_type": "callback"}, [btn])
+    assert matched is not None
+    assert conf == 1.0

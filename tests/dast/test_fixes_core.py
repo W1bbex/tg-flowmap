@@ -783,3 +783,66 @@ def test_resume_with_pending_frontier_and_multi_message_start_pipeline(cfg, stat
     cat_tr = [t for t in trs if t["action"] == "Catalog"]
     assert len(cat_tr) == 1
     assert cat_tr[0]["result_type"] == "edit"
+
+
+def test_dast_config_to_dict_json_serializable(tmp_path: Path) -> None:
+    """Verifies that custom_output_dir Path does not break json serialization in to_dict() and save()."""
+    import json
+
+    cfg = Config(root=tmp_path, custom_output_dir=tmp_path / "custom")
+    d = cfg.to_dict()
+    assert isinstance(d["custom_output_dir"], str)
+    dumped = json.dumps(d)
+    assert "custom" in dumped
+
+    save_file = tmp_path / "cfg.json"
+    cfg.save(save_file)
+    assert save_file.exists()
+
+
+def test_global_limiter_ticket_leaky_bucket():
+    """Verifies that GlobalLimiter calculates intervals without holding lock during sleep."""
+    from tg_flowmap.dast.ratelimit import GlobalLimiter
+
+    limiter = GlobalLimiter(min_interval=0.05)
+
+    async def _worker():
+        t0 = asyncio.get_event_loop().time()
+        await limiter.acquire()
+        t1 = asyncio.get_event_loop().time()
+        return t1 - t0
+
+    async def _main():
+        return await asyncio.gather(_worker(), _worker(), _worker())
+
+    delays = asyncio.run(_main())
+    assert len(delays) == 3
+    assert delays[0] < 0.04
+    assert delays[1] >= 0.04
+
+
+def test_setup_logging_is_idempotent(tmp_path: Path):
+    import logging
+    from tg_flowmap.dast.logging_setup import setup_logging
+
+    log_dir = tmp_path / "logs"
+    root_log = logging.getLogger()
+    tl_log = logging.getLogger("telethon")
+    original = {log: (list(log.handlers), log.level, log.propagate) for log in (root_log, tl_log)}
+    added_handlers = set()
+    before_count = len(tl_log.handlers)
+    try:
+        setup_logging(log_dir=log_dir)
+        setup_logging(log_dir=log_dir)
+        assert len(tl_log.handlers) == before_count + 1
+        for log, (handlers, _, _) in original.items():
+            added_handlers.update(set(log.handlers) - set(handlers))
+    finally:
+        for log, (handlers, level, propagate) in original.items():
+            for h in set(log.handlers) - set(handlers):
+                log.removeHandler(h)
+                added_handlers.add(h)
+            log.setLevel(level)
+            log.propagate = propagate
+        for h in added_handlers:
+            h.close()

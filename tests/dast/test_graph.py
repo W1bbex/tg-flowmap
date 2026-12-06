@@ -153,3 +153,24 @@ def test_generate_reports_files(cfg, state, tmp_path):
     comp = generate_comparison(cfg, state, [BOT])
     assert comp.exists()
     assert "Сравнение" in comp.read_text(encoding="utf-8")
+
+
+def test_navigation_graph_persists_unstable_edges_to_sqlite(tmp_path) -> None:
+    from tg_flowmap.dast.navigation_graph import NavigationGraph
+    from tg_flowmap.dast.state import State
+
+    db_file = tmp_path / "state.db"
+    state = State(db_file)
+    try:
+        graph = NavigationGraph(state=state, bot="test_bot")
+
+        graph.record_transition("scr_a", "act_1", "scr_b", "edit", success=True)
+        graph.record_transition("scr_a", "act_1", "scr_c", "edit", success=True)
+
+        edges_in_db = state.graph_edges_all("test_bot")
+        assert len(edges_in_db) == 2
+        for e in edges_in_db:
+            assert e["is_stable"] == 0
+            assert e["confidence"] <= 0.5
+    finally:
+        state.close()

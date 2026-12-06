@@ -154,3 +154,53 @@ def test_run_scan_no_duplicate_crawlers(cfg, state, tmp_path):
     bots = ["@shop", "shop", "@SHOP"]
     deduped = _dedupe_bots(bots)
     assert len(deduped) == 1
+
+
+def test_map_render_escapes_brackets_in_node_title():
+    """Verifies Mermaid map generation replaces brackets in node titles."""
+    from tg_flowmap.dast.map_render import _render_map_mmd
+
+    nodes = [{"id": "s1", "text_norm": "[1] Выберите опцию"}]
+    edges = [{"source": "s1", "target": "s2", "label": "[Далее]"}]
+    mmd = _render_map_mmd("test_bot", nodes, edges)
+    assert 's1["s1<br/>(1) Выберите опцию"]' in mmd
+    assert '|"(Далее)"|' in mmd
+
+
+def test_mermaid_escaping_and_markdown_fence_hardening():
+    from tg_flowmap.dast.config import Config
+    from tg_flowmap.dast.map_render import _render_map_mmd
+    from tg_flowmap.dast.report_formatters import format_report_markdown
+
+    mmd = _render_map_mmd(
+        "@bot\nevil",
+        [{"id": "s0", "text_norm": "a\\b <tag>"}],
+        [{"source": "s0", "target": "s1", "label": "   ", "result_type": "edit"}],
+    )
+    assert "\nevil" not in mmd.splitlines()[1]
+    assert "(tag)" in mmd
+    assert '-->|"go"|' in mmd
+
+    md_report = format_report_markdown(
+        bot="@test",
+        screens=[{"id": 1, "screen_id": "s0", "depth_min": 0, "requires_input": False}],
+        transitions=[],
+        routes=[],
+        buttons=[],
+        texts={"s0": "Code:\n```\nprint(1)\n```"},
+        metrics={},
+        actions_total=0,
+        starts_total=1,
+        premium_by_screen={},
+        versions_by_screen={},
+        media_by_screen={},
+        price_re=Config().compiled_price(),
+    )
+    assert "````" in md_report
+
+
+def test_safe_href_implicit_https_and_javascript_block():
+    from tg_flowmap.dast.html_render import _safe_href
+
+    assert _safe_href("t.me/my_bot", allow_implicit_https=True) == "https://t.me/my_bot"
+    assert _safe_href("javascript:alert(1)", allow_implicit_https=True) == "#"

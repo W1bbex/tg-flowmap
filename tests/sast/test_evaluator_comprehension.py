@@ -137,3 +137,9 @@ def test_evaluator_joined_str_conversions_format_specs_and_empty_string():
     assert evaluate_ast_node(ast.parse("f'{\"п\"!a}'", mode="eval").body, local_vars) == "'\\u043f'"
     assert evaluate_ast_node(ast.parse("f'prefix_{empty}_suffix'", mode="eval").body, local_vars) == "prefix__suffix"
     assert evaluate_ast_node(ast.parse("f'{unknown:04d}'", mode="eval").body, local_vars) == "*"
+
+
+def test_evaluator_dict_unpacking():
+    tree = ast.parse("{'a': 1, **{'b': 2}}").body[0].value
+    res = evaluate_ast_node(tree)
+    assert res == {"a": 1, "b": 2}

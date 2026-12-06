@@ -171,3 +171,50 @@ def test_callback_data_danger_word_inflections_and_actions():
         ok, reason = s.button_verdict("Open", "callback", "Menu", callback_data=safe_payload.encode("utf-8"))
         assert ok is True
         assert reason is None
+
+
+def test_safety_manual_answers_without_at_prefix() -> None:
+    """Verifies manual_answer lookup works regardless of whether @ prefix is present."""
+    manual = {
+        "testbot": {
+            "screens": [{"match": "Enter promo", "answer": "12345"}]
+        }
+    }
+    assert SafetyFilter.manual_answer(manual, "@testbot", "Enter promo") == "12345"
+    assert SafetyFilter.manual_answer(manual, "testbot", "Enter promo") == "12345"
+
+
+def test_safety_tron_regex_case_sensitivity() -> None:
+    """Verifies that TRON wallet regex requires capital T and is case-sensitive."""
+    from tg_flowmap.dast.safety import WALLET_REGEXES
+
+    tron_pat = next(pat for pat in WALLET_REGEXES if pat.pattern.startswith(r"\bT["))
+    valid_tron = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+    lowercase_false_positive = "t1234567890abcdef1234567890abcdef1"
+
+    assert tron_pat.search(valid_tron) is not None
+    assert tron_pat.search(lowercase_false_positive) is None
+
+
+def test_safety_filter_is_back_word_boundaries():
+    cfg = Config(back_words=["back", "назад"])
+    sf = SafetyFilter(cfg)
+    assert sf.is_back("Back") is True
+    assert sf.is_back("Назад") is True
+    assert sf.is_back("Feedback") is False
+    assert sf.is_back("Cashback") is False
+
+
+def test_safety_bitcoin_legacy_base58_strict():
+    """Verifies Bitcoin legacy regex does not match strings containing 0, O, I, l."""
+    from tg_flowmap.dast.safety import WALLET_REGEXES
+
+    btc_regex = next(pat for pat in WALLET_REGEXES if pat.pattern.startswith(r"\b[13]"))
+    valid_btc = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
+    assert btc_regex.search(valid_btc) is not None
+
+    invalid_with_l = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNl"
+    assert btc_regex.search(invalid_with_l) is None
+
+    invalid_with_o = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNO"
+    assert btc_regex.search(invalid_with_o) is None

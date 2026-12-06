@@ -167,3 +167,18 @@ def test_run_compare_fails_when_source_missing(tmp_path):
     exit_code = run_compare("missing_bot_a", "missing_bot_b", output_dir=tmp_path)
     assert exit_code != 0
     assert not (tmp_path / "comparison.md").exists()
+
+
+def test_auth_put_your_api_id() -> None:
+    import asyncio
+    from tg_flowmap.dast.auth import create_client
+
+    async def _run():
+        cfg = Config()
+        cfg.api_id = "PUT_YOUR_API_ID"
+        cfg.api_hash = "valid_hash_123"
+
+        with pytest.raises(RuntimeError, match="API credentials \u043d\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043d\u044b"):
+            await create_client(cfg)
+
+    asyncio.run(_run())

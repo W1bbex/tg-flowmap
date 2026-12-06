@@ -291,3 +291,87 @@ def test_action_limit_resumable_and_finishes_after_resume(cfg, state, tmp_path):
     assert status2 == "done"
     assert state.frontier_active_count(BOT) == 0
     assert set(nav.presses) == {b"a", b"b", b"c"}
+
+
+def test_crawler_continue_on_stale_button(tmp_path) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+    from tg_flowmap.dast.config import Config
+    from tg_flowmap.dast.state import State
+
+    async def _run():
+        db_file = tmp_path / "state.db"
+        state = State(db_file)
+        cfg = Config()
+        writer = TimelineWriter(tmp_path / "timeline.jsonl")
+        logger = ActionLogger(state, writer)
+        safety = SafetyFilter(cfg)
+        nav = MagicMock()
+        nav.press_button = AsyncMock(
+            return_value=PressOutcome(kind="answer_only", callback=CallbackResult(message="Alert", alert=True))
+        )
+        crawler = BotCrawler(cfg, state, logger, safety, nav, {}, "test_bot", media_dir=tmp_path / "media")
+
+        crawler._current_msg = MagicMock(id=123)
+        crawler._current_msg_rowid = 1
+        crawler._current_screen_id = "screen_1"
+
+        state._exec(
+            "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (1, "test_bot", 12345, 123, "new", "2026-01-01T00:00:00Z"),
+        )
+        state._exec(
+            "INSERT INTO buttons (id, bot, screen_id, row, col, label, button_type, callback_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (1, "test_bot", "screen_1", 0, 0, "Stale Button", "callback", b"stale"),
+        )
+        state._exec(
+            "INSERT INTO buttons (id, bot, screen_id, row, col, label, button_type, callback_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (2, "test_bot", "screen_1", 0, 1, "Valid Button", "callback", b"valid"),
+        )
+        state._exec(
+            "INSERT INTO button_instances (bot, message_rowid, row, col, label, callback_data, action_id, button_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("test_bot", 1, 0, 1, "Valid Button", "valid", "act_valid", "callback"),
+        )
+
+        item = {"screen_id": "screen_1", "path": [], "depth": 1}
+        try:
+            await crawler._explore(item)
+            assert nav.press_button.call_count == 1
+        finally:
+            writer.close()
+            state.close()
+
+    asyncio.run(_run())
+
+
+def test_crawler_circuit_breaker_resets_only_on_success(tmp_path) -> None:
+    """Verifies that _bump_action does not reset _consecutive_errors and circuit breaker fires."""
+    from unittest.mock import MagicMock
+    import pytest
+    from tg_flowmap.dast.config import Config
+    from tg_flowmap.dast.crawler import AbortScan
+    from tg_flowmap.dast.state import State
+
+    cfg = Config()
+    cfg.max_consecutive_errors = 3
+    state = State(tmp_path / "cb_state.db")
+    try:
+        writer = TimelineWriter(tmp_path / "cb_timeline.jsonl")
+        try:
+            logger = ActionLogger(state, writer)
+            safety = SafetyFilter(cfg)
+            crawler = BotCrawler(cfg, state, logger, safety, MagicMock(), {}, "test_bot")
+
+            crawler._bump_errors()
+            crawler._bump_action()  # Must NOT reset _consecutive_errors
+            assert crawler._consecutive_errors == 1
+
+            crawler._bump_errors()
+            crawler._bump_action()
+            assert crawler._consecutive_errors == 2
+
+            with pytest.raises(AbortScan, match="too many consecutive errors"):
+                crawler._bump_errors()
+        finally:
+            writer.close()
+    finally:
+        state.close()

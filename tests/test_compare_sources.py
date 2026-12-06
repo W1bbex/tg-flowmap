@@ -54,3 +54,15 @@ def test_compare_uses_edge_count_only_for_legacy_graphs_without_buttons(nodes, e
     comparator = BotComparator("Loaded", loaded, "Raw", graph)
     report = comparator.build_comparison_markdown()
     assert f"| Всего интерактивных действий | {expected_buttons} | {expected_buttons} | — |" in report
+
+
+def test_load_target_data_handles_camelcase_and_telegram_url(tmp_path):
+    bot_out = tmp_path / "output" / "camel_bot"
+    bot_out.mkdir(parents=True)
+    (bot_out / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "s1", "text_normalized": "Hi", "buttons": [{"label": "Go"}]}], "edges": []}),
+        encoding="utf-8",
+    )
+    loaded = load_target_data("https://t.me/Camel_Bot", tmp_path / "output")
+    assert loaded is not None
+    assert loaded["metrics"]["screens_count"] == 1

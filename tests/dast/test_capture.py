@@ -170,3 +170,38 @@ def test_html_astral_offsets():
     # utf16 offset 2 == char 1
     ents = [MessageEntityBold(2, 4)]
     assert render_html(text, ents) == "𝄞<b>bold</b>"
+
+
+def test_capture_empty_callback_data_preserved() -> None:
+    """Verifies that b'' callback_data is preserved and not replaced by None."""
+    class SeparatorButton:
+        text = "Separator"
+        data = b""
+
+    class SeparatorRow:
+        buttons = [SeparatorButton()]
+
+    class SeparatorReplyMarkup:
+        rows = [SeparatorRow()]
+
+    buttons = extract_buttons(SeparatorReplyMarkup(), message_id=1)
+    assert len(buttons) == 1
+    assert buttons[0].callback_data == b""
+
+
+def test_utf16_surrogatepass() -> None:
+    from tg_flowmap.dast.utf16 import utf16_length
+
+    lone_surrogate = "\ud800"
+    assert utf16_length(lone_surrogate) == 1
+
+
+def test_utf16_offset_negative_index():
+    """Verifies utf16_offset_of_char correctly handles negative index."""
+    from tg_flowmap.dast.utf16 import utf16_offset_of_char
+
+    text = "Привет"
+    offset_neg = utf16_offset_of_char(text, -1)
+    offset_pos = utf16_offset_of_char(text, len(text) - 1)
+    assert offset_neg == offset_pos
+    assert offset_neg == 5

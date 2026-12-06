@@ -61,3 +61,12 @@ def test_sets_tuples_to_lists():
 
 def test_safe_dumps_plain():
     assert safe_dumps({"a": 1}) == '{"a": 1}'
+
+
+def test_tl_serial_clean_handles_cycles():
+    """Verifies tl_serial.clean gracefully handles self-referencing data structures without recursion error."""
+    cyclic_dict = {"a": 1}
+    cyclic_dict["self"] = cyclic_dict
+    cleaned = clean(cyclic_dict)
+    assert cleaned["a"] == 1
+    assert "$cycle" in cleaned["self"]

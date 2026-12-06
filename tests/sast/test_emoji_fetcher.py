@@ -198,3 +198,28 @@ def test_get_default_cache_dir_falls_back_to_home_on_site_packages_and_permissio
 
     monkeypatch.setattr(Path, "mkdir", _guarded_mkdir)
     assert get_default_cache_dir() == expected_home_cache
+
+
+def test_emoji_load_cached_invalid_ntfs_chars(tmp_path: Path) -> None:
+    """Verifies that invalid filename characters in emoji_id do not throw WinError 123."""
+    res = load_cached_emoji("$ICONS[star]*:?", tmp_path)
+    assert res is None
+
+
+def test_emoji_fetch_custom_emojis_filters_non_digits(tmp_path: Path) -> None:
+    """Verifies that non-digit emoji IDs are filtered out without making requests."""
+    res = fetch_custom_emojis("test_token", ["$VAR_ICON", "star*"], cache_dir=tmp_path)
+    assert res == {}
+
+
+def test_emoji_tgs_and_webm_support(tmp_path: Path) -> None:
+    (tmp_path / "12345.tgs").write_bytes(b"tgs_data")
+    (tmp_path / "67890.webm").write_bytes(b"webm_data")
+
+    res_tgs = load_cached_emoji("12345", tmp_path)
+    assert res_tgs is not None
+    assert res_tgs.startswith("data:application/x-tgsticker;base64,")
+
+    res_webm = load_cached_emoji("67890", tmp_path)
+    assert res_webm is not None
+    assert res_webm.startswith("data:video/webm;base64,")

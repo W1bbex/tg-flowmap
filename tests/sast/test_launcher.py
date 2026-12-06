@@ -1,8 +1,12 @@
+import json
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 from run import main
+from tg_flowmap.launcher import ui
 from tg_flowmap.launcher.actions import (
     clean_input_path,
     execute_sast_scan,
@@ -175,4 +179,38 @@ async def cmd_start(message):
     ):
         assert execute_sast_scan(bot_file, output_dir=tmp_path / "out") == 0
         mock_getpass.assert_called_once()
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_wizard_opens_requested_template_and_reads_edited_settings(tmp_path, monkeypatch, platform):
+    """Run the template branch while replacing only console input and the editor."""
+    import tg_flowmap.launcher.config_wizard as config_wizard
+
+    cfg_path = tmp_path / "chosen-config.json"
+    answers = iter(["2", ""])
+    monkeypatch.setattr(config_wizard, "is_interactive", lambda: False)
+    monkeypatch.setattr(config_wizard, "SCRIPT_DIR", tmp_path)
+    monkeypatch.setattr(ui.sys, "platform", platform)
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+
+    def edit_config(path):
+        assert Path(path) == cfg_path
+        initial = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert initial["api_id"] == 0
+        cfg_path.write_text(json.dumps({
+            "api_id": 12345678, "api_hash": "0123456789abcdef0123456789abcdef",
+        }), encoding="utf-8")
+
+    if platform == "win32":
+        editor = MagicMock(side_effect=edit_config)
+        monkeypatch.setattr(ui.os, "startfile", editor, raising=False)
+        expected = cfg_path
+    else:
+        editor = MagicMock(side_effect=lambda command: edit_config(command[-1]))
+        monkeypatch.setattr(ui.subprocess, "Popen", editor)
+        expected = ["open" if platform == "darwin" else "xdg-open", str(cfg_path)]
+
+    assert config_wizard.run_telegram_config_wizard(cfg_path) is True
+    editor.assert_called_once_with(expected)
+    assert json.loads(cfg_path.read_text(encoding="utf-8"))["api_id"] == 12345678
 

@@ -161,3 +161,58 @@ def test_reset_bot_clears(state):
     assert state.routes_all(BOT) == []
     assert state.frontier_pending_count(BOT) == 0
     assert state.bot_info(BOT)["status"] == "new"
+
+
+def test_state_messages_all_batch_queries(tmp_path):
+    """Verifies State.messages_all loads entities and media correctly using batch queries."""
+    from tg_flowmap.dast.models import EntityInfo, MediaInfo, MessageCapture
+    from tg_flowmap.dast.state import State
+
+    db_path = tmp_path / "batch_state.db"
+    state = State(db_path)
+    try:
+        state.insert_message(
+            MessageCapture(
+                bot="my_bot",
+                chat_id=100,
+                message_id=1,
+                version=1,
+                event_type="new",
+                captured_at="2026-01-01T00:00:00Z",
+                raw_text="hello",
+                html="<b>hello</b>",
+                date=None,
+                edit_date=None,
+                reply_to_msg_id=None,
+                entities=[EntityInfo(type="bold", offset=0, length=5)],
+            ),
+            "screen_1",
+        )
+        state.insert_message(
+            MessageCapture(
+                bot="my_bot",
+                chat_id=100,
+                message_id=2,
+                version=1,
+                event_type="new",
+                captured_at="2026-01-01T00:00:01Z",
+                raw_text="pic",
+                html="pic",
+                date=None,
+                edit_date=None,
+                reply_to_msg_id=None,
+                media=[MediaInfo(kind="photo")],
+            ),
+            "screen_2",
+        )
+
+        msgs = state.messages_all("my_bot")
+        assert len(msgs) == 2
+        assert len(msgs[0]["entities"]) == 1
+        assert msgs[0]["entities"][0]["type"] == "bold"
+        assert len(msgs[0]["media"]) == 0
+        assert len(msgs[1]["entities"]) == 0
+        assert len(msgs[1]["media"]) == 1
+        assert msgs[1]["media"][0]["kind"] == "photo"
+    finally:
+        state.close()

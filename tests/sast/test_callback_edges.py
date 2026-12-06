@@ -133,3 +133,16 @@ def test_build_map_returns_isolated_collections():
     assert set(first_map.nodes.keys()) == first_nodes_keys
     assert "cb:extra" in second_map.nodes
     assert "cb:extra" not in first_map.nodes
+
+
+def test_analyzer_dynamic_callback_placeholder() -> None:
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    kb = Keyboard(name="dyn_kb", rows=[[Button(text="User", callback_data="$user_id")]])
+    nodes = {"cmd:/start": MessageNode(id="cmd:/start", title="Start", keyboard=kb)}
+    bot_map = GraphAnalyzer(nodes, {"dyn_kb": kb}).build_map()
+
+    assert len(bot_map.edges) == 1
+    assert bot_map.edges[0].status == "dynamic"
+    assert bot_map.edges[0].to_node_id == "dynamic:$user_id"

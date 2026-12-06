@@ -84,3 +84,54 @@ def test_various_final_statuses(state, tmp_path):
     assert statuses.count("pending") == 4
     for s in ("timeout", "blocked", "error", "interrupted"):
         assert s in statuses
+
+
+def test_navigator_send_text_masks_secret_in_timeline(tmp_path):
+    from tg_flowmap.dast.config import Config
+    from tg_flowmap.dast.navigator import EventRouter, Navigator
+    from tg_flowmap.dast.ratelimit import FloodGate
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "state.db")
+    cfg = Config(root=tmp_path)
+    tl_file = tmp_path / "timeline.jsonl"
+    writer = TimelineWriter(tl_file)
+    logger = ActionLogger(state, writer)
+    router = EventRouter()
+
+    sent_raw = []
+
+    class FakeClient:
+        async def send_message(self, chat, text):
+            sent_raw.append(text)
+            return None
+
+    class LimiterStub:
+        async def wait(self):
+            return None
+
+        async def acquire(self):
+            return None
+
+    nav = Navigator(
+        FakeClient(), "@bot", "chat", router, cfg, state, logger,
+        LimiterStub(), LimiterStub(), FloodGate(),
+    )
+
+    secret_val = "TOP_SECRET_PASSWORD_999"
+
+    async def _run():
+        cfg.wait_response_timeout = 0.05
+        cfg.wait_stabilization = 0.01
+        await nav.send_text(secret_val, why="manual_answer")
+
+    try:
+        asyncio.run(_run())
+        writer.close()
+        assert sent_raw == [secret_val]
+        raw_jsonl = tl_file.read_text(encoding="utf-8")
+        assert secret_val not in raw_jsonl
+        assert "[скрыто, длина" in raw_jsonl
+    finally:
+        writer.close()
+        state.close()
