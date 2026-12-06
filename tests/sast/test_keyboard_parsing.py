@@ -210,3 +210,44 @@ def kb_repeat_false():
         ["2", "3"],
         ["4", "5", "6"],
     ]
+
+
+def test_specialize_keyboard_call_preserves_all_bot_api_action_fields(tmp_path: Path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    bot_file = tmp_path / "spec_fields.py"
+    bot_file.write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def action_kb(prefix: str = "def"):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Back", callback_data=f"{prefix}:back"),
+        InlineKeyboardButton(text="Copy", copy_text="secret-code"),
+        InlineKeyboardButton(text="Login", login_url="https://auth.example"),
+        InlineKeyboardButton(text="Chosen", switch_inline_query_chosen_chat="group"),
+        InlineKeyboardButton(text="Game", callback_game="arcade"),
+    ]])
+
+@router.callback_query(F.data == "open_spec")
+async def open_spec(call):
+    await call.message.answer("Specialized", reply_markup=action_kb("shop"))
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_file(bot_file)
+
+    node = parser.nodes["cb:open_spec"]
+    assert node.keyboard is not None
+    btns = node.keyboard.all_buttons()
+    assert btns[0].callback_data == "shop:back"
+    assert btns[1].copy_text == "secret-code"
+    assert btns[2].login_url == "https://auth.example"
+    assert btns[3].switch_inline_query_chosen_chat == "group"
+    assert btns[4].callback_game == "arcade"
+
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    assert not any(i.issue_type == "invalid_button" for i in bot_map.issues)
+

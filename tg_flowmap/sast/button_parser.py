@@ -178,7 +178,7 @@ def _extract_callback_factory_value(
     for inner_kw in call_node.keywords:
         if inner_kw.arg in ("action", "act", "type"):
             inner_v = _ast_to_value(inner_kw.value, local_vars, active_constants)
-            action_val = f":{inner_v}" if inner_v else ""
+            action_val = f":{inner_v}" if (inner_v is not None and inner_v != "") else ""
     return f"{call_name}{action_val}"
 
 
@@ -205,19 +205,22 @@ def parse_button_call(
         text_val = _ast_to_value(elt_node.args[0], local_vars, active_constants)
 
     call_fw = _call_framework_hint(elt_node.func, framework)
+    func_name = (getattr(elt_node.func, "attr", None) or getattr(elt_node.func, "id", "") or "").lower()
+    is_reply_btn = "keyboardbutton" in func_name and "inline" not in func_name
     cb_val = kwargs.get("callback_data")
     url_val = kwargs.get("url")
-    if len(elt_node.args) >= 3:
+    if not is_reply_btn and len(elt_node.args) >= 3:
         if url_val is None:
             pos_url = _ast_to_value(elt_node.args[1], local_vars, active_constants)
-            if pos_url is not None:
+            if isinstance(pos_url, str) and pos_url != "":
                 url_val = pos_url
         if cb_val is None:
             pos_cb = _ast_to_value(elt_node.args[2], local_vars, active_constants)
-            if pos_cb is None and isinstance(elt_node.args[2], ast.Call):
-                pos_cb = _extract_callback_factory_value(elt_node.args[2], local_vars, active_constants)
-            cb_val = pos_cb
-    elif len(elt_node.args) == 2:
+            if isinstance(pos_cb, str) and pos_cb != "":
+                cb_val = pos_cb
+            elif pos_cb is None and isinstance(elt_node.args[2], ast.Call):
+                cb_val = _extract_callback_factory_value(elt_node.args[2], local_vars, active_constants)
+    elif not is_reply_btn and len(elt_node.args) == 2:
         second_arg = elt_node.args[1]
         second_val = _ast_to_value(second_arg, local_vars, active_constants)
         second_factory = (
@@ -225,14 +228,18 @@ def parse_button_call(
             if second_val is None and isinstance(second_arg, ast.Call)
             else None
         )
-        is_url_literal = isinstance(second_val, str) and second_val.strip().lower().startswith(
+        is_str_second = isinstance(second_val, str)
+        is_url_literal = is_str_second and second_val.strip().lower().startswith(
             ("http://", "https://", "tg://")
         )
         if call_fw in ("telebot", "ptb") or is_url_literal:
-            if url_val is None and second_val is not None:
+            if url_val is None and is_str_second and second_val != "":
                 url_val = second_val
         elif cb_val is None:
-            cb_val = second_val if second_val is not None else second_factory
+            if is_str_second:
+                cb_val = second_val
+            elif second_factory is not None:
+                cb_val = second_factory
 
     icon_emoji = kwargs.get("icon_custom_emoji_id")
     if icon_emoji:
@@ -240,7 +247,7 @@ def parse_button_call(
     style_val = kwargs.get("style")
 
     text = str(text_val) if (text_val is not None and text_val != "") else "Button"
-    cb = str(cb_val) if cb_val is not None else None
+    cb = str(cb_val) if (cb_val is not None and str(cb_val) != "") else None
     url = str(url_val) if (url_val is not None and str(url_val) != "") else None
     web_app_val = _extract_action_field_value(raw_kwargs.get("web_app"), kwargs.get("web_app"), local_vars, active_constants)
     switch_inline_val = kwargs.get("switch_inline_query")

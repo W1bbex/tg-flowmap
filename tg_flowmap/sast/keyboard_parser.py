@@ -10,8 +10,8 @@ from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.builder_utils import (
     BuilderAdjust,
     build_keyboard_from_builder,
+    collect_assigned_builder_call,
     collect_builder_chain,
-    detect_builder_type,
     extract_receiver_name,
     iter_scope_nodes,
     resolve_as_markup_call,
@@ -164,22 +164,37 @@ class KeyboardParserMixin:
 
         for stmt in iter_scope_nodes(func_node):
             if isinstance(stmt, ast.Assign):
-                b_type = detect_builder_type(stmt.value) if isinstance(stmt.value, ast.Call) else None
+                target_names: List[str] = []
                 for target in stmt.targets:
                     rec_name = extract_receiver_name(target)
                     if not rec_name:
                         continue
                     local_vars.setdefault(rec_name, []).append(stmt.value)
-                    if b_type:
-                        builder_types[rec_name] = b_type
+                    target_names.append(rec_name)
+                collect_assigned_builder_call(
+                    target_names=target_names,
+                    val_node=stmt.value,
+                    builders=builders,
+                    builder_types=builder_types,
+                    builder_adjust=builder_adjust,
+                    parse_button_fn=self._parse_button_element,
+                    local_vars=local_vars,
+                    active_constants=active_constants,
+                )
             elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
                 rec_name = extract_receiver_name(stmt.target)
                 if rec_name:
                     local_vars.setdefault(rec_name, []).append(stmt.value)
-                    if isinstance(stmt.value, ast.Call):
-                        b_type = detect_builder_type(stmt.value)
-                        if b_type:
-                            builder_types[rec_name] = b_type
+                    collect_assigned_builder_call(
+                        target_names=[rec_name],
+                        val_node=stmt.value,
+                        builders=builders,
+                        builder_types=builder_types,
+                        builder_adjust=builder_adjust,
+                        parse_button_fn=self._parse_button_element,
+                        local_vars=local_vars,
+                        active_constants=active_constants,
+                    )
             elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
                 var_name, chain = unwind_call_chain(stmt.value)
                 if var_name:
@@ -225,27 +240,37 @@ class KeyboardParserMixin:
                     self.state.module_keyboard_aliases.setdefault(str(filepath), {})[kb_name] = delegated_name
                     if kb_name not in self.state.keyboard_aliases:
                         self.state.keyboard_aliases[kb_name] = delegated_name
-                if getattr(stmt.value.func, "attr", "") == "as_markup":
-                    b_rec = extract_receiver_name(getattr(stmt.value.func, "value", None))
-                    if b_rec and b_rec in seen_builder_returns:
-                        continue
-                    built_kb = resolve_as_markup_call(
-                        call_node=stmt.value,
-                        builders=builders,
-                        builder_adjust=builder_adjust,
-                        builder_types=builder_types,
-                        parse_button_fn=self._parse_button_element,
-                        local_vars=local_vars,
-                        active_constants=active_constants,
-                        kb_name=kb_name,
-                        filepath=filepath,
-                        lineno=stmt.lineno,
-                    )
-                    if built_kb and built_kb.rows:
-                        if b_rec:
-                            seen_builder_returns.add(b_rec)
-                        branch_kbs.append(built_kb)
-                        continue
+            as_markup_call = (
+                stmt.value
+                if isinstance(stmt.value, ast.Call) and getattr(stmt.value.func, "attr", "") == "as_markup"
+                else None
+            )
+            if as_markup_call is None and isinstance(stmt.value, ast.Name) and stmt.value.id in local_vars:
+                for cand in reversed(local_vars[stmt.value.id]):
+                    if isinstance(cand, ast.Call) and getattr(cand.func, "attr", "") == "as_markup":
+                        as_markup_call = cand
+                        break
+            if as_markup_call is not None:
+                b_rec = extract_receiver_name(getattr(as_markup_call.func, "value", None))
+                if b_rec and b_rec in seen_builder_returns:
+                    continue
+                built_kb = resolve_as_markup_call(
+                    call_node=as_markup_call,
+                    builders=builders,
+                    builder_adjust=builder_adjust,
+                    builder_types=builder_types,
+                    parse_button_fn=self._parse_button_element,
+                    local_vars=local_vars,
+                    active_constants=active_constants,
+                    kb_name=kb_name,
+                    filepath=filepath,
+                    lineno=stmt.lineno,
+                )
+                if built_kb and built_kb.rows:
+                    if b_rec:
+                        seen_builder_returns.add(b_rec)
+                    branch_kbs.append(built_kb)
+                    continue
 
             kb = self._parse_keyboard_expr(stmt.value, kb_name, filepath, stmt.lineno, local_vars, list_mutations)
             if kb and kb.rows:
@@ -547,19 +572,7 @@ class KeyboardParserMixin:
                         if old_s in new_cb:
                             new_cb = new_cb.replace(old_s, new_s)
                             changed = True
-                new_row.append(
-                    Button(
-                        text=btn.text,
-                        callback_data=new_cb,
-                        url=btn.url,
-                        web_app=btn.web_app,
-                        switch_inline_query=btn.switch_inline_query,
-                        pay=btn.pay,
-                        icon_custom_emoji_id=btn.icon_custom_emoji_id,
-                        style=btn.style,
-                        line_number=btn.line_number,
-                    )
-                )
+                new_row.append(replace(btn, callback_data=new_cb))
             new_rows.append(new_row)
 
         if not changed:

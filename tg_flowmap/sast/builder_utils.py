@@ -95,6 +95,61 @@ def detect_builder_type(call_node: ast.Call) -> str | None:
     return None
 
 
+def detect_chain_builder_type(call_node: ast.Call) -> str | None:
+    """Detects 'reply' or 'inline' keyboard builder type across chained builder calls."""
+    curr: ast.AST = call_node
+    while isinstance(curr, ast.Call):
+        detected = detect_builder_type(curr)
+        if detected:
+            return detected
+        if isinstance(curr.func, ast.Attribute):
+            curr = curr.func.value
+        else:
+            break
+    return None
+
+
+def collect_assigned_builder_call(
+    target_names: list[str],
+    val_node: ast.AST,
+    builders: dict[str, list[Button]],
+    builder_types: dict[str, str],
+    builder_adjust: dict[str, BuilderAdjust],
+    parse_button_fn: Callable[[ast.AST, dict[str, Any]], Button | None],
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+) -> None:
+    """Collects builder type and chained button/adjust operations from assigned builder calls."""
+    if not isinstance(val_node, ast.Call) or not target_names:
+        return
+    b_type = detect_chain_builder_type(val_node)
+    root_name, chain = unwind_call_chain(val_node)
+    if any(method == "as_markup" for method, _ in chain):
+        return
+    if b_type is None and root_name and root_name in builder_types:
+        b_type = builder_types[root_name]
+    has_builder_ops = any(method in ("add", "button", "row", "adjust") for method, _ in chain)
+    for target_name in target_names:
+        if b_type:
+            builder_types[target_name] = b_type
+        if has_builder_ops:
+            if root_name and root_name != target_name:
+                if root_name in builders and target_name not in builders:
+                    builders[target_name] = list(builders[root_name])
+                if root_name in builder_adjust and target_name not in builder_adjust:
+                    builder_adjust[target_name] = builder_adjust[root_name]
+            collect_builder_chain(
+                var_name=target_name,
+                chain=chain,
+                builders=builders,
+                builder_adjust=builder_adjust,
+                parse_button_fn=parse_button_fn,
+                local_vars=local_vars,
+                active_constants=active_constants,
+                list_mutations=None,
+            )
+
+
 def unwind_call_chain(call_node: ast.Call) -> tuple[str | None, list[tuple[str, ast.Call]]]:
     """Unwinds a method call chain like `builder.button(...).adjust(...)`
     into `(root_name, [(method_name, call_node), ...])`.
@@ -201,6 +256,9 @@ def resolve_as_markup_call(
         root_id, chain = unwind_call_chain(b_obj)
         if root_id:
             b_name = root_id
+            b_type = detect_chain_builder_type(b_obj)
+            if b_type:
+                builder_types[b_name] = b_type
             collect_builder_chain(
                 var_name=b_name,
                 chain=chain,

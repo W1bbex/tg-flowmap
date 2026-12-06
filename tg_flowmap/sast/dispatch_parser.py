@@ -9,8 +9,8 @@ from typing import Any, Optional
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.builder_utils import (
     BuilderAdjust,
+    collect_assigned_builder_call,
     collect_builder_chain,
-    detect_builder_type,
     extract_receiver_name,
     iter_scope_nodes,
     resolve_as_markup_call,
@@ -102,13 +102,20 @@ class DispatchParserMixin:
 
                 if targets and val_node is not None:
                     val = _ast_to_value(val_node, state.local_body_vars, active_constants)
-                    b_type = detect_builder_type(val_node) if isinstance(val_node, ast.Call) else None
                     for target_name in targets:
                         state.local_body_nodes.setdefault(target_name, []).append(val_node)
                         if val is not None:
                             state.local_body_vars[target_name] = val
-                        if b_type:
-                            state.builder_types[target_name] = b_type
+                    collect_assigned_builder_call(
+                        target_names=targets,
+                        val_node=val_node,
+                        builders=state.builders,
+                        builder_types=state.builder_types,
+                        builder_adjust=state.builder_adjust,
+                        parse_button_fn=self._parse_button_element,
+                        local_vars=state.local_body_vars,
+                        active_constants=active_constants,
+                    )
                 elif isinstance(sub, ast.Expr) and isinstance(sub.value, ast.Call):
                     var_name, chain = unwind_call_chain(sub.value)
                     if var_name:
