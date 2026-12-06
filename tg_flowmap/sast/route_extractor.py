@@ -414,12 +414,72 @@ class RouteExtractorMixin:
             ],
         )
 
+    @staticmethod
+    def _flatten_and_operands(node: ast.AST) -> List[ast.AST]:
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+            out: List[ast.AST] = []
+            for sub in node.values:
+                out.extend(RouteExtractorMixin._flatten_and_operands(sub))
+            return out
+        return [node]
+
+    @staticmethod
+    def _intersect_kind_values(existing: List[str], incoming: List[str]) -> List[str]:
+        matched: List[str] = []
+        for val_a in existing:
+            for val_b in incoming:
+                cand: Optional[str] = None
+                if val_a == val_b:
+                    cand = val_a
+                elif val_a.endswith("*") and len(val_a) > 1 and val_b.endswith("*") and len(val_b) > 1:
+                    pa, pb = val_a[:-1], val_b[:-1]
+                    if pa.startswith(pb):
+                        cand = val_a
+                    elif pb.startswith(pa):
+                        cand = val_b
+                elif val_a.endswith("*") and len(val_a) > 1:
+                    if val_b.startswith(val_a[:-1]):
+                        cand = val_b
+                elif val_b.endswith("*") and len(val_b) > 1:
+                    if val_a.startswith(val_b[:-1]):
+                        cand = val_a
+                if cand is not None and cand not in matched:
+                    matched.append(cand)
+        return matched
+
     def _extract_route_conditions(self, test_node: ast.AST) -> List[Tuple[str, str]]:
         if isinstance(test_node, ast.BoolOp):
-            routes: List[Tuple[str, str]] = []
-            for val_sub in test_node.values:
-                routes.extend(self._extract_route_conditions(val_sub))
-            return routes
+            if isinstance(test_node.op, ast.Or):
+                routes: List[Tuple[str, str]] = []
+                seen: set[Tuple[str, str]] = set()
+                for val_sub in test_node.values:
+                    for item in self._extract_route_conditions(val_sub):
+                        if item not in seen:
+                            seen.add(item)
+                            routes.append(item)
+                return routes
+
+            if isinstance(test_node.op, ast.And):
+                merged_by_kind: dict[str, List[str]] = {}
+                for operand in self._flatten_and_operands(test_node):
+                    sub_routes = self._extract_route_conditions(operand)
+                    if not sub_routes:
+                        continue
+                    op_by_kind: dict[str, List[str]] = {}
+                    for val, kind in sub_routes:
+                        vals = op_by_kind.setdefault(kind, [])
+                        if val not in vals:
+                            vals.append(val)
+                    for kind, vals in op_by_kind.items():
+                        if kind not in merged_by_kind:
+                            merged_by_kind[kind] = vals
+                        else:
+                            narrowed = self._intersect_kind_values(merged_by_kind[kind], vals)
+                            if not narrowed:
+                                return []
+                            merged_by_kind[kind] = narrowed
+                return [(val, kind) for kind, vals in merged_by_kind.items() for val in vals]
+
         active_constants = self._get_constants_for_file()
         if isinstance(test_node, ast.Compare):
             return _extract_compare_routes(test_node, active_constants)
