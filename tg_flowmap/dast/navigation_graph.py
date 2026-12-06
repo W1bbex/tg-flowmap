@@ -184,7 +184,7 @@ class NavigationGraph:
                     self.state.upsert_graph_edge(self.bot, edge.to_dict())
 
     def get_outgoing(self, screen_id: str) -> list[EdgeInfo]:
-        return self.outgoing.get(screen_id, [])
+        return list(self.outgoing.get(screen_id, ()))
 
     def _dijkstra(
         self,

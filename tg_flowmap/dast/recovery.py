@@ -54,7 +54,9 @@ class RecoveryService:
     def _find_local_return_path(self, target_screen_id: str):
         ctx = self.ctx
         return ctx.graph.find_shortest_path(
-            ctx.current_screen_id, target_screen_id, min_confidence=0.2
+            ctx.current_screen_id,
+            target_screen_id,
+            min_confidence=getattr(ctx.cfg, "edge_confidence_threshold", 0.6),
         )
 
     def _begin_recovery_start(self) -> None:
@@ -171,7 +173,10 @@ class RecoveryService:
             return True
 
         next_path = await asyncio.to_thread(
-            ctx.graph.find_shortest_path, ref.screen_id, target_screen_id, min_confidence=0.2
+            ctx.graph.find_shortest_path,
+            ref.screen_id,
+            target_screen_id,
+            min_confidence=getattr(ctx.cfg, "edge_confidence_threshold", 0.6),
         )
         if (
             self._execute_local_path is not None
@@ -200,18 +205,21 @@ class RecoveryService:
         action_id = await ctx.logger.start_action(
             ctx.bot, "replay", {"target": target_screen_id, "steps": len(path)}
         )
+        finished = False
         try:
             await ctx.ensure_action_budget_async()
             outcome = await ctx.navigator.send_start()
             await asyncio.to_thread(ctx.bump_action)
             if outcome.message is None:
                 await ctx.logger.finish_action(action_id, ctx.bot, "error", error="нет ответа на /start")
+                finished = True
                 return False
             nav_res = await self._observer.process_start_outcome(outcome)
             if nav_res is None:
                 await ctx.logger.finish_action(
                     action_id, ctx.bot, "error", error="нет валидных сообщений на /start"
                 )
+                finished = True
                 return False
             nav_msg, nav_ref, nav_rowid = nav_res
             ctx.set_position(nav_ref.screen_id, nav_msg, nav_rowid)
@@ -221,18 +229,39 @@ class RecoveryService:
                     await ctx.logger.finish_action(action_id, ctx.bot, "success")
                 else:
                     await self.mark_stale(route_id, action_id, "корневой экран не совпал при replay")
+                finished = True
                 return ok
 
             for i, step in enumerate(path):
                 if ctx.current_screen_id == step["screen_id"]:
                     continue
                 if not await self._replay_step(i, step, path, route_id, action_id):
+                    finished = True
                     return False
 
+            if ctx.current_screen_id != target_screen_id:
+                await self.mark_stale(
+                    route_id,
+                    action_id,
+                    f"итоговый экран после replay не совпал ({ctx.current_screen_id} != {target_screen_id})",
+                )
+                finished = True
+                return False
+
             await ctx.logger.finish_action(action_id, ctx.bot, "success")
+            finished = True
             return True
         except AbortScan:
-            await ctx.logger.finish_action(action_id, ctx.bot, "error", error="abort")
+            if not finished:
+                await ctx.logger.finish_action(action_id, ctx.bot, "error", error="abort")
+            raise
+        except asyncio.CancelledError:
+            if not finished:
+                await ctx.logger.finish_action(action_id, ctx.bot, "interrupted", error="cancelled")
+            raise
+        except Exception as exc:
+            if not finished:
+                await ctx.logger.finish_action(action_id, ctx.bot, "error", error=f"{type(exc).__name__}: {exc}")
             raise
 
     def _record_replay_text_bump(self) -> None:
@@ -283,8 +312,8 @@ class RecoveryService:
         expected_screen = step["screen_id"]
         if step.get("step_type") == "text":
             await ctx.ensure_action_budget_async()
-            await asyncio.to_thread(self._record_replay_text_bump)
             outcome = await ctx.navigator.send_text(step.get("text") or "", why="replay")
+            await asyncio.to_thread(self._record_replay_text_bump)
             if outcome.message is None:
                 await self.mark_stale(route_id, action_id, f"шаг {index}: нет ответа на текст")
                 return False
@@ -309,9 +338,8 @@ class RecoveryService:
             return False
 
         await ctx.ensure_action_budget_async()
-        await asyncio.to_thread(self._record_replay_button_bump, btn.button_type)
-
         outcome = await ctx.navigator.press_button(btn, ctx.current_msg.id)
+        await asyncio.to_thread(self._record_replay_button_bump, btn.button_type)
         if outcome.message is None:
             await self.mark_stale(route_id, action_id, f"шаг {index}: нет ответа на нажатие")
             return False
@@ -345,20 +373,22 @@ class RecoveryService:
         ctx = self.ctx
         row = ctx.state.get_screen(ctx.bot, screen_id)
         if not row or not row["requires_input"]:
-            return None, None, None
+            return None, None, None, None
         once_key = f"answered:{screen_id}"
         if ctx.state.progress_get(ctx.bot, once_key, "") == "1":
-            return None, None, None
+            return None, None, None, None
         text = ctx.state.latest_message_text(ctx.bot, screen_id)
         answer = ctx.safety.manual_answer(ctx.manual_answers, ctx.bot, text or "")
         if not answer:
-            return None, None, None
+            return None, None, None, None
         base_path = list((item or {}).get("path") or [])
+        target_route_id = (item or {}).get("route_id") if (item or {}).get("screen_id") == screen_id else None
         for r in ctx.state.routes_all(ctx.bot):
             if r["screen_id"] == screen_id and r.get("status") != "stale":
                 base_path = list(r["path"])
+                target_route_id = r.get("route_id")
                 break
-        return row, answer, base_path
+        return row, answer, base_path, target_route_id
 
     def _record_manual_answer_bump(self) -> None:
         ctx = self.ctx
@@ -369,10 +399,9 @@ class RecoveryService:
     async def maybe_answer_input(self, screen_id: str, item: dict | None) -> None:
         """Экран требует ввода: один ответ из manual_answers.json (без повторов)."""
         ctx = self.ctx
-        row, answer, base_path = await asyncio.to_thread(self._prepare_manual_answer, screen_id, item)
+        row, answer, base_path, route_id = await asyncio.to_thread(self._prepare_manual_answer, screen_id, item)
         if row is None or not answer:
             return
-        route_id = (item or {}).get("route_id")
         once_key = f"answered:{screen_id}"
         if ctx.current_screen_id != screen_id or ctx.current_msg is None:
             ok = await self.return_to_screen(screen_id, base_path, route_id)

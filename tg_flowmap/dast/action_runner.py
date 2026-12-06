@@ -77,7 +77,7 @@ class ActionRunner:
 
     def _commit_direct_action_success(
         self, screen_id: str, action_id: str, act: dict, depth: int, from_rowid: int | None, exec_res: Any
-    ) -> None:
+    ) -> tuple[str, bool, int, dict | None]:
         ctx = self.ctx
         ctx.reset_errors()
         ctx.action_retries.pop(action_id, None)
@@ -110,14 +110,25 @@ class ActionRunner:
                 ctx.bot, b_db_id, getattr(exec_res.outcome, "action_id", None), exec_res.outcome.callback
             )
 
+        route_item: dict | None = None
         if dest_sid != screen_id:
-            self._record_direct_route(screen_id, dest_sid, action_id, act, depth)
+            new_route_id, new_path = self._record_direct_route(screen_id, dest_sid, action_id, act, depth)
+            route_item = {"screen_id": dest_sid, "route_id": new_route_id, "path": new_path}
 
         ctx.state.mark_action_explored(ctx.bot, action_id)
         next_msg = exec_res.nav_msg if exec_res.nav_msg is not None else ctx.current_msg
         next_rowid = exec_res.nav_rowid if exec_res.nav_rowid is not None else ctx.current_msg_rowid
         ctx.set_position(dest_sid, next_msg, next_rowid)
         ctx.bump_action()
+
+        dest_screen = ctx.state.get_screen(ctx.bot, dest_sid)
+        dest_depth = dest_screen["depth_min"] if dest_screen is not None else depth + 1
+        dest_requires_input = (
+            bool(exec_res.actual_screen_ref.requires_input)
+            if exec_res.actual_screen_ref is not None
+            else bool(dest_screen and dest_screen["requires_input"])
+        )
+        return dest_sid, dest_requires_input, dest_depth, route_item
 
     async def execute_direct_action(self, screen_id: str, action_id: str | None) -> None:
         """Прямое выполнение действия на текущем экране."""
@@ -145,9 +156,11 @@ class ActionRunner:
             await asyncio.to_thread(self._commit_direct_action_failure, screen_id, action_id, exec_res)
             return
 
-        await asyncio.to_thread(
+        dest_sid, dest_requires_input, dest_depth, route_item = await asyncio.to_thread(
             self._commit_direct_action_success, screen_id, action_id, act, depth, from_rowid, exec_res
         )
+        if dest_requires_input and dest_sid and dest_depth < ctx.cfg.max_depth:
+            await self._recovery.maybe_answer_input(dest_sid, route_item)
 
     def _record_missing_current_msg(self, screen_id: str, action_id: str) -> None:
         ctx = self.ctx
@@ -156,7 +169,7 @@ class ActionRunner:
         ctx.bump_errors()
         if retries >= ctx.cfg.max_replans_per_target:
             ctx.state.mark_action_explored(ctx.bot, action_id)
-            ctx.planner.record_replan_failure(screen_id)
+            ctx.action_retries.pop(action_id, None)
             ctx.state.errors_add(
                 ctx.bot,
                 "action_no_current_msg",
@@ -179,7 +192,7 @@ class ActionRunner:
         ctx.bump_errors()
         if retries >= ctx.cfg.max_replans_per_target:
             ctx.state.mark_action_explored(ctx.bot, action_id)
-            ctx.planner.record_replan_failure(screen_id)
+            ctx.action_retries.pop(action_id, None)
             ctx.state.errors_add(
                 ctx.bot,
                 "action_exhausted",
@@ -194,7 +207,7 @@ class ActionRunner:
 
     def _record_direct_route(
         self, screen_id: str, dest_sid: str, action_id: str, act: dict, depth: int
-    ) -> None:
+    ) -> tuple[str, list[dict]]:
         ctx = self.ctx
         known = [
             r for r in ctx.state.routes_all(ctx.bot)
@@ -219,6 +232,7 @@ class ActionRunner:
         rfp = route_fingerprint(dest_fp, parent_route_id, action_id)
         new_route_id = route_id_of(rfp)
         ctx.state.upsert_route(ctx.bot, new_route_id, rfp, parent_route_id, dest_sid, new_path, depth + 1)
+        return new_route_id, new_path
 
     def _prepare_local_edge(self, edge: Any) -> tuple[dict | None, list[Any], int]:
         ctx = self.ctx

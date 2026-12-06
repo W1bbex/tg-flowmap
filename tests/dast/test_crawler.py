@@ -121,7 +121,7 @@ def test_replay_mismatch_marks_stale_and_stops(cfg, state, tmp_path):
     crawler, _ = mk(cfg, state, nav, BOT, tmp_path)
 
     status = asyncio.run(crawler.run())
-    assert status == "done"
+    assert status == "paused"
 
     # исследование меню прервано: Profile не нажат (replay остановился на menu_v2)
     assert b"prof" not in nav.presses

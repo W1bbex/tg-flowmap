@@ -70,23 +70,27 @@ class ScreenObserver:
             nav_labels,
         )
 
-        def _upsert_screen_meta() -> bool:
+        def _upsert_screen_meta() -> tuple[bool, bool]:
             existing = ctx.state.get_screen_by_fp(ctx.bot, fp)
-            is_created = existing is None
-            if is_created:
-                _, is_created = ctx.state.upsert_screen(
-                    ctx.bot,
-                    screen_id,
-                    fp,
-                    depth,
-                    normalize_text(capture.raw_text, ctx.volatile),
-                    requires_input,
-                )
-            elif requires_input:
+            prev_depth = existing["depth_min"] if existing is not None else None
+            _, is_created = ctx.state.upsert_screen(
+                ctx.bot,
+                screen_id,
+                fp,
+                depth,
+                normalize_text(capture.raw_text, ctx.volatile),
+                requires_input,
+            )
+            if not is_created and requires_input:
                 ctx.state.set_screen_requires_input(ctx.bot, screen_id, True)
-            return is_created
+            became_eligible = (
+                (not is_created)
+                and (prev_depth is None or prev_depth >= ctx.cfg.max_depth)
+                and (depth < ctx.cfg.max_depth)
+            )
+            return is_created, became_eligible
 
-        created = await asyncio.to_thread(_upsert_screen_meta)
+        created, became_eligible = await asyncio.to_thread(_upsert_screen_meta)
         ctx.graph.add_node(screen_id)
 
         if capture.media and ctx.navigator is not None and ctx.media_dir is not None:
@@ -115,7 +119,7 @@ class ScreenObserver:
                 rfp = route_fingerprint(fp, parent_route_id, entry_action)
                 route_id = route_id_of(rfp)
                 ctx.state.upsert_route(ctx.bot, route_id, rfp, parent_route_id, screen_id, path_steps, depth)
-                if created and depth < ctx.cfg.max_depth and (pressable or requires_input):
+                if (created or became_eligible) and depth < ctx.cfg.max_depth and (pressable or requires_input):
                     ctx.state.push_frontier(ctx.bot, route_id, screen_id, path_steps, depth)
 
             screen_row = ctx.state.get_screen_by_fp(ctx.bot, fp)

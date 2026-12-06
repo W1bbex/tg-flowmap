@@ -494,7 +494,7 @@ class BotCrawler:
         self.state.metric_incr(self.bot, "avoided_replays", 1)
 
     def _record_local_path_failure(self, target_screen_id: str) -> bool:
-        fails = self.planner.record_replan_failure(target_screen_id)
+        fails = self.planner.record_local_path_failure(target_screen_id)
         self.metrics.replans += 1
         self.state.metric_incr(self.bot, "replans", 1)
         exhausted = fails >= self.cfg.max_replans_per_target
@@ -504,7 +504,7 @@ class BotCrawler:
                 "local_path_exhausted",
                 f"локальный переход до экрана {target_screen_id} исчерпал {fails} попыток",
             )
-        return exhausted
+        return exhausted and self.planner.frontier_strategy == "graph_only"
 
     def _record_recovery_failure(self, target_screen_id: str) -> bool:
         fails = self.planner.record_replan_failure(target_screen_id)
@@ -594,11 +594,17 @@ class BotCrawler:
                 for screen in screens
                 if screen["depth_min"] < self.cfg.max_depth
             }
-            unexplored = {
+            eligible_unexplored = {
                 sid: acts for sid, acts in unexplored.items()
-                if sid not in failed_targets and sid in eligible
+                if sid in eligible and acts
+            }
+            unexplored = {
+                sid: acts for sid, acts in eligible_unexplored.items()
+                if sid not in failed_targets
             }
             if not unexplored:
+                if eligible_unexplored:
+                    self._exhausted_unexplored = True
                 return
 
             plan = await asyncio.to_thread(

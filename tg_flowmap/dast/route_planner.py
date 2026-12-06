@@ -45,6 +45,7 @@ class RoutePlanner:
         self.max_replans_per_target = max_replans_per_target
         self.frontier_strategy = frontier_strategy
         self.replan_counts: dict[str, int] = {}
+        self.local_path_failures: dict[str, int] = {}
 
     def plan_next_step(
         self,
@@ -75,10 +76,18 @@ class RoutePlanner:
 
         # 2. Ищем ближайший экран в графе с доступной работой
         if current_screen_id:
-            nearest = self.graph.find_nearest_screen_with_targets(
-                current_screen_id,
-                set(screens_with_work.keys()),
-                min_confidence=self.edge_confidence_threshold,
+            local_targets = {
+                sid for sid in screens_with_work
+                if self.local_path_failures.get(sid, 0) < self.max_replans_per_target
+            }
+            nearest = (
+                self.graph.find_nearest_screen_with_targets(
+                    current_screen_id,
+                    local_targets,
+                    min_confidence=self.edge_confidence_threshold,
+                )
+                if local_targets
+                else None
             )
             if nearest:
                 target_sid, path_edges, cost = nearest
@@ -139,11 +148,21 @@ class RoutePlanner:
             reason="восстановление позиции через /start",
         )
 
+    def record_local_path_failure(self, screen_id: str) -> int:
+        """Фиксирует неудачную попытку локального перехода без блокировки recovery_start."""
+        self.local_path_failures[screen_id] = self.local_path_failures.get(screen_id, 0) + 1
+        return self.local_path_failures[screen_id]
+
+    def clear_local_path_failures(self, screen_id: str) -> None:
+        """Сбрасывает счётчик неудач локальных переходов для целевого экрана."""
+        self.local_path_failures.pop(screen_id, None)
+
     def record_replan_failure(self, screen_id: str) -> int:
         """Фиксирует неудачную попытку навигации до целевого экрана."""
         self.replan_counts[screen_id] = self.replan_counts.get(screen_id, 0) + 1
         return self.replan_counts[screen_id]
 
     def clear_replan_failures(self, screen_id: str) -> None:
-        """Сбрасывает счётчик неудачных попыток для целевого экрана при успешной навигации."""
+        """Сбрасывает счётчики неудачных попыток для целевого экрана при успешной навигации."""
         self.replan_counts.pop(screen_id, None)
+        self.local_path_failures.pop(screen_id, None)
