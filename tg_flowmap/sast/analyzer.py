@@ -102,6 +102,19 @@ class GraphAnalyzer:
                 )
                 continue
 
+            if btn.web_app:
+                self.edges.append(
+                    Edge(
+                        from_node_id=node_id,
+                        to_node_id=f"web_app:{btn.web_app}",
+                        button_text=btn.text,
+                        callback_data=btn.web_app,
+                        is_back=False,
+                        status="web_app",
+                    )
+                )
+                continue
+
             if not btn.callback_data:
                 if self._resolve_reply_button_edge(node_id, node, btn):
                     has_back_button = True
