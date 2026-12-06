@@ -284,3 +284,167 @@ def test_mousedown_ignores_right_click_and_card_drag_cancels_animation(tmp_path:
     assert data["animBeforeRightClick"] in data["cancelledFrames"]
     assert data["posAfterLeftDrag"]["x"] != data["beforePos"]["x"]
     assert data["posAfterMouseUp"] == data["posAfterLeftDrag"]
+
+
+def test_duplicate_button_text_disambiguates_by_callback_data(tmp_path: Path):
+    bmap = BotMap(
+        nodes={
+            "cmd:/start": MessageNode(
+                id="cmd:/start",
+                title="Start",
+                text_template="Choose",
+                keyboard=Keyboard(
+                    name="main",
+                    rows=[
+                        [
+                            Button(text="Открыть", callback_data="open_a"),
+                            Button(text="Открыть", callback_data="open_b"),
+                            Button(text="Открыть", callback_data="open_dead"),
+                        ],
+                        [
+                            Button(text="Назад", callback_data="back_a"),
+                            Button(text="Назад", callback_data="back_b"),
+                        ],
+                    ],
+                ),
+            ),
+            "cb:a": MessageNode(id="cb:a", title="Target A"),
+            "cb:b": MessageNode(id="cb:b", title="Target B"),
+            "cb:noop": MessageNode(id="cb:noop", title="Cancel"),
+            "cb:ret_b": MessageNode(id="cb:ret_b", title="Return B"),
+        },
+        edges=[
+            Edge(from_node_id="cmd:/start", to_node_id="cb:a", button_text="Открыть", callback_data="open_a"),
+            Edge(from_node_id="cmd:/start", to_node_id="cb:b", button_text="Открыть", callback_data="open_b"),
+            Edge(from_node_id="cmd:/start", to_node_id="cb:a", button_text="Открыть", callback_data="open_dead", status="dead_end"),
+            Edge(from_node_id="cmd:/start", to_node_id="cb:noop", button_text="Назад", callback_data="back_a", is_back=True),
+            Edge(from_node_id="cmd:/start", to_node_id="cb:ret_b", button_text="Назад", callback_data="back_b", is_back=True),
+        ],
+    )
+    # Use a back_a target not in UTILITY_TARGETS and hidden at start (is_back=True, showBackEdges=false)
+    bmap.edges[2].to_node_id = ""
+    bmap.edges[3].to_node_id = "cb:a"
+    bmap.edges[3].is_back = True
+
+    data = run_viewer_probe(
+        bmap,
+        tmp_path,
+        """
+        renderConnectors();
+        const card = nodeElements.get("cmd:/start");
+        const buttons = card.querySelectorAll(".tg-btn");
+        const btnA = buttons.find(b => b.dataset.callbackData === "open_a");
+        const btnB = buttons.find(b => b.dataset.callbackData === "open_b");
+        const btnDead = buttons.find(b => b.dataset.callbackData === "open_dead");
+        const btnBackB = buttons.find(b => b.dataset.callbackData === "back_b");
+
+        // Click on open_dead must NOT navigate to cb:a
+        btnDead.dispatchEvent("click");
+        const deadClickedAHighlighted = nodeElements.get("cb:a").classList.contains("highlighted");
+
+        // Click on open_b must navigate to cb:b
+        btnB.dispatchEvent("click");
+        const bHighlightedOnClick = nodeElements.get("cb:b").classList.contains("highlighted");
+        const aHighlightedOnBClick = nodeElements.get("cb:a").classList.contains("highlighted");
+        resetEdgeHighlights();
+
+        // Hover on open_b highlights open_b path and dims open_a path
+        btnB.dispatchEvent("mouseenter");
+        const pathA = renderedEdgePaths.find(p => p.dataset.callbackData === "open_a");
+        const pathB = renderedEdgePaths.find(p => p.dataset.callbackData === "open_b");
+        const pathBHighlighted = pathB.classList.contains("highlighted");
+        const pathADimmed = pathA.classList.contains("dimmed");
+        const pathAHighlighted = pathA.classList.contains("highlighted");
+        btnB.dispatchEvent("mouseleave");
+
+        // Hover on hidden back_b (cb:ret_b is placed above cmd:/start if at same/lower y? Wait: ensure back edge triggers tempReturnPath)
+        nodePositions.set("cb:ret_b", { x: 200, y: -200 });
+        btnBackB.dispatchEvent("mouseenter");
+        const tempTargetHighlighted = nodeElements.get("cb:ret_b").classList.contains("highlighted");
+        const wrongBackHighlighted = nodeElements.get("cb:a").classList.contains("highlighted");
+        const hasTempArrow = Boolean(tempReturnPath);
+
+        return {
+          catA: getChildCategory("cmd:/start", "cb:a"),
+          catB: getChildCategory("cmd:/start", "cb:b"),
+          deadIsMarked: btnDead.classList.contains("dead-end-btn"),
+          deadClickedAHighlighted,
+          bHighlightedOnClick,
+          aHighlightedOnBClick,
+          pathBHighlighted,
+          pathADimmed,
+          pathAHighlighted,
+          tempTargetHighlighted,
+          wrongBackHighlighted,
+          hasTempArrow,
+        };
+        """,
+    )
+
+    assert data["catA"] == "left"
+    assert data["catB"] == "bottom"
+    assert data["deadIsMarked"] is True
+    assert data["deadClickedAHighlighted"] is False
+    assert data["bHighlightedOnClick"] is True
+    assert data["aHighlightedOnBClick"] is False
+    assert data["pathBHighlighted"] is True
+    assert data["pathADimmed"] is True
+    assert data["pathAHighlighted"] is False
+    assert data["hasTempArrow"] is True
+    assert data["tempTargetHighlighted"] is True
+    assert data["wrongBackHighlighted"] is False
+
+
+def test_reply_button_without_callback_data_matches_by_text(tmp_path: Path):
+    bmap = BotMap(
+        nodes={
+            "cmd:/start": MessageNode(
+                id="cmd:/start",
+                title="Start",
+                keyboard=Keyboard(
+                    name="reply_kb",
+                    keyboard_type="reply",
+                    rows=[[Button(text="Профиль", callback_data=None)]],
+                ),
+            ),
+            "txt:Профиль": MessageNode(id="txt:Профиль", title="Profile"),
+        },
+        edges=[
+            Edge(from_node_id="cmd:/start", to_node_id="txt:Профиль", button_text="Профиль", callback_data="Профиль"),
+        ],
+    )
+
+    data = run_viewer_probe(
+        bmap,
+        tmp_path,
+        """
+        renderConnectors();
+        const btn = nodeElements.get("cmd:/start").querySelector(".tg-btn");
+        btn.dispatchEvent("mouseenter");
+        const path = renderedEdgePaths.find(p => p.dataset.to === "txt:Профиль");
+        const pathHighlighted = Boolean(path && path.classList.contains("highlighted"));
+        btn.dispatchEvent("mouseleave");
+        btn.dispatchEvent("click");
+        const targetHighlighted = nodeElements.get("txt:Профиль").classList.contains("highlighted");
+        return { pathHighlighted, targetHighlighted };
+        """,
+    )
+
+    assert data["pathHighlighted"] is True
+    assert data["targetHighlighted"] is True
+
+
+def test_viewer_css_defines_dimmed_edge_and_wrapping_header(tmp_path: Path):
+    bmap = BotMap(nodes={"cmd:/start": MessageNode(id="cmd:/start", title="Start")})
+    html_path = tmp_path / "map.html"
+    HtmlVisualizer(bmap).render(html_path)
+    html = html_path.read_text(encoding="utf-8")
+
+    style_block = html.split("<style>", 1)[1].split("</style>", 1)[0]
+    base_css = style_block.split("@media", 1)[0]
+
+    assert ".flow-edge.dimmed" in style_block
+    assert "opacity:" in style_block.split(".flow-edge.dimmed", 1)[1].split("}", 1)[0]
+    header_rule = base_css.split("header {", 1)[1].split("}", 1)[0]
+    assert "flex-wrap: wrap" in header_rule
+    assert "min-height: 48px" in header_rule

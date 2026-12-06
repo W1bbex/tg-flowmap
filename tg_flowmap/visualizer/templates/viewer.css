@@ -31,15 +31,17 @@
 
     /* Top Navigation Toolbar */
     header {
-      height: 48px;
+      min-height: 48px;
       background: rgba(15, 23, 42, 0.85);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
       border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      padding: 0 16px;
+      padding: 6px 16px;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
+      gap: 8px 12px;
       z-index: 100;
       box-shadow: 0 4px 20px rgba(0,0,0,0.4);
     }
@@ -57,6 +59,7 @@
 
     .toolbar-actions {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
     }
@@ -64,6 +67,7 @@
     /* Type Filter Bar */
     .type-filter-group {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 5px;
       background: rgba(15, 23, 42, 0.65);
@@ -215,6 +219,9 @@
     .flow-edge.edge-pulse {
       stroke-width: 5.2px !important;
       opacity: 1 !important;
+    }
+    .flow-edge.dimmed {
+      opacity: 0.12 !important;
     }
 
     /* Edge Floating Label Badges */
@@ -739,13 +746,9 @@
     .hud-btn:hover { background: #334155; }
     @media (max-width: 768px) {
       header {
-        height: auto;
-        min-height: 48px;
-        flex-wrap: wrap;
-        gap: 8px;
         padding: 8px 12px;
       }
-      .toolbar-actions {
-        flex-wrap: wrap;
+      .search-box {
+        width: 160px;
       }
     }

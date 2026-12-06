@@ -5,8 +5,11 @@ locality planning, визуальных карт и миграций.
 from __future__ import annotations
 
 import asyncio
+import json
 import random
+import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -709,6 +712,7 @@ def test_map_html_xss_escaping_for_injected_labels(cfg, state, tmp_path):
 
     btn = ButtonRef(0, 0, xss_label, "callback", callback_data=b"xss")
     state.insert_button_instances(BOT, "s_xss", rowid, [btn])
+    state.insert_buttons(BOT, "s_xss", rowid, [btn], ["fp_btn_xss"])
 
     maps = generate_maps(state, BOT, tmp_path)
     html_content = maps["html"].read_text(encoding="utf-8")
@@ -716,8 +720,32 @@ def test_map_html_xss_escaping_for_injected_labels(cfg, state, tmp_path):
     # Проверяем, что в HTML нет прямых неэкранированных тегов инъекции
     assert "<img src=x onerror=alert(1)>" not in html_content
     assert "<svg/onload=alert(2)>" not in html_content
-    # Проверяем, что JS функция escapeHtml присутствует
-    assert "function escapeHtml" in html_content
+
+    node_bin = shutil.which("node")
+    if node_bin is not None:
+        harness = Path(__file__).resolve().parents[1] / "visualizer" / "viewer_harness.cjs"
+        harness_cfg = tmp_path / "dast_xss_cfg.json"
+        harness_cfg.write_text(
+            json.dumps(
+                {
+                    "dast": True,
+                    "probe": 'return { inspectorHtml: document.getElementById("inspector").innerHTML };',
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        assert proc.returncode == 0, proc.stderr
+        inspector_html = json.loads(proc.stdout)["inspectorHtml"]
+        assert "&lt;img src=x onerror=alert(1)&gt;" in inspector_html
+        assert "&lt;svg/onload=alert(2)&gt;" in inspector_html
+        assert "<img src=x" not in inspector_html
+        assert "<svg/onload" not in inspector_html
 
 
 # 25. Подключение frontier_strategy (graph_only, bfs, dfs)

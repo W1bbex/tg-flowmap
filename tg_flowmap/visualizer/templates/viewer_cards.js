@@ -144,7 +144,7 @@
             const isDead = rawData.edges.some(e =>
               e.from_node_id === nodeId &&
               e.status === "dead_end" &&
-              (btn.callback_data ? e.callback_data === btn.callback_data : e.button_text === btn.text)
+              edgeMatchesButton(e, btn.text, btn.callback_data)
             );
             if (isDead) {
               btnEl.classList.add("dead-end-btn");
@@ -167,8 +167,8 @@
             btnEl.innerHTML = `<span>${iconHtml}${escapeHtml(btn.text)}</span>`;
 
             btnEl.addEventListener("mouseenter", () => {
-              highlightEdgeBranch(nodeId, btn.text);
-              showTempTargetArrow(nodeId, btn.text);
+              highlightEdgeBranch(nodeId, btn.text, btn.callback_data);
+              showTempTargetArrow(nodeId, btn.text, btn.callback_data);
             });
             btnEl.addEventListener("mouseleave", () => {
               resetEdgeHighlights();
@@ -178,10 +178,10 @@
               e.stopPropagation();
               const edge = rawData.edges.find(e =>
                 e.from_node_id === nodeId &&
-                ((btn.callback_data && e.callback_data === btn.callback_data) || e.button_text === btn.text)
+                edgeMatchesButton(e, btn.text, btn.callback_data)
               );
               if (edge && edge.to_node_id) {
-                pulseEdgeBranch(nodeId, edge.to_node_id, btn.text);
+                pulseEdgeBranch(nodeId, edge.to_node_id, btn.text, btn.callback_data);
                 focusOnCard(edge.to_node_id, 700);
               }
             });

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import ast
+import json
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 import pytest
@@ -507,7 +510,7 @@ async def on_order_confirm(call):
         p.unlink(missing_ok=True)
 
 
-def test_xss_payload_escaped_in_html_output():
+def test_xss_payload_escaped_in_html_output(tmp_path: Path):
     from tg_flowmap.core.models import BotMap
     from tg_flowmap.visualizer.html_builder import HtmlVisualizer
 
@@ -515,22 +518,40 @@ def test_xss_payload_escaped_in_html_output():
         "cmd:/xss": MessageNode(
             id="cmd:/xss",
             title="<script>alert(1)</script>",
-            text_template='<img src=x onerror=alert("XSS")>',
+            text_template='<img src=x onerror=alert("XSS")> <a href="javascript:alert(2)">bad</a> <a href="https://example.com">ok</a>',
         )
     }
     bot_map = BotMap(nodes=nodes, edges=[], issues=[], stats={})
-    with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as f:
-        p = Path(f.name)
-    try:
-        viz = HtmlVisualizer(bot_map)
-        viz.render(p)
-        content = p.read_text(encoding="utf-8")
-        # Ensure raw unescaped script tag is not present
-        assert "<script>alert(1)</script>" not in content
-        assert "formatMessageText" in content
-        assert "escapeHtml" in content
-    finally:
-        p.unlink(missing_ok=True)
+    p = tmp_path / "map.html"
+    HtmlVisualizer(bot_map).render(p)
+    content = p.read_text(encoding="utf-8")
+    assert "<script>alert(1)</script>" not in content
+    assert '<img src=x onerror=alert("XSS")>' not in content
+
+    node_bin = shutil.which("node")
+    if node_bin is not None:
+        harness = Path(__file__).resolve().parents[1] / "visualizer" / "viewer_harness.cjs"
+        cfg = tmp_path / "cfg.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "probe": 'return { bodyHtml: nodeElements.get("cmd:/xss").innerHTML };',
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node_bin, str(harness), str(p), str(cfg)],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        assert proc.returncode == 0, proc.stderr
+        body_html = json.loads(proc.stdout)["bodyHtml"]
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body_html
+        assert "&lt;img src=x onerror=alert(&quot;XSS&quot;)&gt;" in body_html
+        assert 'href="javascript:' not in body_html
+        assert '<a href="https://example.com" target="_blank" rel="noopener">ok</a>' in body_html
 
 
 def test_if_router_command_detection_variations():

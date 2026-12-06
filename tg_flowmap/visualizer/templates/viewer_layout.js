@@ -46,6 +46,13 @@
       }
     }
 
+    function edgeMatchesButton(edge, btnText, callbackData) {
+      if (callbackData) {
+        return edge.callback_data === callbackData;
+      }
+      return edge.button_text === btnText;
+    }
+
     function getChildCategory(parentId, childId) {
       const node = rawData.nodes[parentId];
       if (!node || !node.keyboard || !node.keyboard.rows) return "left";
@@ -57,7 +64,7 @@
           const match = rawData.edges.some(e =>
             e.from_node_id === parentId &&
             e.to_node_id === childId &&
-            ((btn.callback_data && e.callback_data === btn.callback_data) || e.button_text === btn.text)
+            edgeMatchesButton(e, btn.text, btn.callback_data)
           );
           if (match) {
             if (row.length > 2) {
