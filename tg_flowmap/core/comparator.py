@@ -7,6 +7,24 @@ from tg_flowmap.core.fs_utils import atomic_write_text
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
 
 
+def _first_not_none(mapping: dict[str, Any], *keys: str, default: Any = None) -> Any:
+    for key in keys:
+        val = mapping.get(key)
+        if val is not None:
+            return val
+    return default
+
+
+def _count_node_keyboard_buttons(node: dict[str, Any]) -> int:
+    kb = node.get("keyboard")
+    if not isinstance(kb, dict):
+        return 0
+    rows = kb.get("rows")
+    if not isinstance(rows, (list, tuple)):
+        return 0
+    return sum(len(row) for row in rows if isinstance(row, (list, tuple)))
+
+
 def count_dast_buttons(nodes: list[dict], edges: list) -> int:
     """Counts edges as a fallback for graphs saved without button metadata."""
     if any("buttons" in node for node in nodes):
@@ -52,12 +70,14 @@ class BotComparator:
                 "max_depth": "AST Static",
             }
         elif isinstance(bot_map, dict):
-            nodes = bot_map.get("nodes", {})
-            issues = bot_map.get("issues", [])
+            raw_nodes = bot_map.get("nodes")
+            nodes = raw_nodes if isinstance(raw_nodes, (dict, list)) else {}
+            raw_issues = bot_map.get("issues")
+            issues = raw_issues if isinstance(raw_issues, list) else []
             screens_count = len(nodes)
-            node_iterable = nodes.values() if isinstance(nodes, dict) else (nodes if isinstance(nodes, list) else [])
+            node_iterable = nodes.values() if isinstance(nodes, dict) else nodes
             buttons_count = sum(
-                sum(len(row) for row in (n.get("keyboard") or {}).get("rows", []))
+                _count_node_keyboard_buttons(n)
                 for n in node_iterable
                 if isinstance(n, dict)
             )
@@ -81,10 +101,15 @@ class BotComparator:
     @staticmethod
     def extract_metrics_from_dast(dast_summary: Dict[str, Any]) -> Dict[str, Any]:
         """Extracts normalized metrics from DAST scan result or state summary."""
-        summary = dast_summary.get("summary", dast_summary) if isinstance(dast_summary, dict) else {}
+        raw_summary = dast_summary.get("summary") if isinstance(dast_summary, dict) else None
+        summary = (
+            raw_summary
+            if isinstance(raw_summary, dict)
+            else (dast_summary if isinstance(dast_summary, dict) else {})
+        )
         return {
-            "screens_count": summary.get("screens_count", summary.get("total_screens", summary.get("screens", 0))),
-            "buttons_count": summary.get("buttons_count", summary.get("total_buttons", summary.get("buttons", 0))),
+            "screens_count": _first_not_none(summary, "screens_count", "total_screens", "screens", default=0),
+            "buttons_count": _first_not_none(summary, "buttons_count", "total_buttons", "buttons", default=0),
             "dead_ends": summary.get("dead_ends"),
             "missing_back": summary.get("missing_back"),
             "max_depth": summary.get("max_depth"),
@@ -121,20 +146,39 @@ class BotComparator:
         return None
 
     def _resolve_metrics(self) -> tuple[Dict[str, Any], Dict[str, Any]]:
+        def _extract_from_graph_or_map(data: dict[str, Any]) -> Dict[str, Any]:
+            if "nodes" in data:
+                if isinstance(data["nodes"], list):
+                    return self._extract_metrics_from_dast_graph(data)
+                return self.extract_metrics_from_bot_map(data)
+            if isinstance(data.get("screens"), list):
+                return self._extract_metrics_from_dast_graph(data)
+            if isinstance(data.get("screens"), dict):
+                return self.extract_metrics_from_bot_map({"nodes": data["screens"]})
+            return {}
+
         def _extract(data: Any) -> Dict[str, Any]:
             if isinstance(data, dict):
                 if "metrics" in data and isinstance(data["metrics"], dict):
                     return data["metrics"]
                 if "summary" in data and isinstance(data["summary"], dict):
-                    return self.extract_metrics_from_dast(data["summary"])
-                if "nodes" in data:
-                    if isinstance(data["nodes"], list):
-                        return self._extract_metrics_from_dast_graph(data)
-                    return self.extract_metrics_from_bot_map(data)
-                if isinstance(data.get("screens"), list):
-                    return self._extract_metrics_from_dast_graph(data)
-                if isinstance(data.get("screens"), dict):
-                    return self.extract_metrics_from_bot_map({"nodes": data["screens"]})
+                    summary = data["summary"]
+                    s_screens = _first_not_none(summary, "screens_count", "total_screens", "screens", default=None)
+                    s_buttons = _first_not_none(summary, "buttons_count", "total_buttons", "buttons", default=None)
+                    if (s_screens is None or s_buttons is None) and ("nodes" in data or "screens" in data):
+                        fallback = _extract_from_graph_or_map(data)
+                        return {
+                            "screens_count": s_screens if s_screens is not None else fallback.get("screens_count", 0),
+                            "buttons_count": s_buttons if s_buttons is not None else fallback.get("buttons_count", 0),
+                            "dead_ends": summary.get("dead_ends") if summary.get("dead_ends") is not None else fallback.get("dead_ends"),
+                            "missing_back": summary.get("missing_back") if summary.get("missing_back") is not None else fallback.get("missing_back"),
+                            "max_depth": summary.get("max_depth") if summary.get("max_depth") is not None else fallback.get("max_depth"),
+                        }
+                    return self.extract_metrics_from_dast(summary)
+                if "nodes" in data or "screens" in data:
+                    extracted = _extract_from_graph_or_map(data)
+                    if extracted:
+                        return extracted
                 return self.extract_metrics_from_dast(data)
             if hasattr(data, "nodes"):
                 return self.extract_metrics_from_bot_map(data)

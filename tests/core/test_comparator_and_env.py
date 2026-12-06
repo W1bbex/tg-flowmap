@@ -5,7 +5,7 @@ from pathlib import Path
 from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
-from tg_flowmap.core.models import BotMap, Issue, MessageNode
+from tg_flowmap.core.models import BotMap, Button, Issue, Keyboard, MessageNode
 
 
 def test_comparator_extract_metrics_nodes_list() -> None:
@@ -123,3 +123,68 @@ def test_env_token_prefers_project_dotenv_over_cwd(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.chdir(cwd_dir)
     assert load_env_token(proj) == "222:proj"
+
+
+def test_comparator_handles_null_keyboards_and_rows() -> None:
+    bot_map = {
+        "nodes": {
+            "s1": {"keyboard": {"rows": None}},
+            "s2": {"keyboard": None},
+            "s3": {"keyboard": "unexpected"},
+            "s4": {"keyboard": {"rows": [None, [{"text": "Catalog"}]]}},
+        },
+        "issues": None,
+    }
+    metrics = BotComparator.extract_metrics_from_bot_map(bot_map)
+    assert metrics["screens_count"] == 4
+    assert metrics["buttons_count"] == 1
+    assert metrics["dead_ends"] == 0
+
+    broken_top = {"nodes": None, "issues": "bad"}
+    empty_metrics = BotComparator.extract_metrics_from_bot_map(broken_top)
+    assert empty_metrics["screens_count"] == 0
+    assert empty_metrics["buttons_count"] == 0
+
+
+def test_comparator_null_dast_fields_and_partial_summary() -> None:
+    dast_nulls = {"screens_count": None, "total_screens": 4, "buttons_count": None, "buttons": 9}
+    metrics = BotComparator.extract_metrics_from_dast(dast_nulls)
+    assert metrics["screens_count"] == 4
+    assert metrics["buttons_count"] == 9
+    assert BotComparator.extract_metrics_from_dast({"summary": None})["screens_count"] == 0
+
+    partial_payload = {
+        "summary": {"dead_ends": 2},
+        "nodes": [
+            {"id": "s1", "buttons": [{"label": "A"}, {"label": "B"}]},
+            {"id": "s2", "buttons": [{"label": "C"}]},
+        ],
+    }
+    comp = BotComparator("BotA", partial_payload, "BotB", {"summary": {"screens": 1, "buttons": 1}})
+    m_a, _ = comp._resolve_metrics()
+    assert m_a["screens_count"] == 2
+    assert m_a["buttons_count"] == 3
+    assert m_a["dead_ends"] == 2
+
+
+def test_llm_exporter_handles_message_nodes_and_null_counts() -> None:
+    screens_a = [
+        MessageNode(
+            id="cmd:/start",
+            title="Start Screen",
+            keyboard=Keyboard(name="main", rows=[[Button(text="Купить"), Button(text="Помощь")]]),
+        )
+    ]
+    prompt = generate_llm_benchmark_prompt(
+        bot_a_name="ShopBot",
+        bot_a_metrics={"screens_count": None, "buttons_count": None},
+        bot_b_name="CompBot",
+        bot_b_metrics={"screens_count": 3, "buttons_count": None},
+        bot_a_screens=screens_a,
+        bot_b_screens=screens_a,
+    )
+    assert "Start Screen" in prompt
+    assert "Купить, Помощь" in prompt
+    assert "| **Всего экранов** | не измерено | 3 |" in prompt
+    assert "| **Всего кнопок / действий** | не измерено | не измерено |" in prompt
+    assert "| None |" not in prompt

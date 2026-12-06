@@ -17,15 +17,40 @@ def _format_screen_buttons(raw_buttons: Any) -> str:
     return ", ".join(formatted) or "нет кнопок"
 
 
+def _extract_screen_name(s: Any) -> str:
+    if isinstance(s, dict):
+        return str(s.get("title") or s.get("screen_id") or s.get("id") or "screen")
+    return str(getattr(s, "title", None) or getattr(s, "screen_id", None) or getattr(s, "id", None) or "screen")
+
+
 def _extract_screen_buttons(s: Any) -> list:
-    if not isinstance(s, dict):
+    if isinstance(s, dict):
+        btns = s.get("buttons")
+        if btns and isinstance(btns, (list, tuple)):
+            return list(btns)
+        kb = s.get("keyboard")
+        if isinstance(kb, dict):
+            rows = kb.get("rows")
+            if not isinstance(rows, (list, tuple)):
+                return []
+            res = []
+            for r in rows:
+                if isinstance(r, (list, tuple)):
+                    res.extend(r)
+            return res
         return []
-    btns = s.get("buttons")
+
+    btns = getattr(s, "buttons", None)
     if btns and isinstance(btns, (list, tuple)):
         return list(btns)
-    kb = s.get("keyboard") or {}
-    if isinstance(kb, dict):
-        rows = kb.get("rows") or []
+    kb = getattr(s, "keyboard", None)
+    if kb is None:
+        return []
+    all_buttons = getattr(kb, "all_buttons", None)
+    if callable(all_buttons):
+        return list(all_buttons())
+    rows = getattr(kb, "rows", None)
+    if isinstance(rows, (list, tuple)):
         res = []
         for r in rows:
             if isinstance(r, (list, tuple)):
@@ -50,10 +75,10 @@ def generate_llm_benchmark_prompt(
     def _fmt(val: Any) -> str:
         return "не измерено" if val is None else str(val)
 
-    a_screens_count = bot_a_metrics.get("screens_count", 0)
-    b_screens_count = bot_b_metrics.get("screens_count", 0)
-    a_buttons_count = bot_a_metrics.get("buttons_count", 0)
-    b_buttons_count = bot_b_metrics.get("buttons_count", 0)
+    a_screens_count = _fmt(bot_a_metrics.get("screens_count", 0))
+    b_screens_count = _fmt(bot_b_metrics.get("screens_count", 0))
+    a_buttons_count = _fmt(bot_a_metrics.get("buttons_count", 0))
+    b_buttons_count = _fmt(bot_b_metrics.get("buttons_count", 0))
     a_dead_ends = _fmt(bot_a_metrics.get("dead_ends"))
     b_dead_ends = _fmt(bot_b_metrics.get("dead_ends"))
     a_missing_back = _fmt(bot_a_metrics.get("missing_back"))
@@ -87,7 +112,7 @@ def generate_llm_benchmark_prompt(
         lines.append(f"### 🗺️ Структура экранов: {bot_a_name}")
         lines.append("```text")
         for s in screens_a[:30]:
-            name = s.get("title") or s.get("screen_id") or s.get("id") or "screen"
+            name = _extract_screen_name(s)
             btns = _format_screen_buttons(_extract_screen_buttons(s))
             lines.append(f"- [{name}]: кнопки -> [{btns}]")
         if len(screens_a) > 30:
@@ -100,7 +125,7 @@ def generate_llm_benchmark_prompt(
         lines.append(f"### 🗺️ Структура экранов: {bot_b_name}")
         lines.append("```text")
         for s in screens_b[:30]:
-            name = s.get("title") or s.get("screen_id") or s.get("id") or "screen"
+            name = _extract_screen_name(s)
             btns = _format_screen_buttons(_extract_screen_buttons(s))
             lines.append(f"- [{name}]: кнопки -> [{btns}]")
         if len(screens_b) > 30:
