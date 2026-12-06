@@ -375,3 +375,83 @@ def test_crawler_circuit_breaker_resets_only_on_success(tmp_path) -> None:
             writer.close()
     finally:
         state.close()
+
+
+def test_dast_services_operate_via_explicit_crawler_context(cfg, state, tmp_path) -> None:
+    """Verifies ScreenObserver, RecoveryService, and ActionRunner run on CrawlerContext directly."""
+    from tg_flowmap.dast.action_runner import ActionRunner
+    from tg_flowmap.dast.crawler_context import CrawlerContext
+    from tg_flowmap.dast.navigation_executor import NavigationExecutor
+    from tg_flowmap.dast.navigation_graph import NavigationGraph
+    from tg_flowmap.dast.observer import ScreenObserver
+    from tg_flowmap.dast.recovery import RecoveryService
+    from tg_flowmap.dast.route_planner import RoutePlanner
+
+    menu = menu_msg()
+    cat = catalog_msg()
+    nav = FakeNavigator(
+        menu,
+        {
+            b"cat": {"kind": "edit", "msg": cat},
+            b"back": {"kind": "edit", "msg": menu},
+            b"prof": {"kind": "answer_only", "text": "Profile"},
+        },
+    )
+    writer = TimelineWriter(tmp_path / "ctx_timeline.jsonl")
+    logger = ActionLogger(state, writer)
+    safety = SafetyFilter(cfg)
+    graph = NavigationGraph(BOT, state)
+    planner = RoutePlanner(BOT, graph)
+    executor = NavigationExecutor(BOT, nav, graph, safety)
+    ctx = CrawlerContext(
+        cfg=cfg,
+        state=state,
+        logger=logger,
+        safety=safety,
+        navigator=nav,
+        manual_answers={},
+        bot=BOT,
+        media_dir=tmp_path / "media",
+        volatile=cfg.compiled_volatile(),
+        graph=graph,
+        planner=planner,
+        executor=executor,
+    )
+
+    observer = ScreenObserver(ctx)
+    runner_holder: dict[str, ActionRunner] = {}
+    recovery = RecoveryService(
+        ctx,
+        observer=observer,
+        execute_local_path=lambda path_edges: runner_holder["runner"].execute_local_path(path_edges),
+    )
+    runner = ActionRunner(ctx, observer=observer, recovery=recovery)
+    runner_holder["runner"] = runner
+
+    async def scenario():
+        start_outcome = await nav.send_start()
+        nav_res = await observer.process_start_outcome(start_outcome)
+        assert nav_res is not None
+        start_msg, start_ref, start_rowid = nav_res
+        ctx.set_position(start_ref.screen_id, start_msg, start_rowid)
+
+        await runner.explore({"screen_id": start_ref.screen_id, "path": [], "depth": 0, "route_id": None})
+        assert ctx.metrics.callbacks_pressed >= 1
+
+        ctx.set_position("s_lost", None, None)
+        ok = await recovery.replay_path(start_ref.screen_id, [], None)
+        assert ok is True
+        assert ctx.current_screen_id == start_ref.screen_id
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        writer.close()
+
+    crawler = BotCrawler(cfg, state, logger, safety, nav, {}, BOT, media_dir=tmp_path / "media")
+    crawler.context.set_position("scr_ctx", menu, 77)
+    assert crawler._current_screen_id == "scr_ctx"
+    assert crawler._current_msg is menu
+    assert crawler._current_msg_rowid == 77
+    crawler.stop()
+    assert crawler.context.stopped is True

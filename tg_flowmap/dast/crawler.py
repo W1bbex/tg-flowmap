@@ -19,6 +19,7 @@ from typing import Any
 
 from .action_runner import ActionRunner
 from .config import Config
+from .crawler_context import CrawlerContext
 from .crawler_helpers import AbortScan
 from .fingerprint import route_fingerprint, route_id_of
 from .models import ButtonRef, CrawlerMetrics, ScreenRef
@@ -46,39 +47,203 @@ class BotCrawler:
         bot: str,
         media_dir: Path | None = None,
     ):
-        self.cfg = cfg
-        self.state = state
-        self.logger = logger
-        self.safety = safety
-        self.navigator = navigator
-        self.manual_answers = manual_answers
-        self.bot = bot
-        self.media_dir = media_dir
-        self.volatile = cfg.compiled_volatile()
-        self.stopped = False
-        self._exhausted_unexplored = False
-        self._current_screen_id: str | None = None
-        self._current_msg = None
-        self._current_msg_rowid: int | None = None
-        self._consecutive_errors = 0
-
-        self.graph = NavigationGraph(self.bot, self.state)
-        self.planner = RoutePlanner(
-            self.bot,
-            self.graph,
+        graph = NavigationGraph(bot, state)
+        planner = RoutePlanner(
+            bot,
+            graph,
             recovery_start_cost=getattr(cfg, "recovery_start_cost", 3.0),
             edge_confidence_threshold=getattr(cfg, "edge_confidence_threshold", 0.6),
             max_replans_per_target=getattr(cfg, "max_replans_per_target", 2),
             frontier_strategy=getattr(cfg, "frontier_strategy", "graph_locality"),
         )
-        self.executor = NavigationExecutor(self.bot, self.navigator, self.graph, self.safety)
-        self.metrics = CrawlerMetrics()
-        self.action_retries: dict[str, int] = {}
+        executor = NavigationExecutor(bot, navigator, graph, safety)
+        self.context = CrawlerContext(
+            cfg=cfg,
+            state=state,
+            logger=logger,
+            safety=safety,
+            navigator=navigator,
+            manual_answers=manual_answers,
+            bot=bot,
+            media_dir=media_dir,
+            volatile=cfg.compiled_volatile(),
+            graph=graph,
+            planner=planner,
+            executor=executor,
+        )
         self._load_metrics()
 
-        self.observer = ScreenObserver(self)
-        self.recovery = RecoveryService(self)
-        self.action_runner = ActionRunner(self)
+        self.observer = ScreenObserver(self.context)
+        self.recovery = RecoveryService(
+            self.context,
+            observer=self.observer,
+            execute_local_path=lambda path_edges: self.action_runner.execute_local_path(path_edges),
+        )
+        self.action_runner = ActionRunner(
+            self.context,
+            observer=self.observer,
+            recovery=self.recovery,
+        )
+
+    @property
+    def cfg(self) -> Config:
+        return self.context.cfg
+
+    @cfg.setter
+    def cfg(self, value: Config) -> None:
+        self.context.cfg = value
+
+    @property
+    def state(self) -> State:
+        return self.context.state
+
+    @state.setter
+    def state(self, value: State) -> None:
+        self.context.state = value
+
+    @property
+    def logger(self) -> ActionLogger:
+        return self.context.logger
+
+    @logger.setter
+    def logger(self, value: ActionLogger) -> None:
+        self.context.logger = value
+
+    @property
+    def safety(self) -> SafetyFilter:
+        return self.context.safety
+
+    @safety.setter
+    def safety(self, value: SafetyFilter) -> None:
+        self.context.safety = value
+
+    @property
+    def navigator(self) -> Any:
+        return self.context.navigator
+
+    @navigator.setter
+    def navigator(self, value: Any) -> None:
+        self.context.navigator = value
+
+    @property
+    def manual_answers(self) -> dict:
+        return self.context.manual_answers
+
+    @manual_answers.setter
+    def manual_answers(self, value: dict) -> None:
+        self.context.manual_answers = value
+
+    @property
+    def bot(self) -> str:
+        return self.context.bot
+
+    @bot.setter
+    def bot(self, value: str) -> None:
+        self.context.bot = value
+
+    @property
+    def media_dir(self) -> Path | None:
+        return self.context.media_dir
+
+    @media_dir.setter
+    def media_dir(self, value: Path | None) -> None:
+        self.context.media_dir = value
+
+    @property
+    def volatile(self):
+        return self.context.volatile
+
+    @volatile.setter
+    def volatile(self, value) -> None:
+        self.context.volatile = value
+
+    @property
+    def graph(self) -> NavigationGraph:
+        return self.context.graph
+
+    @graph.setter
+    def graph(self, value: NavigationGraph) -> None:
+        self.context.graph = value
+
+    @property
+    def planner(self) -> RoutePlanner:
+        return self.context.planner
+
+    @planner.setter
+    def planner(self, value: RoutePlanner) -> None:
+        self.context.planner = value
+
+    @property
+    def executor(self) -> NavigationExecutor:
+        return self.context.executor
+
+    @executor.setter
+    def executor(self, value: NavigationExecutor) -> None:
+        self.context.executor = value
+
+    @property
+    def metrics(self) -> CrawlerMetrics:
+        return self.context.metrics
+
+    @metrics.setter
+    def metrics(self, value: CrawlerMetrics) -> None:
+        self.context.metrics = value
+
+    @property
+    def action_retries(self) -> dict[str, int]:
+        return self.context.action_retries
+
+    @action_retries.setter
+    def action_retries(self, value: dict[str, int]) -> None:
+        self.context.action_retries = value
+
+    @property
+    def stopped(self) -> bool:
+        return self.context.stopped
+
+    @stopped.setter
+    def stopped(self, value: bool) -> None:
+        self.context.stopped = value
+
+    @property
+    def _exhausted_unexplored(self) -> bool:
+        return self.context.exhausted_unexplored
+
+    @_exhausted_unexplored.setter
+    def _exhausted_unexplored(self, value: bool) -> None:
+        self.context.exhausted_unexplored = value
+
+    @property
+    def _current_screen_id(self) -> str | None:
+        return self.context.current_screen_id
+
+    @_current_screen_id.setter
+    def _current_screen_id(self, value: str | None) -> None:
+        self.context.current_screen_id = value
+
+    @property
+    def _current_msg(self) -> Any:
+        return self.context.current_msg
+
+    @_current_msg.setter
+    def _current_msg(self, value: Any) -> None:
+        self.context.current_msg = value
+
+    @property
+    def _current_msg_rowid(self) -> int | None:
+        return self.context.current_msg_rowid
+
+    @_current_msg_rowid.setter
+    def _current_msg_rowid(self, value: int | None) -> None:
+        self.context.current_msg_rowid = value
+
+    @property
+    def _consecutive_errors(self) -> int:
+        return self.context.consecutive_errors
+
+    @_consecutive_errors.setter
+    def _consecutive_errors(self, value: int) -> None:
+        self.context.consecutive_errors = value
 
     def _load_metrics(self) -> None:
         m = self.state.metrics_all(self.bot)
@@ -164,34 +329,24 @@ class BotCrawler:
         self.stopped = True
 
     def _actions(self) -> int:
-        return int(self.state.progress_get(self.bot, "actions", "0"))
+        return self.context.actions_count()
 
     def _ensure_action_budget(self) -> None:
         """Проверяет остаток бюджета действий строго до отправки внешнего запроса."""
-        if self._actions() >= self.cfg.max_actions_per_bot:
-            raise AbortScan("max_actions_per_bot reached")
+        self.context.ensure_action_budget()
 
     async def _ensure_action_budget_async(self) -> None:
-        await asyncio.to_thread(self._ensure_action_budget)
+        await self.context.ensure_action_budget_async()
 
     def _bump_action(self) -> int:
         """Считает каждое Telegram-действие в общем бюджете."""
-        n = self.state.progress_incr(self.bot, "actions")
-        self.metrics.telegram_actions += 1
-        self.state.metric_incr(self.bot, "telegram_actions", 1)
-        if n > self.cfg.max_actions_per_bot:
-            raise AbortScan("max_actions_per_bot reached")
-        return n
+        return self.context.bump_action()
 
     def _set_position(self, screen_id: str, msg, msg_rowid: int | None) -> None:
-        self._current_screen_id = screen_id
-        self._current_msg = msg
-        self._current_msg_rowid = msg_rowid
+        self.context.set_position(screen_id, msg, msg_rowid)
 
     def _bump_errors(self) -> None:
-        self._consecutive_errors += 1
-        if self._consecutive_errors >= self.cfg.max_consecutive_errors:
-            raise AbortScan("too many consecutive errors")
+        self.context.bump_errors()
 
     # ------------------------------------------------------------ делегаты сервисов
     def _capture_and_fp(self, msg, event_type: str):
