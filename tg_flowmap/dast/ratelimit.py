@@ -47,11 +47,16 @@ class FloodGate:
         self._event = asyncio.Event()
         self._event.set()
         self._deadline = 0.0
+        self._generation = 0
         self._lock = asyncio.Lock()
 
     @property
     def paused(self) -> bool:
         return not self._event.is_set()
+
+    @property
+    def generation(self) -> int:
+        return self._generation
 
     async def wait_open(self) -> None:
         await self._event.wait()
@@ -63,6 +68,7 @@ class FloodGate:
             if deadline <= self._deadline:
                 return  # уже стоит более длинная пауза
             self._deadline = deadline
+            self._generation += 1
             self._event.clear()
         loop = asyncio.get_running_loop()
         loop.call_later(seconds + 0.05, self._check_release, deadline)

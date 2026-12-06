@@ -49,9 +49,12 @@ def _make_event_handler(router: EventRouter, kind: str):
 
 
 async def _resolve_entity(client, bot: str, global_limiter: GlobalLimiter, flood_gate: FloodGate):
-    await flood_gate.wait_open()
-    await global_limiter.acquire()
-    await flood_gate.wait_open()
+    while True:
+        await flood_gate.wait_open()
+        gen_before = getattr(flood_gate, "generation", 0)
+        await global_limiter.acquire()
+        if not getattr(flood_gate, "paused", False) and getattr(flood_gate, "generation", 0) == gen_before:
+            break
     try:
         return await client.get_entity(bot)
     except Exception as e:  # noqa: BLE001

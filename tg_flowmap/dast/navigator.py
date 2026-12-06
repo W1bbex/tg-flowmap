@@ -95,12 +95,17 @@ class Navigator:
 
     # ------------------------------------------------------------- конвейер
     async def _through_limiters(self) -> None:
-        """Порядок: сначала ждём снятия FloodWait (FloodGate), затем per-bot задержку
-        и захват токена глобального лимитера, после чего финально убеждаемся, что гейт открыт."""
-        await self.flood_gate.wait_open()
+        """Порядок: per-bot задержка, затем согласованная проверка FloodGate и GlobalLimiter."""
         await self.per_bot.wait()
-        await self.global_limiter.acquire()
-        await self.flood_gate.wait_open()
+        while True:
+            await self.flood_gate.wait_open()
+            gen_before = getattr(self.flood_gate, "generation", 0)
+            await self.global_limiter.acquire()
+            if (
+                not getattr(self.flood_gate, "paused", False)
+                and getattr(self.flood_gate, "generation", 0) == gen_before
+            ):
+                break
 
     def _flood_wait_seconds(self, exc: Exception) -> Optional[int]:
         try:
@@ -275,5 +280,11 @@ class Navigator:
         if not self.cfg.download_media:
             return None
         return await download_media(
-            self.client, msg, media_dir,
-            max_size_bytes=self.cfg.media_max_size_bytes, index=index)
+            self.client,
+            msg,
+            media_dir,
+            max_size_bytes=self.cfg.media_max_size_bytes,
+            index=index,
+            before_download=self._through_limiters,
+            flood_gate=self.flood_gate,
+        )

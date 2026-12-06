@@ -12,8 +12,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+import random
 import re
 from pathlib import Path
+from typing import Any
 
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 
@@ -42,8 +45,13 @@ def media_file_name(msg, kind: str, tg_id: str | None = None, doc: object = None
 
 
 async def download_media(
-    client, msg, media_dir: Path,
-    max_size_bytes: int | None = None, index: int | None = None,
+    client,
+    msg,
+    media_dir: Path,
+    max_size_bytes: int | None = None,
+    index: int | None = None,
+    before_download: Callable[[], Awaitable[None]] | None = None,
+    flood_gate: Any | None = None,
 ) -> str | None:
     """Скачивает основное медиа сообщения; возвращает путь или None.
     - Заведомо большой файл (size > max_size_bytes) не качаем вообще;
@@ -72,6 +80,8 @@ async def download_media(
         target = media_dir / fname
         if target.exists() and target.stat().st_size > 0:
             return str(target)
+        if before_download is not None:
+            await before_download()
         try:
             result = await client.download_media(msg, file=str(target))
         except BaseException:
@@ -89,5 +99,13 @@ async def download_media(
                     pass
             return None
         return str(result)
-    except Exception:  # noqa: BLE001 — медиа не критично для обхода
+    except Exception as exc:  # noqa: BLE001 — медиа не критично для обхода
+        fw = getattr(exc, "seconds", None)
+        if fw is not None and flood_gate is not None:
+            try:
+                wait_sec = float(fw)
+            except (TypeError, ValueError):
+                wait_sec = None
+            if wait_sec is not None:
+                await flood_gate.pause(wait_sec + random.uniform(1, 5))
         return None
