@@ -143,3 +143,30 @@ def test_evaluator_dict_unpacking():
     tree = ast.parse("{'a': 1, **{'b': 2}}").body[0].value
     res = evaluate_ast_node(tree)
     assert res == {"a": 1, "b": 2}
+
+
+def test_evaluator_guards_overflow_and_large_int_conversions():
+    big_float_int = ast.Constant(10**400)
+    div_node = ast.BinOp(left=big_float_int, op=ast.Div(), right=ast.Constant(2.0))
+    assert evaluate_ast_node(div_node) is None
+
+    sub_bool_node = ast.BinOp(left=ast.Constant(5), op=ast.Sub(), right=ast.Constant(True))
+    assert evaluate_ast_node(sub_bool_node) is None
+
+    huge_int = 10**5000
+    fstring_node = ast.parse("f'{huge}'", mode="eval").body
+    fstring_repr_node = ast.parse("f'{huge!r}'", mode="eval").body
+    str_call_node = ast.parse("str(huge)", mode="eval").body
+
+    assert evaluate_ast_node(fstring_node, {"huge": huge_int}) is None
+    assert evaluate_ast_node(fstring_repr_node, {"huge": huge_int}) is None
+    assert evaluate_ast_node(str_call_node, {"huge": huge_int}) is None
+
+
+def test_evaluator_dict_get_supports_int_key_fallback():
+    node = ast.parse("{1: 'one'}.get(1)", mode="eval").body
+    assert evaluate_ast_node(node) == "one"
+
+    missing = ast.parse("{1: 'one'}.get(2, 'fallback')", mode="eval").body
+    assert evaluate_ast_node(missing) == "fallback"
+

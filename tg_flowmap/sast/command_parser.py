@@ -54,6 +54,7 @@ class CommandParserMixin:
         elif isinstance(node, ast.Name):
             var_val = consts.get(node.id)
             found_any = False
+            has_unresolved = False
             if isinstance(var_val, list):
                 for item in var_val:
                     if isinstance(item, str):
@@ -62,7 +63,9 @@ class CommandParserMixin:
                     elif isinstance(item, dict) and "command" in item:
                         self.state.registered_menu_commands.add(str(item["command"]).strip().lstrip("/"))
                         found_any = True
-            if not found_any and tree is not None:
+                    else:
+                        has_unresolved = True
+            if (not found_any or has_unresolved) and tree is not None:
                 if visited_names is None:
                     visited_names = set()
                 if node.id in visited_names:

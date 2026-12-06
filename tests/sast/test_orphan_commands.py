@@ -219,3 +219,26 @@ async def setup(bot):
     ).build_map()
     assert not any(i.issue_type == "orphan_command" for i in bot_map.issues)
 
+
+def test_mixed_commands_list_extracts_both_dict_and_bot_command(tmp_path: Path):
+    code = """
+from aiogram.types import BotCommand
+
+COMMANDS = [
+    {"command": "start", "description": "Start"},
+    BotCommand(command="help", description="Help"),
+]
+
+async def setup(bot):
+    await bot.set_my_commands(COMMANDS)
+"""
+    file_path = tmp_path / "mixed_cmds.py"
+    file_path.write_text(code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(file_path)
+
+    assert "start" in parser.registered_menu_commands
+    assert "help" in parser.registered_menu_commands
+
+

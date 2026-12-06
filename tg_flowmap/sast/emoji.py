@@ -45,9 +45,9 @@ def get_default_cache_dir() -> Path:
 
 def load_cached_emoji(emoji_id: str, cache_dir: Path) -> Optional[str]:
     """Loads a cached emoji file as a base64 Data URL if it exists."""
-    if not emoji_id or not emoji_id.isdigit():
+    if not emoji_id or not (emoji_id.isascii() and emoji_id.isdigit()):
         return None
-    for ext in (".webp", ".png", ".jpg", ".svg", ".tgs", ".webm"):
+    for ext in (".webp", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".tgs", ".webm"):
         try:
             cached_file = cache_dir / f"{emoji_id}{ext}"
             if cached_file.exists():
@@ -134,7 +134,8 @@ def _fetch_sticker_batch(
                 custom_id, data_url = res
                 fetched[custom_id] = data_url
         except Exception as exc:
-            logger.warning("Failed to download custom emoji %s: %s", sticker.get("custom_emoji_id"), exc)
+            err_msg = str(exc).replace(token, "[REDACTED_TOKEN]")
+            logger.warning("Failed to download custom emoji %s: %s", sticker.get("custom_emoji_id"), err_msg)
             continue
     return fetched
 
@@ -168,7 +169,7 @@ def fetch_custom_emojis(
         else:
             missing_ids.add(eid_str)
 
-    missing_list = [eid for eid in missing_ids if eid.isdigit()]
+    missing_list = [eid for eid in missing_ids if eid.isascii() and eid.isdigit()]
     if not missing_list:
         return result_map
 

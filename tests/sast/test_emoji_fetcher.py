@@ -223,3 +223,44 @@ def test_emoji_tgs_and_webm_support(tmp_path: Path) -> None:
     res_webm = load_cached_emoji("67890", tmp_path)
     assert res_webm is not None
     assert res_webm.startswith("data:video/webm;base64,")
+
+
+def test_fetch_sticker_batch_redacts_token_on_download_error(tmp_path: Path, caplog):
+    import logging
+    from tg_flowmap.sast.emoji import _fetch_sticker_batch
+
+    secret_token = "999888:SecretBotTokenXYZ"
+    stickers_resp = {
+        "ok": True,
+        "result": [{"custom_emoji_id": "543210009", "file_id": "file_1"}],
+    }
+    mock_resp = MagicMock()
+    mock_resp.read.return_value = json.dumps(stickers_resp).encode("utf-8")
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.__exit__.return_value = None
+
+    with caplog.at_level(logging.WARNING):
+        with patch("urllib.request.urlopen", return_value=mock_resp):
+            with patch(
+                "tg_flowmap.sast.emoji._download_sticker_asset",
+                side_effect=RuntimeError(f"GET https://api.telegram.org/bot{secret_token}/getFile failed"),
+            ):
+                fetched = _fetch_sticker_batch(secret_token, ["543210009"], tmp_path, MagicMock(), 5.0)
+
+    assert fetched == {}
+    assert secret_token not in caplog.text
+    assert "[REDACTED_TOKEN]" in caplog.text
+
+
+def test_emoji_rejects_non_ascii_digits_and_supports_jpeg_and_gif(tmp_path: Path):
+    (tmp_path / "111222.jpeg").write_bytes(b"jpeg_data")
+    (tmp_path / "333444.gif").write_bytes(b"gif_data")
+
+    assert load_cached_emoji("111222", tmp_path).startswith("data:image/jpeg;base64,")
+    assert load_cached_emoji("333444", tmp_path).startswith("data:image/gif;base64,")
+
+    (tmp_path / "²².webp").write_bytes(b"bad")
+    assert load_cached_emoji("²²", tmp_path) is None
+    assert load_cached_emoji("١٢٣", tmp_path) is None
+    assert fetch_custom_emojis("test_token", ["²²", "١٢٣"], cache_dir=tmp_path) == {}
+

@@ -11,6 +11,21 @@ def _is_unresolved(val: Any) -> bool:
     return val is None or (isinstance(val, str) and val.startswith("$"))
 
 
+def _is_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _safe_to_str(val: Any, conv: str = "str") -> Optional[str]:
+    try:
+        if conv == "repr":
+            return repr(val)
+        if conv == "ascii":
+            return ascii(val)
+        return str(val)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def _eval_constant(
     node: ast.Constant,
     local_vars: Dict[str, Any],
@@ -64,27 +79,45 @@ def _eval_bin_op(
             if right and len(right) * left > MAX_EVAL_STRING_LENGTH:
                 return None
             return left * right
-        if isinstance(left, (int, float)) and not isinstance(left, bool) and isinstance(right, (int, float)) and not isinstance(right, bool):
-            return left * right
+        if _is_number(left) and _is_number(right):
+            try:
+                return left * right
+            except (OverflowError, ValueError):
+                return None
     elif isinstance(node.op, ast.Add):
         if isinstance(left, str) and isinstance(right, str):
             if len(left) + len(right) > MAX_EVAL_STRING_LENGTH:
                 return None
             return left + right
-        if isinstance(left, (int, float)) and not isinstance(left, bool) and isinstance(right, (int, float)) and not isinstance(right, bool):
-            return left + right
+        if _is_number(left) and _is_number(right):
+            try:
+                return left + right
+            except (OverflowError, ValueError):
+                return None
     elif isinstance(node.op, ast.Sub):
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
-            return left - right
+        if _is_number(left) and _is_number(right):
+            try:
+                return left - right
+            except (OverflowError, ValueError):
+                return None
     elif isinstance(node.op, ast.FloorDiv):
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)) and right != 0:
-            return left // right
+        if _is_number(left) and _is_number(right) and right != 0:
+            try:
+                return left // right
+            except (OverflowError, ZeroDivisionError, ValueError):
+                return None
     elif isinstance(node.op, ast.Div):
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)) and right != 0:
-            return left / right
+        if _is_number(left) and _is_number(right) and right != 0:
+            try:
+                return left / right
+            except (OverflowError, ZeroDivisionError, ValueError):
+                return None
     elif isinstance(node.op, ast.Mod):
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)) and right != 0:
-            return left % right
+        if _is_number(left) and _is_number(right) and right != 0:
+            try:
+                return left % right
+            except (OverflowError, ZeroDivisionError, ValueError):
+                return None
     return None
 
 
@@ -110,7 +143,10 @@ def _eval_format_spec(
             item_val = evaluate_ast_node(item.value, local_vars, global_vars, depth + 1, max_depth)
             if _is_unresolved(item_val):
                 return None
-            spec_parts.append(str(item_val))
+            item_str = _safe_to_str(item_val)
+            if item_str is None:
+                return None
+            spec_parts.append(item_str)
         else:
             return None
     res = "".join(spec_parts)
@@ -154,11 +190,13 @@ def _eval_joined_str(
                 continue
 
             if part.conversion == 115:
-                val = str(val)
+                val = _safe_to_str(val, "str")
             elif part.conversion == 114:
-                val = repr(val)
+                val = _safe_to_str(val, "repr")
             elif part.conversion == 97:
-                val = ascii(val)
+                val = _safe_to_str(val, "ascii")
+            if val is None:
+                return None
 
             if part.format_spec is not None:
                 fmt_spec = _eval_format_spec(part.format_spec, local_vars, global_vars, depth, max_depth)
@@ -170,12 +208,13 @@ def _eval_joined_str(
                     return None
                 try:
                     formatted = format(val, fmt_spec)
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     formatted = "*"
                 if not _append_piece(formatted):
                     return None
             else:
-                if not _append_piece(str(val)):
+                piece = _safe_to_str(val, "str")
+                if piece is None or not _append_piece(piece):
                     return None
         else:
             if not _append_piece("*"):
@@ -193,7 +232,7 @@ def _eval_if_exp(
     test_val = evaluate_ast_node(node.test, local_vars, global_vars, depth + 1, max_depth)
     body_val = evaluate_ast_node(node.body, local_vars, global_vars, depth + 1, max_depth)
     orelse_val = evaluate_ast_node(node.orelse, local_vars, global_vars, depth + 1, max_depth)
-    if test_val is not None and not str(test_val).startswith("$"):
+    if not _is_unresolved(test_val):
         return body_val if bool(test_val) else orelse_val
     if body_val == orelse_val and body_val is not None:
         return body_val
@@ -211,7 +250,7 @@ def _eval_compare(
     if len(node.ops) == 1 and len(node.comparators) == 1:
         op = node.ops[0]
         right = evaluate_ast_node(node.comparators[0], local_vars, global_vars, depth + 1, max_depth)
-        if left is not None and right is not None and not str(left).startswith("$") and not str(right).startswith("$"):
+        if not _is_unresolved(left) and not _is_unresolved(right):
             if isinstance(op, ast.Eq):
                 return left == right
             if isinstance(op, ast.NotEq):
@@ -333,9 +372,15 @@ def _eval_call(
                 if kw.arg == "default":
                     default = evaluate_ast_node(kw.value, local_vars, global_vars, depth + 1, max_depth)
             try:
-                return dict_obj.get(key, default)
+                if key in dict_obj:
+                    return dict_obj[key]
             except TypeError:
                 return default
+            if key is not None and not isinstance(key, (dict, list, set)):
+                str_key = _safe_to_str(key, "str")
+                if str_key is not None and str_key in dict_obj:
+                    return dict_obj[str_key]
+            return default
 
     # Support dict(other_dict)
     if isinstance(node.func, ast.Name) and node.func.id == "dict" and node.args:
@@ -346,18 +391,18 @@ def _eval_call(
     # Support str(x), int(x), float(x)
     if isinstance(node.func, ast.Name) and node.func.id in ("str", "int", "float") and node.args:
         arg_val = evaluate_ast_node(node.args[0], local_vars, global_vars, depth + 1, max_depth)
-        if arg_val is not None and not str(arg_val).startswith("$"):
+        if not _is_unresolved(arg_val):
             if node.func.id == "int":
                 try:
                     return int(arg_val)
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     return None
             elif node.func.id == "float":
                 try:
                     return float(arg_val)
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
                     return None
-            return str(arg_val)
+            return _safe_to_str(arg_val, "str")
         arg_id = getattr(node.args[0], "id", "") or getattr(node.args[0], "attr", "")
         return f"${arg_id}" if arg_id else "$expr"
 
