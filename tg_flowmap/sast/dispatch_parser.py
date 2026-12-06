@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.builder_utils import (
+    BuilderAdjust,
     collect_builder_chain,
     detect_builder_type,
     extract_receiver_name,
@@ -36,7 +37,7 @@ class _DispatchBodyState:
     list_mutations: dict[str, list[ast.AST]] = field(default_factory=dict)
     builders: dict[str, list[Button]] = field(default_factory=dict)
     builder_types: dict[str, str] = field(default_factory=dict)
-    builder_adjust: dict[str, int] = field(default_factory=dict)
+    builder_adjust: dict[str, BuilderAdjust] = field(default_factory=dict)
 
 
 def _is_dispatch_call(func_low: str) -> bool:

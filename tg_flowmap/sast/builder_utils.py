@@ -1,11 +1,57 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.evaluator import _ast_to_value
+
+
+@dataclass(frozen=True)
+class BuilderAdjust:
+    """Row layout configuration extracted from `builder.adjust(*sizes, repeat=...)`."""
+
+    sizes: list[int]
+    repeat: bool = True
+
+
+def _normalize_adjust(raw_adj: Any, default_size: int) -> tuple[list[int], bool]:
+    if isinstance(raw_adj, BuilderAdjust):
+        return raw_adj.sizes, raw_adj.repeat
+    if isinstance(raw_adj, tuple) and len(raw_adj) == 2:
+        sizes, repeat = raw_adj
+        return [s for s in sizes if type(s) is int and s > 0], bool(repeat)
+    if isinstance(raw_adj, list):
+        return [s for s in raw_adj if type(s) is int and s > 0], True
+    if type(raw_adj) is int and raw_adj > 0:
+        return [raw_adj], True
+    return ([default_size] if default_size > 0 else []), True
+
+
+def _layout_buttons(btn_list: list[Button], sizes: list[int], repeat: bool = True) -> list[list[Button]]:
+    if not btn_list:
+        return []
+    if not sizes:
+        return [list(btn_list)]
+    rows: list[list[Button]] = []
+    idx = 0
+    total = len(btn_list)
+    for size in sizes:
+        if idx >= total:
+            break
+        rows.append(btn_list[idx : idx + size])
+        idx += size
+    if idx < total:
+        if repeat:
+            last_size = sizes[-1]
+            while idx < total:
+                rows.append(btn_list[idx : idx + last_size])
+                idx += last_size
+        else:
+            rows.append(btn_list[idx:])
+    return rows
 
 
 def iter_scope_nodes(root: ast.AST) -> Iterator[ast.AST]:
@@ -72,7 +118,7 @@ def collect_builder_chain(
     var_name: str,
     chain: list[tuple[str, ast.Call]],
     builders: dict[str, list[Button]],
-    builder_adjust: dict[str, int],
+    builder_adjust: dict[str, BuilderAdjust],
     parse_button_fn: Callable[[ast.AST, dict[str, Any]], Button | None],
     local_vars: dict[str, Any],
     active_constants: dict[str, Any],
@@ -94,26 +140,36 @@ def collect_builder_chain(
                     if btn:
                         builders[var_name].append(btn)
         elif method == "adjust" and call.args:
-            adj_val = _ast_to_value(call.args[0], local_vars, active_constants)
-            if isinstance(adj_val, int) and adj_val > 0:
-                builder_adjust[var_name] = adj_val
+            sizes: list[int] = []
+            for arg in call.args:
+                adj_val = _ast_to_value(arg, local_vars, active_constants)
+                if type(adj_val) is int and adj_val > 0:
+                    sizes.append(adj_val)
+            if sizes:
+                repeat = True
+                for kw in call.keywords:
+                    if kw.arg == "repeat":
+                        rep_val = _ast_to_value(kw.value, local_vars, active_constants)
+                        if isinstance(rep_val, bool):
+                            repeat = rep_val
+                builder_adjust[var_name] = BuilderAdjust(sizes=sizes, repeat=repeat)
 
 
 def build_keyboard_from_builder(
     b_name: str,
     builders: dict[str, list[Button]],
-    builder_adjust: dict[str, int],
+    builder_adjust: dict[str, BuilderAdjust],
     builder_types: dict[str, str],
     kb_name: str,
     filepath: Path | str,
     lineno: int,
 ) -> Keyboard | None:
-    """Constructs a `Keyboard` object from collected builder buttons and `.adjust()` row width."""
+    """Constructs a `Keyboard` object from collected builder buttons and `.adjust()` row layout."""
     if not b_name or b_name not in builders or not builders[b_name]:
         return None
     btn_list = builders[b_name]
-    adj = builder_adjust.get(b_name, len(btn_list))
-    rows = [btn_list[i : i + adj] for i in range(0, len(btn_list), adj)]
+    sizes, repeat = _normalize_adjust(builder_adjust.get(b_name), len(btn_list))
+    rows = _layout_buttons(btn_list, sizes, repeat=repeat)
     if not rows:
         return None
     b_type = builder_types.get(b_name, "inline")
@@ -129,7 +185,7 @@ def build_keyboard_from_builder(
 def resolve_as_markup_call(
     call_node: ast.Call,
     builders: dict[str, list[Button]],
-    builder_adjust: dict[str, int],
+    builder_adjust: dict[str, BuilderAdjust],
     builder_types: dict[str, str],
     parse_button_fn: Callable[[ast.AST, dict[str, Any]], Button | None],
     local_vars: dict[str, Any],
