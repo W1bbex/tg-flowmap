@@ -67,11 +67,3 @@ function getButtonColorClass(btn) {
   if (tLow.includes("скриншот") || tLow.includes("программы") || tLow.includes("звук") || tLow.includes("настройки")) return "style-primary";
   return "";
 }
-
-function getButtonHexColor(btn) {
-  const cls = getButtonColorClass(btn);
-  if (cls === "style-success") return "#31b545";
-  if (cls === "style-danger") return "#df3f40";
-  if (cls === "style-primary") return "#2ea6ff";
-  return "#38bdf8";
-}

@@ -5,7 +5,6 @@
     let startX = 0;
     let startY = 0;
     let showLabels = true;
-    let activeFocusedNode = null;
     let animFrameId = null;
 
     const CARD_W = 320;
@@ -101,6 +100,7 @@
 
     // Pan & Zoom
     viewport.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
       if (animFrameId) {
         cancelAnimationFrame(animFrameId);
         animFrameId = null;
@@ -182,18 +182,9 @@
       const startPos = targetNodeId ? (nodePositions.get(targetNodeId) || { x: 0, y: 0 }) : { x: 0, y: 0 };
       const targetScale = 0.8;
       const targetPanX = window.innerWidth / 2 - (startPos.x + CARD_W / 2) * targetScale;
-      const targetPanY = 60;
+      const targetPanY = 60 - startPos.y * targetScale;
       smoothFlyTo(targetPanX, targetPanY, targetScale, duration);
       if (targetNodeId) {
         highlightCard(targetNodeId);
       }
-    }
-
-    function centerOnHubMenu(duration = 650) {
-      const hubPos = nodePositions.get("cb:menu") || { x: 0, y: 0 };
-      const targetScale = 0.8;
-      const targetPanX = window.innerWidth / 2 - (hubPos.x + CARD_W / 2) * targetScale;
-      const targetPanY = window.innerHeight / 2 - (hubPos.y + 160) * targetScale;
-      smoothFlyTo(targetPanX, targetPanY, targetScale, duration);
-      highlightCard("cb:menu");
     }

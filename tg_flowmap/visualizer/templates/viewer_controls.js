@@ -1,12 +1,26 @@
     mountCards();
     startConnectorRendering();
 
+    function isCardHidden(nodeId) {
+      if (!showOrphans && unvisited.includes(nodeId)) return true;
+      const cardEl = nodeElements.get(nodeId);
+      if (!cardEl) return false;
+      if (cardEl.style && cardEl.style.display === "none") return true;
+      if (typeof window.getComputedStyle === "function") {
+        try {
+          if (window.getComputedStyle(cardEl).display === "none") return true;
+        } catch (_) {}
+      }
+      return false;
+    }
+
     // Search Input
     document.getElementById("search-input").addEventListener("input", (e) => {
       const q = e.target.value.toLowerCase().trim();
       if (!q) return;
 
       for (const [id, node] of Object.entries(rawData.nodes)) {
+        if (isCardHidden(id)) continue;
         const titleMatch = (node.title || "").toLowerCase().includes(q) || id.toLowerCase().includes(q);
         const btnMatch = Boolean(
           node.keyboard &&
@@ -142,6 +156,7 @@
         showOrphans = !showOrphans;
         this.classList.toggle("active", showOrphans);
         world.classList.toggle("hide-orphans", !showOrphans);
+        applyFilter(currentFilterType, false);
         renderConnectors();
       });
     }
@@ -151,19 +166,23 @@
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const [id, pos] of nodePositions.entries()) {
         if (!showOrphans && unvisited.includes(id)) continue;
+        const cardEl = nodeElements.get(id);
+        const cardH = (cardEl && cardEl.offsetHeight) || CARD_H;
         minX = Math.min(minX, pos.x);
         minY = Math.min(minY, pos.y);
         maxX = Math.max(maxX, pos.x + CARD_W);
-        maxY = Math.max(maxY, pos.y + CARD_H);
+        maxY = Math.max(maxY, pos.y + cardH);
       }
       if (!isFinite(minX)) {
         minX = 0; minY = 0; maxX = 1200; maxY = 800;
       }
       const worldW = maxX - minX + 240;
       const worldH = maxY - minY + 240;
-      const targetScale = Math.min(1.0, Math.max(0.015, Math.min(window.innerWidth / worldW, window.innerHeight / worldH)));
-      const targetPanX = (window.innerWidth - (maxX + minX) * targetScale) / 2;
-      const targetPanY = 40;
+      const viewW = (viewport && viewport.clientWidth) || window.innerWidth;
+      const viewH = (viewport && viewport.clientHeight) || window.innerHeight;
+      const targetScale = Math.min(1.0, Math.max(0.015, Math.min(viewW / worldW, viewH / worldH)));
+      const targetPanX = (viewW - (maxX + minX) * targetScale) / 2;
+      const targetPanY = (viewH - (maxY + minY) * targetScale) / 2;
       smoothFlyTo(targetPanX, targetPanY, targetScale, duration);
     }
 

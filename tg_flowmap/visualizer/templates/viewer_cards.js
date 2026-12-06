@@ -220,9 +220,15 @@
       };
 
       handle.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        if (animFrameId) {
+          cancelAnimationFrame(animFrameId);
+          animFrameId = null;
+        }
         dragStartX = e.clientX;
         dragStartY = e.clientY;
         const pos = nodePositions.get(nodeId);
+        if (!pos) return;
         cardStartX = pos.x;
         cardStartY = pos.y;
         e.stopPropagation();
@@ -237,7 +243,9 @@
         createCard(nodeId, node);
       }
 
-      refineTreeWithDomHeights(rootId);
+      for (const fRoot of forestRoots) {
+        refineTreeWithDomHeights(fRoot);
+      }
       const realCmdMaxY = refineDeckWithDomHeights(cmdLayout, "zone-commands");
       const realUtilMaxY = refineDeckWithDomHeights(utilLayout, "zone-popups");
       const realRemStartY = Math.max(realCmdMaxY, realUtilMaxY) + 100;

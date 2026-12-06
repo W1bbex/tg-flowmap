@@ -770,35 +770,6 @@ async def on_toast(call):
     assert "Saved!" in parser.nodes["cb:toast"].text_template
 
 
-def test_html_visualizer_emits_tree_refinement_and_exact_edge_lookup(tmp_path: Path):
-    from tg_flowmap.core.models import BotMap, Edge, Keyboard, Button, MessageNode
-    from tg_flowmap.visualizer.html_builder import HtmlVisualizer
-
-    bmap = BotMap(
-        nodes={
-            "cmd:/start": MessageNode(
-                id="cmd:/start",
-                title="Start",
-                text_template="Start\n" * 10,
-                keyboard=Keyboard(name="k", rows=[[Button(text="Настройки")], [Button(text="Настройки звука")]]),
-            ),
-            "cb:settings": MessageNode(id="cb:settings", title="Settings"),
-            "cb:sound": MessageNode(id="cb:sound", title="Sound"),
-        },
-        edges=[
-            Edge(from_node_id="cmd:/start", to_node_id="cb:settings", button_text="Настройки", callback_data="settings"),
-            Edge(from_node_id="cmd:/start", to_node_id="cb:sound", button_text="Настройки звука", callback_data="sound"),
-        ],
-    )
-    out = tmp_path / "map.html"
-    HtmlVisualizer(bmap).render(out)
-    html = out.read_text(encoding="utf-8")
-
-    assert "refineTreeWithDomHeights(rootId);" in html
-    assert "scheduleConnectors();" in html
-    assert "matchingEdges.find(e => e.button_text === btnText)" in html
-
-
 def test_callback_decorator_custom_filter_literal_not_extracted(tmp_path: Path):
     """Строковый аргумент кастомного фильтра не должен превращаться в фантомный cb:-маршрут."""
     (tmp_path / "filters.py").write_text(

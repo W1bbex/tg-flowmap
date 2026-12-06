@@ -297,12 +297,16 @@
       }
     }
 
-    // 4. Place Main Tree
-    if (rootId) {
-      placeTreeNode(rootId, 0, 0);
+    // 4. Place Main Tree Forest
+    const FOREST_GAP_X = 140;
+    let cursorX = 0;
+    for (let i = 0; i < forestRoots.length; i++) {
+      const fRoot = forestRoots[i];
+      if (i > 0) cursorX += FOREST_GAP_X;
+      placeTreeNode(fRoot, cursorX, 0);
+      cursorX += computeSubtreeWidth(fRoot);
     }
-
-    const mainTreeWidth = rootId ? computeSubtreeWidth(rootId) : 0;
+    const mainTreeWidth = cursorX;
 
     function layoutDeck(nodeIds, cols, startX, startY, colGap = 60, rowGap = 50) {
       if (!nodeIds || nodeIds.length === 0) {
