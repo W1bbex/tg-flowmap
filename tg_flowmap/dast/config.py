@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from tg_flowmap.core.fs_utils import atomic_write_text
+
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_DANGER_WORDS = [
@@ -180,8 +182,10 @@ class Config:
 
     def save(self, path: Path | None = None) -> None:
         path = Path(path or self.config_path)
-        path.write_text(
-            json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        atomic_write_text(
+            path,
+            json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
         )
 
 
@@ -236,7 +240,11 @@ def load_config(path: Path | str | None = None) -> Config:
     if not isinstance(data, dict):
         raise ValueError("Конфиг должен быть JSON-объектом")
     known = {f.name for f in fields(Config)}
-    payload = {k: v for k, v in data.items() if k in known}
+    nullable_fields = {"custom_output_dir"}
+    payload = {
+        k: v for k, v in data.items()
+        if k in known and (v is not None or k in nullable_fields)
+    }
     cfg = Config(**payload)
     cfg.root = path.parent
     return cfg

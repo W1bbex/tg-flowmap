@@ -204,3 +204,52 @@ def test_safe_href_implicit_https_and_javascript_block():
 
     assert _safe_href("t.me/my_bot", allow_implicit_https=True) == "https://t.me/my_bot"
     assert _safe_href("javascript:alert(1)", allow_implicit_https=True) == "#"
+
+
+def test_render_map_html_single_pass_placeholder_replacement():
+    from tg_flowmap.dast.map_render import _render_map_html
+
+    rendered = _render_map_html(
+        "@bot___ESCAPED_DATA__",
+        [{"id": "s0", "label": "Start"}],
+        [],
+    )
+    assert "<title>Карта экранов бота @bot___ESCAPED_DATA__</title>" in rendered
+
+
+def test_markdown_report_escapes_pipe_in_blocked_reason():
+    from tg_flowmap.dast.config import Config
+    from tg_flowmap.dast.report_formatters import format_report_markdown
+
+    md_report = format_report_markdown(
+        bot="@test",
+        screens=[{"id": 1, "screen_id": "s0", "depth_min": 0, "requires_input": False}],
+        transitions=[],
+        routes=[],
+        buttons=[
+            {
+                "screen_id": "s0",
+                "row": 0,
+                "col": 0,
+                "label": "Pay|Buy",
+                "button_type": "callback",
+                "callback_hex": "706179",
+                "blocked_reason": "blocked_pattern:pay|buy",
+                "style_bg_primary": 0,
+                "style_bg_success": 0,
+                "style_bg_danger": 0,
+                "style_icon_id": None,
+                "style_requires_password": 0,
+            }
+        ],
+        texts={"s0": "Main"},
+        metrics={},
+        actions_total=0,
+        starts_total=1,
+        premium_by_screen={},
+        versions_by_screen={},
+        media_by_screen={},
+        price_re=Config().compiled_price(),
+    )
+    assert "BLOCKED: blocked_pattern:pay\\|buy" in md_report
+

@@ -6,6 +6,7 @@ from collections import defaultdict
 import html
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from tg_flowmap.core.fs_utils import atomic_write_text
@@ -106,12 +107,13 @@ def _render_map_html(bot: str, nodes: list[dict], edges: list[dict]) -> str:
     safe_bot = html.escape(bot)
     escaped_data = _escape_js_json({"nodes": nodes, "edges": edges, "bot": bot})
     template = _TEMPLATE_PATH.read_text(encoding="utf-8")
-    return (
-        template
-        .replace("__BOT_TITLE__", safe_bot)
-        .replace("__BOT_HEADING__", safe_bot)
-        .replace("__ESCAPED_DATA__", escaped_data)
-    )
+    replacements = {
+        "__BOT_TITLE__": safe_bot,
+        "__BOT_HEADING__": safe_bot,
+        "__ESCAPED_DATA__": escaped_data,
+    }
+    pattern = re.compile("|".join(re.escape(key) for key in replacements))
+    return pattern.sub(lambda match: replacements[match.group(0)], template)
 
 
 def _render_map_svg(bot: str, nodes: list[dict], edges: list[dict]) -> str:

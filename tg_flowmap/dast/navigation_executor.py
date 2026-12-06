@@ -138,12 +138,16 @@ class NavigationExecutor:
             except Exception:
                 pass
 
+        raw_row = d.get("row")
+        raw_col = d.get("col")
+        raw_label = d.get("label")
+        raw_type = d.get("button_type")
         style = d.get("style", {}) if isinstance(d.get("style"), dict) else {}
         return ButtonRef(
-            row=int(d.get("row", 0)),
-            col=int(d.get("col", 0)),
-            label=str(d.get("label", "")),
-            button_type=str(d.get("button_type", "callback")),
+            row=int(raw_row) if raw_row is not None else 0,
+            col=int(raw_col) if raw_col is not None else 0,
+            label="" if raw_label is None else str(raw_label),
+            button_type="callback" if raw_type is None else str(raw_type),
             callback_data=cb_data,
             url=d.get("url"),
             custom_emoji_id=d.get("custom_emoji_id"),
@@ -155,5 +159,9 @@ class NavigationExecutor:
             style_bg_success=bool(style.get("bg_success", d.get("style_bg_success", False))),
             style_bg_danger=bool(style.get("bg_danger", d.get("style_bg_danger", False))),
             style_icon_id=style.get("icon_document_id", d.get("style_icon_id")),
-            requires_password=bool(style.get("requires_password", d.get("style_requires_password", False))),
+            requires_password=bool(
+                d.get("requires_password")
+                or style.get("requires_password")
+                or d.get("style_requires_password", False)
+            ),
         )

@@ -241,7 +241,12 @@ def _format_screen_section(
             "|---|---|---|---|---|---|---|",
         ])
         for b in sorted(buttons, key=lambda x: (x["row"], x["col"])):
-            status = "OK" if not b["blocked_reason"] else f"BLOCKED: {b['blocked_reason']}"
+            safe_reason = (
+                str(b["blocked_reason"]).replace("|", "\\|").replace("\n", " ")
+                if b["blocked_reason"]
+                else ""
+            )
+            status = "OK" if not b["blocked_reason"] else f"BLOCKED: {safe_reason}"
             hexv = (b["callback_hex"] or "")[:24]
             safe_label = str(b["label"] or "").replace("|", "\\|").replace("\n", " ")
             lines.append(

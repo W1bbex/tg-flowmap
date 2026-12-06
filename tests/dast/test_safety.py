@@ -218,3 +218,13 @@ def test_safety_bitcoin_legacy_base58_strict():
 
     invalid_with_o = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNO"
     assert btc_regex.search(invalid_with_o) is None
+
+
+def test_safety_is_back_matches_arrow_emoji_with_variation_selector():
+    sf = make_safety()
+    assert sf.is_back("⬅️") is True
+    assert sf.is_back("⬅️ Menu") is True
+    assert sf.is_back("◀ Назад") is True
+    assert sf.is_back("←") is True
+    assert sf.is_back("Feedback") is False
+
