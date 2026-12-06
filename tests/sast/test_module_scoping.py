@@ -150,3 +150,108 @@ def keyboard():
     buttons = parser.keyboards["keyboard"].all_buttons()
     assert [button.callback_data for button in buttons] == ["user"]
 
+
+def test_same_stem_subdirectories_do_not_collide_or_leak_constants(tmp_path: Path):
+    admin_dir = tmp_path / "admin"
+    user_dir = tmp_path / "user"
+    admin_dir.mkdir()
+    user_dir.mkdir()
+
+    admin_file = admin_dir / "handlers.py"
+    user_file = user_dir / "handlers.py"
+    admin_file.write_text(
+        """
+TITLE = "Admin Panel"
+
+def menu_kb():
+    return {"inline_keyboard": [[{"text": TITLE, "callback_data": "admin:open"}]]}
+
+@router.callback_query(F.data == "admin_open")
+async def on_admin(call):
+    await call.message.answer("Admin", reply_markup=menu_kb())
+""",
+        encoding="utf-8",
+    )
+    user_file.write_text(
+        """
+TITLE = "User Panel"
+
+def menu_kb():
+    return {"inline_keyboard": [[{"text": TITLE, "callback_data": "user:open"}]]}
+
+@router.callback_query(F.data == "user_open")
+async def on_user(call):
+    await call.message.answer("User", reply_markup=menu_kb())
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    admin_kb = parser.get_keyboard("menu_kb", admin_file)
+    user_kb = parser.get_keyboard("menu_kb", user_file)
+    assert admin_kb is not None and admin_kb.rows[0][0].text == "Admin Panel"
+    assert admin_kb.rows[0][0].callback_data == "admin:open"
+    assert user_kb is not None and user_kb.rows[0][0].text == "User Panel"
+    assert user_kb.rows[0][0].callback_data == "user:open"
+
+    assert parser.get_keyboard("handlers.menu_kb") is None
+    assert parser.get_keyboard("handlers.menu_kb", admin_file) is None
+
+    dotted_admin = parser.get_keyboard("admin.handlers.menu_kb")
+    dotted_user = parser.get_keyboard("user.handlers.menu_kb")
+    assert dotted_admin is admin_kb
+    assert dotted_user is user_kb
+
+
+def test_anonymous_inline_keyboards_same_line_across_modules_do_not_collide(tmp_path: Path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    mod_a = tmp_path / "hub.py"
+    mod_b = tmp_path / "other.py"
+    shared_template = """from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+@router.callback_query(F.data == "{cb}")
+async def h(call):
+    await call.message.answer("Body", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Go", callback_data="{next_cb}")]]))
+"""
+    mod_a.write_text(shared_template.format(cb="menu", next_cb="a_next"), encoding="utf-8")
+    mod_b.write_text(shared_template.format(cb="item_close", next_cb="b_next"), encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert parser.nodes["cb:menu"].keyboard is not None
+    assert parser.nodes["cb:item_close"].keyboard is not None
+    assert parser.nodes["cb:menu"].keyboard.name != parser.nodes["cb:item_close"].keyboard.name
+
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    assert not any(i.issue_type == "duplicate_screen" for i in bot_map.issues)
+
+
+def test_nested_attribute_reply_markup_resolves_class_keyboard(tmp_path: Path):
+    bot_file = tmp_path / "nested_kb.py"
+    bot_file.write_text(
+        """
+class kb:
+    MENU = {"inline_keyboard": [[{"text": "Go", "callback_data": "go"}]]}
+
+class View:
+    def __init__(self):
+        self.kb = kb
+
+    @router.callback_query(F.data == "open")
+    async def show(self, call):
+        await call.message.answer("Hi", reply_markup=self.kb.MENU)
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_file(bot_file)
+
+    node = parser.nodes["cb:open"]
+    assert node.keyboard is not None
+    assert node.keyboard.all_buttons()[0].callback_data == "go"
+
+

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -50,6 +51,11 @@ def _looks_like_chat_id(val: str) -> bool:
         return True
     digits = s[1:] if s.startswith("-") else s
     return bool(digits) and digits.isascii() and digits.isdigit()
+
+
+def _scoped_inline_kb_name(prefix: str, filepath: Path, lineno: int) -> str:
+    file_hash = hashlib.sha1(str(filepath).encode("utf-8")).hexdigest()[:6]
+    return f"{prefix}_{filepath.stem}_{file_hash}_{lineno}"
 
 
 def _is_toast_call(subnode: ast.Call, func_low: str) -> bool:
@@ -141,7 +147,12 @@ class DispatchParserMixin:
         for node_val in state.local_body_nodes[var_id]:
             if not isinstance(node_val, ast.Call):
                 parsed_inline = self._parse_keyboard_expr(
-                    node_val, f"{var_id}_{lineno}", filepath, lineno, state.local_body_nodes, state.list_mutations
+                    node_val,
+                    _scoped_inline_kb_name(var_id, filepath, lineno),
+                    filepath,
+                    lineno,
+                    state.local_body_nodes,
+                    state.list_mutations,
                 )
                 if parsed_inline and not inline_kb:
                     inline_kb = parsed_inline
@@ -159,7 +170,7 @@ class DispatchParserMixin:
                     parse_button_fn=self._parse_button_element,
                     local_vars=state.local_body_vars,
                     active_constants=active_constants,
-                    kb_name=f"inline_{filepath.stem}_{lineno}",
+                    kb_name=_scoped_inline_kb_name("inline", filepath, lineno),
                     filepath=filepath,
                     lineno=lineno,
                 )
@@ -171,7 +182,12 @@ class DispatchParserMixin:
                     kb_name = self._specialize_keyboard_call(node_val, lookup_name, state.local_body_vars, filepath)
             elif any(k in c_func.lower() for k in ("markup", "keyboard")):
                 parsed_inline = self._parse_keyboard_expr(
-                    node_val, f"{var_id}_{lineno}", filepath, lineno, state.local_body_nodes, state.list_mutations
+                    node_val,
+                    _scoped_inline_kb_name(var_id, filepath, lineno),
+                    filepath,
+                    lineno,
+                    state.local_body_nodes,
+                    state.list_mutations,
                 )
                 if parsed_inline and not inline_kb:
                     inline_kb = parsed_inline
@@ -202,7 +218,7 @@ class DispatchParserMixin:
                 parse_button_fn=self._parse_button_element,
                 local_vars=state.local_body_vars,
                 active_constants=active_constants,
-                kb_name=f"inline_{lineno}",
+                kb_name=_scoped_inline_kb_name("inline", filepath, lineno),
                 filepath=filepath,
                 lineno=lineno,
             )
@@ -213,7 +229,12 @@ class DispatchParserMixin:
 
         if any(k in c_func.lower() for k in ("markup", "keyboard")):
             parsed_inline = self._parse_keyboard_expr(
-                call_val, f"inline_{lineno}", filepath, lineno, state.local_body_nodes, state.list_mutations
+                call_val,
+                _scoped_inline_kb_name("inline", filepath, lineno),
+                filepath,
+                lineno,
+                state.local_body_nodes,
+                state.list_mutations,
             )
             return None, parsed_inline
 
@@ -230,7 +251,7 @@ class DispatchParserMixin:
         if isinstance(markup_node, ast.Dict):
             parsed = self._parse_keyboard_expr(
                 markup_node,
-                f"inline_{filepath.stem}_{lineno}",
+                _scoped_inline_kb_name("inline", filepath, lineno),
                 filepath,
                 lineno,
                 state.local_body_nodes,
@@ -241,10 +262,18 @@ class DispatchParserMixin:
             return self._resolve_name_markup(markup_node.id, lineno, filepath, state, active_constants)
         if isinstance(markup_node, ast.Attribute):
             attr_name = markup_node.attr
-            val_obj = getattr(markup_node.value, "id", "")
-            full_name = f"{val_obj}.{attr_name}" if val_obj else attr_name
-            resolved = full_name if self.get_keyboard(full_name, filepath) is not None else attr_name
-            return resolved, None
+            full_name = extract_receiver_name(markup_node) or attr_name
+            if full_name in state.local_body_nodes:
+                return self._resolve_name_markup(full_name, lineno, filepath, state, active_constants)
+            parts = full_name.split(".")
+            candidates = [full_name]
+            if len(parts) > 2:
+                candidates.append(".".join(parts[-2:]))
+            candidates.append(attr_name)
+            for cand in candidates:
+                if self.get_keyboard(cand, filepath) is not None:
+                    return cand, None
+            return attr_name, None
         if isinstance(markup_node, ast.Call):
             return self._resolve_call_markup(markup_node, lineno, filepath, state, active_constants)
         return None, None

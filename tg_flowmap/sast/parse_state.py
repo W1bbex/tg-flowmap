@@ -12,6 +12,7 @@ class AstParseState:
     """Mutable traversal state collected across an `AstParser` run."""
 
     module_keyboards: Dict[str, Dict[str, Keyboard]] = field(default_factory=dict)
+    stem_to_files: Dict[str, Set[str]] = field(default_factory=dict)
     keyboard_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
     keyboard_param_defaults: Dict[str, List[Tuple[str, Optional[str]]]] = field(default_factory=dict)
     module_param_defaults: Dict[str, Dict[str, List[Tuple[str, Optional[str]]]]] = field(default_factory=dict)

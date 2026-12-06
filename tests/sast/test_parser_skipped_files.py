@@ -41,3 +41,33 @@ def test_parse_file_captures_syntax_error(tmp_path: Path):
 
     assert len(parser.skipped_files) == 1
     assert "SyntaxError" in parser.skipped_files[0][1]
+
+
+def test_parse_dir_skips_pass2_for_files_failing_pass1b(tmp_path: Path, monkeypatch):
+    bad_file = tmp_path / "bad_kb.py"
+    good_file = tmp_path / "good_kb.py"
+    bad_file.write_text(
+        '@router.callback_query(F.data == "bad_route")\nasync def h_bad(call): await call.message.answer("Bad")\n',
+        encoding="utf-8",
+    )
+    good_file.write_text(
+        '@router.callback_query(F.data == "good_route")\nasync def h_good(call): await call.message.answer("Good")\n',
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    orig_extract_keyboards = parser._extract_keyboards
+
+    def flaky_extract_keyboards(tree, filepath):
+        if filepath == bad_file:
+            raise RuntimeError("boom in pass 1b")
+        return orig_extract_keyboards(tree, filepath)
+
+    monkeypatch.setattr(parser, "_extract_keyboards", flaky_extract_keyboards)
+    parser.parse_dir(tmp_path)
+
+    assert "cb:bad_route" not in parser.nodes
+    assert "cb:good_route" in parser.nodes
+    assert bad_file in {p for p, _ in parser.skipped_files}
+    assert bad_file not in parser.parsed_files
+    assert good_file in parser.parsed_files

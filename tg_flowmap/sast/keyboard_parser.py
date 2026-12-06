@@ -46,18 +46,16 @@ class KeyboardParserMixin:
         kb: Keyboard,
         class_name: Optional[str] = None,
     ) -> None:
-        stem = filepath.stem
-        mod_dict = self.state.module_keyboards.setdefault(stem, {})
-        file_dict = self.state.module_keyboards.setdefault(str(filepath), {})
-        mod_dict[name] = kb
+        file_str = str(filepath)
+        self.state.stem_to_files.setdefault(filepath.stem, set()).add(file_str)
+        file_dict = self.state.module_keyboards.setdefault(file_str, {})
         file_dict[name] = kb
         if class_name:
             qualified = f"{class_name}.{name}"
-            mod_dict[qualified] = kb
             file_dict[qualified] = kb
             dict.__setitem__(self.keyboards, qualified, kb)
 
-        self.state.keyboard_source_modules.setdefault(name, set()).add(str(filepath))
+        self.state.keyboard_source_modules.setdefault(name, set()).add(file_str)
         if not dict.__contains__(self.keyboards, name):
             dict.__setitem__(self.keyboards, name, kb)
 
@@ -83,8 +81,9 @@ class KeyboardParserMixin:
     def _extract_keyboards(self, tree: ast.AST, filepath: Path) -> None:
         """Finds functions, class methods, or module assignments constructing Telegram keyboards."""
         self.state.current_filepath = filepath
-        self.state.module_keyboards.setdefault(filepath.stem, {})
-        self.state.module_keyboards.setdefault(str(filepath), {})
+        file_str = str(filepath)
+        self.state.stem_to_files.setdefault(filepath.stem, set()).add(file_str)
+        self.state.module_keyboards.setdefault(file_str, {})
 
         for node in getattr(tree, "body", []):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -576,6 +575,7 @@ class KeyboardParserMixin:
         if target_file is None or spec_name not in self.keyboards:
             self.keyboards[spec_name] = spec_kb
         if target_file is not None:
-            self.state.module_keyboards.setdefault(target_file.stem, {})[spec_name] = spec_kb
-            self.state.module_keyboards.setdefault(str(target_file), {})[spec_name] = spec_kb
+            file_str = str(target_file)
+            self.state.stem_to_files.setdefault(target_file.stem, set()).add(file_str)
+            self.state.module_keyboards.setdefault(file_str, {})[spec_name] = spec_kb
         return spec_name
