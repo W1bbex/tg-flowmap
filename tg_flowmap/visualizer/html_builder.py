@@ -7,7 +7,9 @@ from tg_flowmap.core.fs_utils import atomic_write_text
 from tg_flowmap.core.models import BotMap
 
 _SCRIPT_TEMPLATES = (
+    "viewer_format.js",
     "viewer_core.js",
+    "viewer_layout.js",
     "viewer_cards.js",
     "viewer_edges.js",
     "viewer_controls.js",
