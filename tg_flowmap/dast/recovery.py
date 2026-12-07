@@ -104,6 +104,8 @@ class RecoveryService:
 
     def _prepare_back_button(self):
         ctx = self.ctx
+        if ctx.current_screen_id is None:
+            return None, None
         cur_buttons = ctx.state.buttons_for_screen(ctx.bot, ctx.current_screen_id)
         back_btn = ctx.safety.find_back_button(cur_buttons)
         if back_btn is None:

@@ -40,7 +40,7 @@ jobs:
 
     - name: Run test suite
       run: |
-        pytest -v --cov=tg_flowmap --junitxml=junit.xml
+        pytest -v --cov=tg_flowmap --cov-fail-under=85 --junitxml=junit.xml
 
     - name: Update test badge in Gist
       if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
