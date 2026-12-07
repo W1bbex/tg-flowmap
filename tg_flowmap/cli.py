@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -31,12 +33,23 @@ def _load_sast_emojis(
     if token:
         from tg_flowmap.sast.emoji import fetch_custom_emojis
 
-        bot_map.custom_emojis = fetch_custom_emojis(token, parser.custom_emoji_ids)
+        try:
+            bot_map.custom_emojis = fetch_custom_emojis(token, parser.custom_emoji_ids)
+        except OSError as exc:
+            print(f"⚠️ Предупреждение: не удалось загрузить кэш эмодзи ({exc}), отчёт сохранён без них.", file=sys.stderr)
         return
 
     from tg_flowmap.sast.emoji import get_default_cache_dir, load_cached_emoji
 
-    cache_dir = get_default_cache_dir()
+    try:
+        cache_dir = get_default_cache_dir()
+    except OSError as exc:
+        print(f"⚠️ Предупреждение: кэш эмодзи недоступен ({exc}), отчёт сохранён без него.", file=sys.stderr)
+        return
+    if cache_dir is None:
+        print("⚠️ Предупреждение: кэш эмодзи недоступен, отчёт сохранён без него.", file=sys.stderr)
+        return
+
     cached = {}
     for eid in parser.custom_emoji_ids:
         data_url = load_cached_emoji(eid, cache_dir)
@@ -44,6 +57,36 @@ def _load_sast_emojis(
             cached[eid] = data_url
     if cached:
         bot_map.custom_emojis = cached
+
+
+def resolve_sast_output_stem(target_path: Path, out_dir: Path) -> tuple[str, bool]:
+    """Resolves output artifact stem while avoiding silent cross-project overwrites."""
+    resolved_target = str(target_path.resolve())
+    base_stem = (target_path.stem if target_path.is_file() else target_path.resolve().name) or "report"
+
+    def _conflicts(stem: str) -> bool:
+        data_file = out_dir / f"{stem}_data.json"
+        if not data_file.is_file():
+            return False
+        try:
+            payload = json.loads(data_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        prev_src = payload.get("source_path") if isinstance(payload, dict) else None
+        return isinstance(prev_src, str) and bool(prev_src) and prev_src != resolved_target
+
+    if not _conflicts(base_stem):
+        return base_stem, False
+
+    parent_raw = target_path.resolve().parent.name
+    parent_slug = re.sub(r"[^a-zA-Z0-9_-]", "_", parent_raw).strip("_")
+    if parent_slug and parent_slug != base_stem:
+        parent_stem = f"{parent_slug}_{base_stem}"
+        if not _conflicts(parent_stem):
+            return parent_stem, True
+
+    short_hash = hashlib.sha1(resolved_target.encode("utf-8")).hexdigest()[:6]
+    return f"{base_stem}_{short_hash}", True
 
 
 def _print_sast_summary(parser: AstParser, bot_map: BotMap, target_path: Path) -> None:
@@ -95,7 +138,9 @@ def _write_sast_outputs(
         print(f"📊 Интерактивная карта сохранена: {output_html.resolve()}")
 
     if output_json:
-        atomic_write_text(output_json, json.dumps(bot_map.to_dict(), ensure_ascii=False, indent=2))
+        payload = bot_map.to_dict()
+        payload["source_path"] = str(target_path.resolve())
+        atomic_write_text(output_json, json.dumps(payload, ensure_ascii=False, indent=2))
         print(f"📦 JSON-структура сохранена: {output_json.resolve()}")
 
 
@@ -129,6 +174,10 @@ def run_analysis(
         for sp, err in parser.skipped_files:
             print(f"   - {sp.name}: {err}", file=sys.stderr)
 
+    no_python_sources = not parser.parsed_files and not parser.skipped_files and not parser.nodes
+    if no_python_sources:
+        print(f"⚠️ Предупреждение: в {target_path} не найдено Python-файлов (.py) для анализа.", file=sys.stderr)
+
     analyzer = GraphAnalyzer(
         parser.nodes,
         parser.keyboards,
@@ -150,7 +199,7 @@ def run_analysis(
         or (stats.get("dead_ends", 0) > 0)
         or (stats.get("broken_emojis", 0) > 0)
     )
-    if strict and (has_errors or parser.skipped_files):
+    if strict and (has_errors or parser.skipped_files or no_python_sources):
         print("\n[STRICT MODE] Обнаружены критические ошибки! Выход с кодом 1.")
         return 1
 
@@ -325,7 +374,9 @@ def main() -> None:
     if args.subcommand in ("sast", "code", "scan"):
         target = Path(args.target)
         out_dir = Path(getattr(args, "output_dir", "output"))
-        stem = (target.stem if target.is_file() else target.resolve().name) or "report"
+        stem, collision_renamed = resolve_sast_output_stem(target, out_dir)
+        if collision_renamed:
+            print(f"ℹ️ Обнаружен отчёт другого исходника в {out_dir}; артефакты сохранены с префиксом '{stem}'.")
         exit_code = run_analysis(
             target_path=target,
             output_md=out_dir / f"{stem}_report.md",

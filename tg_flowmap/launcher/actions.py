@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from tg_flowmap import __version__
-from tg_flowmap.cli import run_analysis, run_compare, run_dast_scan
+from tg_flowmap.cli import resolve_sast_output_stem, run_analysis, run_compare, run_dast_scan
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.launcher.config_wizard import (
@@ -48,8 +48,14 @@ def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
             print(f"[ERROR] {err_msg}")
         return 1
 
-    bot_name = (target_path.stem if target_path.is_file() else target_path.resolve().name) or "bot"
     target_out_dir = output_dir or get_output_dir()
+    bot_name, collision_renamed = resolve_sast_output_stem(target_path, target_out_dir)
+    if collision_renamed:
+        info_msg = f"ℹ️ В {target_out_dir} уже есть отчёт другого проекта; имя изменено на '{bot_name}'."
+        if HAS_RICH_UI:
+            console.print(f"[yellow]{info_msg}[/yellow]")
+        else:
+            print(info_msg)
 
     output_html = target_out_dir / f"{bot_name}_map.html"
     output_md = target_out_dir / f"{bot_name}_report.md"
@@ -67,7 +73,10 @@ def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
         from tg_flowmap.sast.emoji import get_default_cache_dir, load_cached_emoji
 
         cache_dir = get_default_cache_dir()
-        uncached_emoji_ids = [eid for eid in parser.custom_emoji_ids if not load_cached_emoji(eid, cache_dir)]
+        if cache_dir is None:
+            uncached_emoji_ids = list(parser.custom_emoji_ids)
+        else:
+            uncached_emoji_ids = [eid for eid in parser.custom_emoji_ids if not load_cached_emoji(eid, cache_dir)]
 
     if uncached_emoji_ids and not bot_token and sys.stdin.isatty():
         msg = f"✨ В коде обнаружено {len(uncached_emoji_ids)} некэшированных Telegram Premium эмодзи."

@@ -25,9 +25,10 @@ def _mime_for_ext(ext: str) -> str:
     return f"image/{ext.lstrip('.')}"
 
 
-def get_default_cache_dir() -> Path:
+def get_default_cache_dir() -> Optional[Path]:
     """Returns local project cache directory for downloaded emojis,
     falling back to user home cache if project directory is read-only or in site-packages.
+    Returns None if neither directory is writable.
     """
     local_dir = Path(__file__).resolve().parent.parent / ".cache" / "emojis"
     is_site_packages = any(p in str(local_dir).lower() for p in ("site-packages", "dist-packages"))
@@ -39,8 +40,12 @@ def get_default_cache_dir() -> Path:
             pass
 
     home_cache = Path.home() / ".cache" / "tg_flowmap" / "emojis"
-    home_cache.mkdir(parents=True, exist_ok=True)
-    return home_cache
+    try:
+        home_cache.mkdir(parents=True, exist_ok=True)
+        return home_cache
+    except (PermissionError, OSError) as exc:
+        logger.warning("Emoji cache directory %s is unavailable: %s", home_cache, exc)
+        return None
 
 
 def load_cached_emoji(emoji_id: str, cache_dir: Path) -> Optional[str]:
@@ -63,7 +68,7 @@ def load_cached_emoji(emoji_id: str, cache_dir: Path) -> Optional[str]:
 def _download_sticker_asset(
     token: str,
     sticker: dict[str, Any],
-    cache_path: Path,
+    cache_path: Optional[Path],
     ctx: ssl.SSLContext,
     timeout: float,
 ) -> tuple[str, str] | None:
@@ -94,9 +99,13 @@ def _download_sticker_asset(
         raw_bytes = dl_resp.read()
 
     ext = Path(file_path_str).suffix.lower() or ".webp"
-    safe_id = re.sub(r"[^0-9a-zA-Z_-]", "", custom_id) or "emoji"
-    target_file = cache_path / f"{safe_id}{ext}"
-    atomic_write_bytes(target_file, raw_bytes)
+    if cache_path is not None:
+        safe_id = re.sub(r"[^0-9a-zA-Z_-]", "", custom_id) or "emoji"
+        target_file = cache_path / f"{safe_id}{ext}"
+        try:
+            atomic_write_bytes(target_file, raw_bytes)
+        except OSError as exc:
+            logger.warning("Failed to cache custom emoji %s in %s: %s", custom_id, target_file, exc)
 
     mime = _mime_for_ext(ext)
     b64 = base64.b64encode(raw_bytes).decode("ascii")
@@ -106,7 +115,7 @@ def _download_sticker_asset(
 def _fetch_sticker_batch(
     token: str,
     batch: list[str],
-    cache_path: Path,
+    cache_path: Optional[Path],
     ctx: ssl.SSLContext,
     timeout: float,
 ) -> Dict[str, str]:
@@ -154,8 +163,13 @@ def fetch_custom_emojis(
     if not clean_token or not emoji_ids:
         return {}
 
-    cache_path = cache_dir or get_default_cache_dir()
-    cache_path.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir if cache_dir is not None else get_default_cache_dir()
+    if cache_path is not None:
+        try:
+            cache_path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.warning("Emoji cache directory %s is not writable: %s", cache_path, exc)
+            cache_path = None
 
     result_map: Dict[str, str] = {}
     missing_ids: set[str] = set()
@@ -163,7 +177,7 @@ def fetch_custom_emojis(
         eid_str = str(eid).strip()
         if not eid_str:
             continue
-        data_url = load_cached_emoji(eid_str, cache_path)
+        data_url = load_cached_emoji(eid_str, cache_path) if cache_path is not None else None
         if data_url:
             result_map[eid_str] = data_url
         else:

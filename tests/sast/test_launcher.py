@@ -366,3 +366,43 @@ def test_launcher_ui_and_actions_importable(tmp_path: Path):
     assert is_telethon_configured(cfg_path) is True
     assert {"sast", "dast", "compare"}.issubset(RESERVED_CLI_COMMANDS)
 
+
+def test_sast_output_stem_prevents_silent_cross_project_overwrite(tmp_path: Path):
+    from tg_flowmap.cli import main as cli_main
+
+    proj_a = tmp_path / "project_a"
+    proj_b = tmp_path / "project_b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    bot_a = proj_a / "bot.py"
+    bot_b = proj_b / "bot.py"
+    bot_a.write_text('@dp.message(Command("start"))\nasync def a(m): await m.answer("AlphaBot")\n', encoding="utf-8")
+    bot_b.write_text('@dp.message(Command("start"))\nasync def b(m): await m.answer("BetaBot")\n', encoding="utf-8")
+
+    out_dir = tmp_path / "reports"
+    with patch.object(sys, "argv", ["tg-flowmap", "sast", str(bot_a), "-o", str(out_dir)]):
+        with pytest.raises(SystemExit) as exc_a:
+            cli_main()
+        assert exc_a.value.code == 0
+
+    with patch.object(sys, "argv", ["tg-flowmap", "sast", str(bot_b), "-o", str(out_dir)]):
+        with pytest.raises(SystemExit) as exc_b:
+            cli_main()
+        assert exc_b.value.code == 0
+
+    assert (out_dir / "bot_report.md").is_file()
+    assert (out_dir / "project_b_bot_report.md").is_file()
+    assert "AlphaBot" in (out_dir / "bot_data.json").read_text(encoding="utf-8")
+    assert "BetaBot" in (out_dir / "project_b_bot_data.json").read_text(encoding="utf-8")
+
+    # Re-running the same source updates its own report in place without inventing a third stem
+    bot_a.write_text('@dp.message(Command("start"))\nasync def a(m): await m.answer("AlphaUpdated")\n', encoding="utf-8")
+    with patch.object(sys, "argv", ["tg-flowmap", "sast", str(bot_a), "-o", str(out_dir)]):
+        with pytest.raises(SystemExit) as exc_a2:
+            cli_main()
+        assert exc_a2.value.code == 0
+
+    assert "AlphaUpdated" in (out_dir / "bot_data.json").read_text(encoding="utf-8")
+    assert len(list(out_dir.glob("*_report.md"))) == 2
+
+

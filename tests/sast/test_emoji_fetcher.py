@@ -263,3 +263,49 @@ def test_emoji_rejects_non_ascii_digits_and_supports_jpeg_and_gif(tmp_path: Path
     assert load_cached_emoji("١٢٣", tmp_path) is None
     assert fetch_custom_emojis("test_token", ["²²", "١٢٣"], cache_dir=tmp_path) == {}
 
+
+def test_readonly_cache_dir_returns_none_and_run_analysis_still_succeeds(tmp_path: Path, monkeypatch):
+    import tg_flowmap.sast.emoji as emoji_mod
+    from tg_flowmap.cli import run_analysis
+
+    fake_home = tmp_path / "ro_home"
+    site_pkg_file = tmp_path / "site-packages" / "tg_flowmap" / "sast" / "emoji.py"
+    site_pkg_file.parent.mkdir(parents=True)
+    site_pkg_file.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(emoji_mod, "__file__", str(site_pkg_file))
+
+    real_mkdir = Path.mkdir
+
+    def _deny_mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        if self == fake_home or fake_home in self.parents:
+            raise PermissionError("read-only home cache")
+        return real_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", _deny_mkdir)
+    assert get_default_cache_dir() is None
+
+    bot_file = tmp_path / "emoji_bot.py"
+    bot_file.write_text(
+        '@dp.message(Command("start"))\n'
+        'async def cmd_start(message):\n'
+        '    await message.answer(\'<tg-emoji emoji-id="543210001">⭐</tg-emoji> Привет\')\n',
+        encoding="utf-8",
+    )
+    out_md = tmp_path / "emoji_report.md"
+    out_json = tmp_path / "emoji_data.json"
+    out_html = tmp_path / "emoji_map.html"
+
+    exit_code = run_analysis(
+        target_path=bot_file,
+        output_md=out_md,
+        output_json=out_json,
+        output_html=out_html,
+    )
+    assert exit_code == 0
+    assert out_md.is_file()
+    assert out_json.is_file()
+    assert out_html.is_file()
+
+
