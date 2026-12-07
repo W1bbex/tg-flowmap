@@ -419,16 +419,6 @@ class ScreensRepository:
             (document_id, utcnow(), symbol),
         )
 
-    def add_emoji_occurrence_button(
-        self,
-        bot: str,
-        document_id: str,
-        message_id: int | None,
-        symbol: str | None,
-    ) -> None:
-        with self._db.transaction() as conn:
-            upsert_emoji_in_tx(conn=conn, bot=bot, document_id=document_id, message_id=message_id, symbol=symbol)
-
     def messages_all(self, bot: str) -> list[dict]:
         rows = [
             dict(r)

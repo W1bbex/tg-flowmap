@@ -119,11 +119,6 @@ class State:
     def upsert_emoji_document(self, document_id: str, symbol: str | None) -> None:
         self.screens.upsert_emoji_document(document_id, symbol)
 
-    def add_emoji_occurrence_button(
-        self, bot: str, document_id: str, message_id: int | None, symbol: str | None
-    ) -> None:
-        self.screens.add_emoji_occurrence_button(bot, document_id, message_id, symbol)
-
     def messages_all(self, bot: str) -> list[dict]:
         return self.screens.messages_all(bot)
 
@@ -136,9 +131,6 @@ class State:
     # ------------------------------------------------------------------ buttons & actions
     def button_db_id(self, bot: str, screen_id: str, row: int | None, col: int | None) -> int | None:
         return self.actions.button_db_id(bot, screen_id, row, col)
-
-    def transition_for_button_rowid(self, bot: str, button_rowid: int | None) -> sqlite3.Row | None:
-        return self.actions.transition_for_button_rowid(bot, button_rowid)
 
     def insert_buttons(
         self, bot: str, screen_id: str, message_rowid: int, buttons: list[ButtonRef], button_fps: list[str]
@@ -176,9 +168,6 @@ class State:
 
     def mark_action_explored(self, bot: str, action_id: str) -> None:
         self.actions.mark_action_explored(bot, action_id)
-
-    def action_is_explored(self, bot: str, action_id: str) -> bool:
-        return self.actions.action_is_explored(bot, action_id)
 
     def add_callback(self, bot: str, button_rowid: int, action_id: str, res: CallbackResult) -> int:
         return self.actions.add_callback(bot, button_rowid, action_id, res)

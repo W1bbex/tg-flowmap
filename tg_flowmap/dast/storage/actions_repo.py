@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 
 from tg_flowmap.dast.models import ButtonRef, CallbackResult
 from tg_flowmap.dast.screen_identity import normalize_text, stable_action_id
@@ -28,12 +27,6 @@ class ActionsRepository:
             (bot, screen_id, row, col),
         )
         return btn_row["id"] if btn_row else None
-
-    def transition_for_button_rowid(self, bot: str, button_rowid: int | None) -> sqlite3.Row | None:
-        return self._db.query_one(
-            "SELECT to_screen, result_type FROM transitions WHERE bot=? AND button_rowid=?",
-            (bot, button_rowid),
-        )
 
     def insert_buttons(
         self,
@@ -308,13 +301,6 @@ class ActionsRepository:
             "UPDATE stable_actions SET explored=1 WHERE bot=? AND action_id=?",
             (bot, action_id),
         )
-
-    def action_is_explored(self, bot: str, action_id: str) -> bool:
-        row = self._db.query_one(
-            "SELECT explored FROM stable_actions WHERE bot=? AND action_id=?",
-            (bot, action_id),
-        )
-        return bool(row["explored"]) if row else False
 
     def add_callback(
         self,
