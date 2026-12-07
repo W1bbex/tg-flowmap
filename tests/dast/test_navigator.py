@@ -1,0 +1,263 @@
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
+
+from tg_flowmap.dast.config import Config
+from tg_flowmap.dast.models import ButtonRef
+from tg_flowmap.dast.navigator import EventRouter, Navigator
+from tg_flowmap.dast.ratelimit import FloodGate, GlobalLimiter, PerBotLimiter
+from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
+
+
+def _make_navigator(tmp_path, client, *, cfg_overrides=None):
+    cfg = Config(
+        root=tmp_path,
+        delay_min=0.0,
+        delay_max=0.0,
+        global_min_interval=0.0,
+        wait_response_timeout=0.05,
+        wait_stabilization=0.02,
+        start_cooldown=0.0,
+        **(cfg_overrides or {}),
+    )
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "nav.db")
+    state.register_bot("@nav_bot", 1)
+    writer = TimelineWriter(tmp_path / "nav.jsonl")
+    action_logger = ActionLogger(state, writer)
+    router = EventRouter()
+    gate = FloodGate()
+    nav = Navigator(
+        client=client,
+        bot="@nav_bot",
+        chat="chat_peer",
+        router=router,
+        cfg=cfg,
+        state=state,
+        logger=action_logger,
+        per_bot_limiter=PerBotLimiter(0.0, 0.0),
+        global_limiter=GlobalLimiter(0.0),
+        flood_gate=gate,
+    )
+    return nav, router, gate, state, writer
+
+
+def test_event_router_drain_and_wait_result_timeout_and_extras():
+    async def scenario():
+        router = EventRouter()
+        router.feed("new", "stale_1")
+        router.feed("edit", "stale_2")
+        router.drain()
+        assert router._queue.empty()
+
+        # Timeout immediately when timeout <= 0 or no event arrives
+        primary_empty, extras_empty = await router.wait_result(0.0, 0.01)
+        assert primary_empty is None
+        assert extras_empty == []
+
+        router.feed("new", "msg_1")
+        router.feed("edit", "msg_2")
+        primary, extras = await router.wait_result(0.1, 0.02)
+        assert primary == ("new", "msg_1")
+        assert extras == [("edit", "msg_2")]
+
+    asyncio.run(scenario())
+
+
+def test_navigator_send_start_respects_cooldown_and_tracks_delivery(tmp_path, monkeypatch):
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    class StartClient:
+        def __init__(self, router: EventRouter):
+            self.router = router
+            self.sent: list[str] = []
+
+        async def send_message(self, _chat, text: str) -> None:
+            self.sent.append(text)
+            self.router.feed("new", SimpleNamespace(id=len(self.sent), message="Welcome"))
+
+    client = StartClient(EventRouter())
+    nav, router, _gate, state, writer = _make_navigator(tmp_path, client)
+    client.router = router
+    nav.cfg.start_cooldown = 10.0
+
+    async def scenario():
+        first = await nav.send_start()
+        assert first.kind == "new"
+        assert first.delivered is True
+        assert [s for s in sleeps if s >= 1.0] == []
+
+        second = await nav.send_start()
+        assert second.kind == "new"
+        cooldown_sleeps = [s for s in sleeps if s >= 1.0]
+        assert len(cooldown_sleeps) == 1
+        assert cooldown_sleeps[0] > 0
+        assert client.sent == ["/start", "/start"]
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        writer.close()
+        state.close()
+
+
+def test_navigator_send_message_handles_floodwait_bad_seconds_and_cancellation(tmp_path, monkeypatch):
+    monkeypatch.setattr("random.uniform", lambda _a, _b: 1.0)
+
+    class FloodWaitErr(Exception):
+        def __init__(self, seconds):
+            super().__init__(f"flood {seconds}")
+            self.seconds = seconds
+
+    class FlakyClient:
+        def __init__(self):
+            self.mode = "flood"
+
+        async def send_message(self, _chat, _text: str) -> None:
+            if self.mode == "flood":
+                raise FloodWaitErr(3)
+            if self.mode == "bad_seconds":
+                raise FloodWaitErr("not_an_int")
+            raise asyncio.CancelledError()
+
+    client = FlakyClient()
+    nav, _router, gate, state, writer = _make_navigator(tmp_path, client)
+
+    async def scenario():
+        out_fw = await nav.send_text("hello")
+        assert out_fw.kind == "error"
+        assert out_fw.delivered is False
+        assert gate.paused is True
+
+        fresh_gate = FloodGate()
+        nav.flood_gate = fresh_gate
+        client.mode = "bad_seconds"
+        out_bad = await nav.send_text("hello")
+        assert out_bad.kind == "error"
+        assert fresh_gate.paused is False
+
+        client.mode = "cancel"
+        with pytest.raises(asyncio.CancelledError):
+            await nav.send_text("hello")
+        rows = state.timeline_all("@nav_bot")
+        assert any(r["action"] == "text:manual_answer" and r["status"] == "interrupted" for r in rows)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        writer.close()
+        state.close()
+
+
+def test_navigator_press_button_covers_blocked_callback_reply_unsupported_and_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr("random.uniform", lambda _a, _b: 1.0)
+
+    class CallbackFloodErr(Exception):
+        def __init__(self, seconds: int):
+            super().__init__(f"cb flood {seconds}s")
+            self.seconds = seconds
+
+    class NavClient:
+        def __init__(self, router: EventRouter):
+            self.router = router
+            self.cb_mode = "ok_with_msg"
+            self.sent_texts: list[str] = []
+            self.requests: list[object] = []
+
+        async def __call__(self, req):
+            self.requests.append(req)
+            if self.cb_mode == "ok_with_msg":
+                self.router.feed("edit", SimpleNamespace(id=42, message="Updated"))
+                return SimpleNamespace(message="Done", alert=False, url=None, cache_time=0)
+            if self.cb_mode == "answer_only":
+                return SimpleNamespace(message="Toast", alert=True, url=None, cache_time=5)
+            if self.cb_mode == "cb_flood":
+                raise CallbackFloodErr(4)
+            raise RuntimeError("cb rpc failure")
+
+        async def send_message(self, _chat, text: str) -> None:
+            self.sent_texts.append(text)
+            if text == "CancelTrigger":
+                raise asyncio.CancelledError()
+            if text == "CrashTrigger":
+                raise RuntimeError("send crash")
+            self.router.feed("new", SimpleNamespace(id=50, message=f"Reply:{text}"))
+
+    client = NavClient(EventRouter())
+    nav, router, gate, state, writer = _make_navigator(tmp_path, client)
+    client.router = router
+
+    async def scenario():
+        # 1. Blocked and password buttons never hit client
+        blocked = ButtonRef(0, 0, "Buy", "callback", blocked_reason="checkout_screen")
+        out_blk = await nav.press_button(blocked, 10)
+        assert out_blk.kind == "error" and out_blk.error == "blocked:checkout_screen"
+
+        pw_btn = ButtonRef(0, 1, "Pass", "callback", requires_password=True)
+        out_pw = await nav.press_button(pw_btn, 10)
+        assert out_pw.kind == "error" and out_pw.error == "requires_password"
+
+        # 2. Inline callback updating message
+        cb_btn = ButtonRef(0, 2, "Open", "callback", callback_data=b"open:1")
+        out_cb = await nav.press_button(cb_btn, 10)
+        assert out_cb.kind == "edit"
+        assert isinstance(client.requests[-1], GetBotCallbackAnswerRequest)
+        assert out_cb.callback is not None and out_cb.callback.message == "Done"
+
+        # 3. Inline callback answer_only
+        client.cb_mode = "answer_only"
+        out_ans = await nav.press_button(cb_btn, 10)
+        assert out_ans.kind == "answer_only"
+        assert out_ans.callback is not None and out_ans.callback.alert is True
+
+        # 4. Inline callback FloodWait + generic callback exception
+        client.cb_mode = "cb_flood"
+        out_fw = await nav.press_button(cb_btn, 10)
+        assert out_fw.kind == "error"
+        assert out_fw.error == "floodwait:4"
+        assert gate.paused is True
+
+        nav.flood_gate = FloodGate()
+        client.cb_mode = "cb_err"
+        out_err = await nav.press_button(cb_btn, 10)
+        assert out_err.kind == "error"
+        assert "RuntimeError: cb rpc failure" in (out_err.error or "")
+
+        # 5. Reply button enabled vs disabled / unsupported
+        reply_btn = ButtonRef(1, 0, "Catalog", "reply")
+        out_reply = await nav.press_button(reply_btn, 10)
+        assert out_reply.kind == "new"
+        assert client.sent_texts == ["Catalog"]
+
+        nav.cfg.press_reply_keyboard = False
+        out_unsup = await nav.press_button(reply_btn, 10)
+        assert out_unsup.kind == "error"
+        assert "unsupported button type: reply" in (out_unsup.error or "")
+
+        # 6. CancelledError and unexpected exception during press_button
+        nav.cfg.press_reply_keyboard = True
+        with pytest.raises(asyncio.CancelledError):
+            await nav.press_button(ButtonRef(1, 1, "CancelTrigger", "reply"), 10)
+
+        out_crash = await nav.press_button(ButtonRef(1, 2, "CrashTrigger", "reply"), 10)
+        assert out_crash.kind == "error" and "send crash" in (out_crash.error or "")
+
+        # 7. download_media returns None when disabled in config
+        nav.cfg.download_media = False
+        assert await nav.download_media(SimpleNamespace(id=1), tmp_path / "media") is None
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        writer.close()
+        state.close()
