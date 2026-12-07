@@ -13,7 +13,7 @@
 import asyncio
 import time
 
-from tg_flowmap.dast.fingerprint import screen_id_of, screen_fingerprint
+from tg_flowmap.dast.fingerprint import screen_fingerprint
 from tg_flowmap.dast.models import CallbackResult, PressOutcome
 from tg_flowmap.dast.navigator import EventRouter
 from tg_flowmap.dast.ratelimit import FloodGate

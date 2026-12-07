@@ -166,7 +166,7 @@ class ScreensRepository:
             "SELECT MAX(version) AS v FROM messages WHERE bot=? AND chat_id=? AND message_id=?",
             (bot, chat_id, message_id),
         )
-        return (row["v"] or 0) + 1
+        return ((row["v"] if row is not None else None) or 0) + 1
 
     def insert_message(self, cap: MessageCapture, screen_id: str | None) -> int:
         for attempt in (1, 2):

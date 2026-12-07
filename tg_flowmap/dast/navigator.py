@@ -109,7 +109,8 @@ class Navigator:
 
     def _flood_wait_seconds(self, exc: Exception) -> Optional[int]:
         try:
-            return int(getattr(exc, "seconds", None))
+            seconds = getattr(exc, "seconds", None)
+            return int(seconds) if seconds is not None else None
         except (TypeError, ValueError):
             return None
 

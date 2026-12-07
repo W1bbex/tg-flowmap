@@ -152,7 +152,7 @@ def test_crawler_resume_marks_interrupted_and_requeues(cfg, state, tmp_path):
     asyncio.run(crawler.run())
     # имитируем обрыв: ветка в running и pending-действие в timeline
     state.push_frontier(BOT, "rx", "s_nonexistent", [], 2)
-    item = state.pop_frontier(BOT)
+    state.pop_frontier(BOT)
     state.timeline_create("aid_fake", BOT, "press", {"label": "X"})
     crawler2, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
     status = asyncio.run(crawler2.run(resume=True))
@@ -244,7 +244,6 @@ def test_floodgate_race_task_b_does_not_send_during_pause():
             await gate.wait_open()
             return time.monotonic()
 
-        t0 = time.monotonic()
         task_b = asyncio.create_task(bot_b_request())
         await passed_global.wait()       # B реально прошла global limiter
         await gate.pause(0.2)            # A поймала FloodWait ПОСЛЕ этого
@@ -433,7 +432,7 @@ def test_manual_answer_not_repeated_and_replay_text_step(cfg, state, tmp_path):
 
 def test_manual_answer_masked_in_reports(cfg, state, tmp_path):
     """Секретный manual answer не попадает целиком в публичные отчёты."""
-    from tg_flowmap.dast.reports import build_graph, build_report_md, generate_reports
+    from tg_flowmap.dast.reports import build_graph, build_report_md
 
     menu = FakeMessage(1, "Main menu", reply_markup=inline_markup(
         [[("Ask", b"ask")]]))
@@ -672,7 +671,7 @@ def test_replay_non_empty_path_with_multi_message_start(cfg, state, tmp_path):
 
         menu_screen = [s for s in state.screens_all(BOT) if "actual menu" in s["text_norm"]][0]
         buttons = state.buttons_for_screen(BOT, menu_screen["screen_id"])
-        sec_btn = [b for b in buttons if b.label == "Section"][0]
+        assert any(b.label == "Section" for b in buttons)
 
         # Исследуем кнопку Section
         item = state.pop_frontier(BOT)

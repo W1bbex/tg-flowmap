@@ -12,25 +12,17 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-import pytest
 from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler, make_message_capture
 
 from tg_flowmap.dast.config import Config
-from tg_flowmap.dast.crawler import BotCrawler
 from tg_flowmap.dast.logging_setup import setup_logging
 from tg_flowmap.dast.map_render import generate_maps
-from tg_flowmap.dast.models import ButtonInstance, ButtonRef, PressOutcome, StableAction
-from tg_flowmap.dast.navigation_executor import NavigationExecutor
+from tg_flowmap.dast.models import ButtonRef, PressOutcome
 from tg_flowmap.dast.navigation_graph import NavigationGraph
-from tg_flowmap.dast.reports import generate_reports
 from tg_flowmap.dast.route_planner import RoutePlanner
-from tg_flowmap.dast.safety import SafetyFilter
 from tg_flowmap.dast.screen_identity import (
     match_button_instance,
-    normalize_text,
     screen_fingerprint,
-    screen_id_of,
-    stable_action_id,
 )
 from tg_flowmap.dast.state import State
 
@@ -50,7 +42,7 @@ def test_random_callback_same_canonical_screen_different_instances(cfg, state, t
     # Версия 1 сообщения
     btn_v1 = [[("Catalog", b"rnd_tok_1111")]]
     msg_v1 = FakeMessage(1, "Main Store Menu", reply_markup=inline_markup(btn_v1))
-    
+
     # Версия 2 сообщения (бот обновил токен на rnd_tok_2222 при перерисовке)
     btn_v2 = [[("Catalog", b"rnd_tok_2222")]]
     msg_v2 = FakeMessage(1, "Main Store Menu", reply_markup=inline_markup(btn_v2))
@@ -102,7 +94,7 @@ def test_binary_callback_bytes_exact_roundtrip(cfg, state):
     """Бинарные байты сохраняются без потерь (включая невалидный UTF-8, null-байты, 0xFF)."""
     raw_bytes = bytes([0x00, 0xFF, 0xFE, 0x12, 0x34, 0x80, 0x99, 0xAA])
     bref = ButtonRef(0, 0, "Binary Test", "callback", callback_data=raw_bytes)
-    
+
     rowid = state.insert_message(
         make_message_capture(BOT, raw_text="Binary"),
         "s_bin_test",
@@ -187,7 +179,7 @@ def test_three_products_explored_via_local_backtracking(cfg, state, tmp_path):
 
         # Проверяем, что /start вызвался ровно 1 раз
         assert nav.starts == 1, f"Ожидался ровно 1 /start, фактически было {nav.starts}"
-        
+
         # Все три товара были исследованы
         screens = [s["text_norm"] for s in state.screens_all(BOT)]
         assert any("product 1 details" in t for t in screens)
@@ -516,7 +508,7 @@ def test_safety_blocked_button_never_selected_by_planner(cfg, state):
     """Заблокированная кнопка (Buy/Pay) не попадает в список действий для планировщика."""
     state.register_bot(BOT)
     state.upsert_screen(BOT, "s_shop", "fp_shop", 0, "Shop Screen", False)
-    
+
     # Вставляем сообщение для получения message_rowid
     rowid = state.insert_message(
         make_message_capture(BOT, raw_text="Shop Screen"),
@@ -811,7 +803,7 @@ def test_recovery_replan_retry_and_exhaustion(cfg, state, tmp_path):
         ref, _, rowid = await crawler._observe(tgt_msg, "new", 1, None, [], "Target", None, create_route=True)
         tgt_sid = ref.screen_id
         routes = state.routes_all(BOT)
-        tgt_route = next(r for r in routes if r["screen_id"] == tgt_sid)
+        assert any(r["screen_id"] == tgt_sid for r in routes)
 
         # Очищаем очередь frontier, чтобы тестировать напрямую планировщик
         while state.pop_frontier(BOT) is not None:

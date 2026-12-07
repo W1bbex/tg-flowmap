@@ -6,7 +6,6 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.sast.emoji import (

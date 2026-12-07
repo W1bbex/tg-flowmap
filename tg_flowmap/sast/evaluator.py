@@ -474,9 +474,9 @@ def _eval_subscript(
     max_depth: int,
 ) -> Any:
     val = evaluate_ast_node(node.value, local_vars, global_vars, depth + 1, max_depth)
-    slice_node = node.slice
+    slice_node: ast.AST = node.slice
     if hasattr(ast, "Index") and isinstance(slice_node, ast.Index):
-        slice_node = slice_node.value
+        slice_node = getattr(slice_node, "value", slice_node)
     key = evaluate_ast_node(slice_node, local_vars, global_vars, depth + 1, max_depth)
 
     if isinstance(val, dict):
@@ -550,6 +550,8 @@ def _ast_to_value(
 def extract_module_constants(tree: ast.AST) -> Dict[str, Any]:
     """Extracts top-level constants (UPPERCASE or PascalCase) from module AST."""
     constants: Dict[str, Any] = {}
+    if not isinstance(tree, ast.Module):
+        return constants
     for node in tree.body:
         if isinstance(node, ast.Assign):
             val = evaluate_ast_node(node.value, global_vars=constants)

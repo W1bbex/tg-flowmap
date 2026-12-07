@@ -1,6 +1,5 @@
 import ast
 from pathlib import Path
-import pytest
 from tg_flowmap.launcher.actions import clean_input_path
 from tg_flowmap.sast.parser import AstParser
 from tg_flowmap.sast.analyzer import GraphAnalyzer

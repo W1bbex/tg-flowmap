@@ -4,7 +4,6 @@ import tempfile
 import time
 import tracemalloc
 from pathlib import Path
-import pytest
 
 from tg_flowmap.sast.analyzer import GraphAnalyzer
 from tg_flowmap.sast.parser import AstParser

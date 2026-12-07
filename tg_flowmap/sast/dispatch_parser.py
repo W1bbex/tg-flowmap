@@ -165,9 +165,9 @@ class DispatchParserMixin:
                     inline_kb = parsed_inline
                 continue
 
-            c_func = getattr(node_val.func, "attr", None) or getattr(node_val.func, "id", "")
+            c_func = getattr(node_val.func, "attr", None) or getattr(node_val.func, "id", "") or ""
             qual_func = extract_receiver_name(node_val.func) or c_func
-            lookup_name = qual_func if self._is_known_keyboard(qual_func, filepath) else c_func
+            lookup_name = str(qual_func if (isinstance(qual_func, str) and self._is_known_keyboard(qual_func, filepath)) else c_func)
             if c_func == "as_markup":
                 built = resolve_as_markup_call(
                     call_node=node_val,
@@ -213,9 +213,9 @@ class DispatchParserMixin:
         state: _DispatchBodyState,
         active_constants: dict[str, Any],
     ) -> tuple[Optional[str], Optional[Keyboard]]:
-        c_func = getattr(call_val.func, "attr", None) or getattr(call_val.func, "id", "")
+        c_func = getattr(call_val.func, "attr", None) or getattr(call_val.func, "id", "") or ""
         qual_func = extract_receiver_name(call_val.func) or c_func
-        lookup_name = qual_func if self._is_known_keyboard(qual_func, filepath) else c_func
+        lookup_name = str(qual_func if (isinstance(qual_func, str) and self._is_known_keyboard(qual_func, filepath)) else c_func)
         if c_func == "as_markup":
             inline_kb = resolve_as_markup_call(
                 call_node=call_val,
@@ -305,7 +305,7 @@ class DispatchParserMixin:
             for subnode in iter_scope_nodes(stmt):
                 if not isinstance(subnode, ast.Call):
                     continue
-                func_name = getattr(subnode.func, "attr", None) or getattr(subnode.func, "id", "")
+                func_name = getattr(subnode.func, "attr", None) or getattr(subnode.func, "id", "") or ""
                 func_low = func_name.lower()
                 if not _is_dispatch_call(func_low):
                     continue

@@ -107,7 +107,7 @@ class ActionRunner:
         )
         if exec_res.outcome and exec_res.outcome.callback is not None and b_db_id is not None:
             ctx.state.add_callback(
-                ctx.bot, b_db_id, getattr(exec_res.outcome, "action_id", None), exec_res.outcome.callback
+                ctx.bot, b_db_id, str(getattr(exec_res.outcome, "action_id", None) or ""), exec_res.outcome.callback
             )
 
         route_item: dict | None = None
@@ -374,7 +374,7 @@ class ActionRunner:
         for b in pressable:
             if ctx.stopped:
                 return True
-            if await asyncio.to_thread(ctx.state.button_explored, ctx.bot, b.db_id):
+            if b.db_id is not None and await asyncio.to_thread(ctx.state.button_explored, ctx.bot, b.db_id):
                 continue
             await ctx.ensure_action_budget_async()
             if ctx.current_screen_id != screen_id or ctx.current_msg is None:
@@ -445,9 +445,9 @@ class ActionRunner:
             from_rowid,
             to_rowid,
         )
-        if outcome.callback is not None:
+        if outcome.callback is not None and b.db_id is not None:
             ctx.state.add_callback(
-                ctx.bot, b.db_id, getattr(outcome, "action_id", None), outcome.callback
+                ctx.bot, b.db_id, str(getattr(outcome, "action_id", None) or ""), outcome.callback
             )
 
         dst_screen = to_screen_id or (item["screen_id"] if outcome.kind == "answer_only" else None)

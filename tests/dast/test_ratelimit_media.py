@@ -6,7 +6,7 @@ from pathlib import Path
 
 from tg_flowmap.dast.config import Config
 from tg_flowmap.dast.navigator import EventRouter, Navigator
-from tg_flowmap.dast.ratelimit import FloodGate, GlobalLimiter, PerBotLimiter
+from tg_flowmap.dast.ratelimit import FloodGate, GlobalLimiter
 from tg_flowmap.dast.state import State
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
 

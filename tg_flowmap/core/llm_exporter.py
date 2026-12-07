@@ -33,7 +33,7 @@ def _extract_screen_buttons(s: Any) -> list:
             rows = kb.get("rows")
             if not isinstance(rows, (list, tuple)):
                 return []
-            res = []
+            res: list[Any] = []
             for r in rows:
                 if isinstance(r, (list, tuple)):
                     res.extend(r)

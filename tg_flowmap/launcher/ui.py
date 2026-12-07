@@ -7,6 +7,7 @@ import subprocess
 import sys
 import webbrowser
 from pathlib import Path
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent.parent
 PACKAGE_DATA_DIR = Path(__file__).resolve().parent / "templates"
@@ -45,14 +46,23 @@ def get_demo_bot_path() -> Path:
         return repo_demo
     return PACKAGE_DATA_DIR / "sample_bot.py"
 
+console: Any = None
+questionary: Any = None
+Choice: Any = None
+Separator: Any = None
+CUSTOM_STYLE: Any = None
+
 try:
     from rich.console import Console
-    import questionary
-    from questionary import Choice, Separator, Style
+    import questionary as _questionary
+    from questionary import Choice as _Choice, Separator as _Separator, Style as _Style
 
     HAS_RICH_UI = True
     console = Console(legacy_windows=False)
-    CUSTOM_STYLE = Style([
+    questionary = _questionary
+    Choice = _Choice
+    Separator = _Separator
+    CUSTOM_STYLE = _Style([
         ("qmark", "fg:#00d7d7 bold"),
         ("question", "bold"),
         ("answer", "fg:#00ff88 bold"),
@@ -66,11 +76,6 @@ try:
     ])
 except ImportError:
     HAS_RICH_UI = False
-    console = None
-    questionary = None
-    Choice = None
-    Separator = None
-    CUSTOM_STYLE = None
 
 
 def setup_console_utf8() -> None:
@@ -78,8 +83,12 @@ def setup_console_utf8() -> None:
     if sys.platform != "win32":
         return
     try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        out_reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if callable(out_reconfigure):
+            out_reconfigure(encoding="utf-8", errors="replace")
+        err_reconfigure = getattr(sys.stderr, "reconfigure", None)
+        if callable(err_reconfigure):
+            err_reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
 

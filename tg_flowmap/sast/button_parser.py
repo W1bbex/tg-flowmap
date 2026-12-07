@@ -38,7 +38,7 @@ def deduplicate_rows(rows: list[list[Button]]) -> list[list[Button]]:
 
 def parse_helper_call(call_node: ast.Call, active_constants: dict[str, Any]) -> Button | None:
     """Detects helper back-button calls such as `back_button('menu')`."""
-    func_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "")
+    func_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "") or ""
     f_lower = func_name.lower()
     is_back = (
         f_lower.startswith("back")
@@ -193,8 +193,9 @@ def parse_button_call(
     kwargs: dict[str, Any] = {}
     raw_kwargs: dict[str, ast.AST] = {}
     for kw in elt_node.keywords:
-        if kw.arg:
-            raw_kwargs[kw.arg] = kw.value
+        if not kw.arg:
+            continue
+        raw_kwargs[kw.arg] = kw.value
         val = _ast_to_value(kw.value, local_vars, active_constants)
         if val is None and kw.arg == "callback_data" and isinstance(kw.value, ast.Call):
             val = _extract_callback_factory_value(kw.value, local_vars, active_constants)

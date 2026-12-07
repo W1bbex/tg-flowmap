@@ -7,7 +7,6 @@
 - Оптимизация сбора статистики сравнения без N+1 запросов
 """
 
-from pathlib import Path
 import json
 import pytest
 

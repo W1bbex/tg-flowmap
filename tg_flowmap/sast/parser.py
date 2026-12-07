@@ -273,7 +273,7 @@ class AstParser(
         for filepath in py_files:
             try:
                 content = filepath.read_text(encoding="utf-8", errors="replace")
-                tree = ast.parse(content, filename=str(filepath))
+                tree: ast.AST = ast.parse(content, filename=str(filepath))
                 parsed_trees.append((filepath, tree))
                 self.state.file_frameworks[str(filepath)] = self._detect_file_framework(tree)
                 self._extract_global_constants(tree, filepath)
@@ -531,7 +531,9 @@ class AstParser(
                 for alias in node.aliases:
                     if alias not in existing.aliases:
                         existing.aliases.append(alias)
-                for cb_alias in node.callback_aliases:
+                for cb_alias in node.callback_aliases or []:
+                    if existing.callback_aliases is None:
+                        existing.callback_aliases = []
                     if cb_alias not in existing.callback_aliases:
                         existing.callback_aliases.append(cb_alias)
                 return

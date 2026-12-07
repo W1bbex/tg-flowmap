@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 from tg_flowmap.core.models import Button, Keyboard
@@ -388,7 +388,7 @@ class KeyboardParserMixin:
             return None
 
         if isinstance(expr, ast.Call):
-            func_name = getattr(expr.func, "attr", None) or getattr(expr.func, "id", "")
+            func_name = getattr(expr.func, "attr", None) or getattr(expr.func, "id", "") or ""
             if not any(k in func_name.lower() for k in ("markup", "keyboard")):
                 return None
             kb_type = "reply" if "reply" in func_name.lower() else "inline"
@@ -424,7 +424,7 @@ class KeyboardParserMixin:
 
     def _extract_buttons_from_nodes(
         self,
-        nodes: List[ast.AST],
+        nodes: Sequence[ast.AST],
         local_vars: Dict[str, List[ast.AST]],
     ) -> List[Button]:
         buttons: List[Button] = []

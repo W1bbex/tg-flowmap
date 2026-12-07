@@ -216,7 +216,7 @@ def test_insert_message_version_race_safe_retry(state):
     state.insert_message(cap2, None)                       # version 2 записана
     # «параллельный писатель» уже вставил v2, а у нас устаревшая версия 1
     cap3 = capture_message(msg, BOT, "edit", state=None, version=1)
-    rowid = state.insert_message(cap3, None)               # retry подберёт 3
+    state.insert_message(cap3, None)               # retry подберёт 3
     versions = [r["version"] for r in state._query(
         "SELECT version FROM messages WHERE message_id=11 ORDER BY version")]
     assert versions == [1, 2, 3]

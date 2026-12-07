@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Any
 import logging
 import threading
 from datetime import datetime, timezone
@@ -123,7 +124,7 @@ class ActionLogger:
         await asyncio.to_thread(
             self.state.timeline_update, action_id, status, duration_ms=duration_ms, error=error
         )
-        event = {
+        event: dict[str, Any] = {
             "action_id": action_id, "bot": bot, "ts": utcnow(), "status": status,
             "duration_ms": duration_ms, "error": error,
         }

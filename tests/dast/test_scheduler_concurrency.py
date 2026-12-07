@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 
 from tg_flowmap.dast import scheduler
 from tg_flowmap.dast.state import State

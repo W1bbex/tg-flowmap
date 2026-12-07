@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
 
 from tg_flowmap.dast.models import PressOutcome
-from tg_flowmap.dast.navigation_graph import NavigationGraph
-from tg_flowmap.dast.state import State
 
 BOT = "@fake_bot"
 

@@ -326,7 +326,7 @@ class ActionsRepository:
                 json.dumps(clean(res.raw), ensure_ascii=False) if res.raw is not None else None,
             ),
         )
-        return cur.lastrowid
+        return int(cur.lastrowid or 0)
 
     def callbacks_all(self, bot: str) -> list[dict]:
         return [
@@ -350,7 +350,7 @@ class ActionsRepository:
         self,
         bot: str,
         from_screen: str,
-        to_screen: str,
+        to_screen: str | None,
         action: str,
         action_type: str,
         result_type: str,
@@ -377,7 +377,7 @@ class ActionsRepository:
                 utcnow(),
             ),
         )
-        return cur.lastrowid
+        return int(cur.lastrowid or 0)
 
     def transitions_all(self, bot: str) -> list[dict]:
         return [dict(r) for r in self._db.query("SELECT * FROM transitions WHERE bot=? ORDER BY id", (bot,))]

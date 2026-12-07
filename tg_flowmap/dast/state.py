@@ -182,7 +182,7 @@ class State:
         self,
         bot: str,
         from_screen: str,
-        to_screen: str,
+        to_screen: str | None,
         action: str,
         action_type: str,
         result_type: str,

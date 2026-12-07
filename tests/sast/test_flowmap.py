@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import ast
 import tempfile
 from pathlib import Path
 
-import pytest
 
 from tg_flowmap.cli import run_analysis
 from tg_flowmap.core.models import Button, Keyboard, MessageNode
@@ -342,7 +340,7 @@ def handle(data, text):
 
 
 def test_build_sast_markdown_report_renders_buttons_and_issues(tmp_path: Path):
-    from tg_flowmap.core.models import BotMap, Button, Issue, Keyboard, MessageNode
+    from tg_flowmap.core.models import BotMap, Issue, MessageNode
     from tg_flowmap.sast.markdown_report import build_sast_markdown_report
 
     bot_file = tmp_path / "bot.py"

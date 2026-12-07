@@ -6,11 +6,10 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-import pytest
 
 from tg_flowmap.core.models import Button, Keyboard, MessageNode
 from tg_flowmap.sast.analyzer import GraphAnalyzer
-from tg_flowmap.sast.evaluator import evaluate_ast_node, extract_module_constants
+from tg_flowmap.sast.evaluator import evaluate_ast_node
 from tg_flowmap.sast.parser import AstParser
 from tg_flowmap.visualizer.html_builder import HtmlVisualizer
 

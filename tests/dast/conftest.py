@@ -16,7 +16,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from tg_flowmap.dast.config import Config  # noqa: E402
 from tg_flowmap.dast.crawler import BotCrawler  # noqa: E402
-from tg_flowmap.dast.models import CallbackResult, MessageCapture, PressOutcome  # noqa: E402
+from tg_flowmap.dast.models import MessageCapture, PressOutcome  # noqa: E402
 from tg_flowmap.dast.safety import SafetyFilter  # noqa: E402
 from tg_flowmap.dast.state import State  # noqa: E402
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter  # noqa: E402

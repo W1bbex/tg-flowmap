@@ -37,13 +37,18 @@ class RecoveryService:
         ctx.state.metric_incr(ctx.bot, "successful_local_returns", 1)
         ctx.state.metric_incr(ctx.bot, "avoided_replays", 1)
 
-    def _select_replay_button(self, step: dict, cur_instances: list) -> object | None:
+    def _select_replay_button(self, step: dict, cur_instances: list) -> Any | None:
         ctx = self.ctx
+        if ctx.current_msg is None:
+            return None
         matched_inst, conf, _ = match_button_instance(step, cur_instances)
         if matched_inst is not None and conf >= 0.8:
             return ctx.executor.to_button_ref(matched_inst, ctx.current_msg.id)
 
-        cur_buttons = ctx.state.buttons_for_screen(ctx.bot, ctx.current_screen_id)
+        cur_sid = ctx.current_screen_id
+        if cur_sid is None:
+            return None
+        cur_buttons = ctx.state.buttons_for_screen(ctx.bot, cur_sid)
         for cand in cur_buttons:
             if (cand.label == step.get("action") or cand.label == step.get("label")) and not cand.blocked_reason:
                 m_inst, m_conf, _ = match_button_instance(cand, cur_instances)
@@ -53,6 +58,8 @@ class RecoveryService:
 
     def _find_local_return_path(self, target_screen_id: str):
         ctx = self.ctx
+        if ctx.current_screen_id is None:
+            return None
         return ctx.graph.find_shortest_path(
             ctx.current_screen_id,
             target_screen_id,
@@ -106,7 +113,7 @@ class RecoveryService:
             ctx.state.button_instances_for_message(ctx.current_msg_rowid)
             if ctx.current_msg_rowid
             else []
-        ) or ctx.state.button_instances_for_screen(ctx.bot, ctx.current_screen_id)
+        ) or (ctx.state.button_instances_for_screen(ctx.bot, ctx.current_screen_id) if ctx.current_screen_id else [])
 
         matched_inst, conf, _ = match_button_instance(back_btn, cur_instances)
         if matched_inst is None or conf < 0.8:
@@ -139,15 +146,16 @@ class RecoveryService:
         self, prev_screen_id: str | None, back_btn, btn_to_press, ref, outcome_kind: str
     ) -> None:
         ctx = self.ctx
-        act_candidates = ctx.state.actions_for_screen(ctx.bot, prev_screen_id)
+        act_candidates = ctx.state.actions_for_screen(ctx.bot, prev_screen_id) if prev_screen_id is not None else []
         matched_act = next(
             (a for a in act_candidates if a["row"] == back_btn.row and a["col"] == back_btn.col),
             None,
         )
         rec_action_id = matched_act["action_id"] if matched_act else (btn_to_press.button_fp or "act_back")
-        ctx.graph.record_transition(prev_screen_id, rec_action_id, ref.screen_id, outcome_kind, success=True)
+        if prev_screen_id is not None:
+            ctx.graph.record_transition(prev_screen_id, rec_action_id, ref.screen_id, outcome_kind, success=True)
 
-    async def _try_back_button_return(self, target_screen_id: str, target: dict, path: list[dict]) -> bool:
+    async def _try_back_button_return(self, target_screen_id: str, target: Any, path: list[dict]) -> bool:
         ctx = self.ctx
         prev_screen_id = ctx.current_screen_id
         back_btn, btn_to_press = await asyncio.to_thread(self._prepare_back_button)
@@ -276,7 +284,7 @@ class RecoveryService:
             ctx.state.button_instances_for_message(ctx.current_msg_rowid)
             if ctx.current_msg_rowid
             else []
-        ) or ctx.state.button_instances_for_screen(ctx.bot, ctx.current_screen_id)
+        ) or (ctx.state.button_instances_for_screen(ctx.bot, ctx.current_screen_id) if ctx.current_screen_id else [])
         btn = self._select_replay_button(step, cur_instances)
         if btn is None:
             return None, "кнопка шага не найдена в актуальных instances сообщения"

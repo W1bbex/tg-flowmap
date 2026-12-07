@@ -4,7 +4,6 @@ HTML-рендер. Всё офлайн на TL-фикстурах."""
 import base64
 from datetime import datetime, timezone
 
-import pytest
 from telethon.tl.types import (
     MessageEntityBold,
     MessageEntityBlockquote,

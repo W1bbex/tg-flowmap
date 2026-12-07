@@ -46,7 +46,7 @@ def test_root_hub_missing_back_suppression_roadmap_stage2():
 
     # /exit uses main_menu_markup, so it must NOT have MISSING_BACK warning!
     exit_missing_back = [
-        i for i in bot_map.issues 
+        i for i in bot_map.issues
         if i.issue_type == "missing_back" and i.node_id == "cmd:/exit"
     ]
     assert len(exit_missing_back) == 0

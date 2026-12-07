@@ -2,7 +2,6 @@
 writer-lock (параллельные боты не перемешивают байты), оборванная строка."""
 
 import asyncio
-import json
 
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter, read_valid_lines
 from conftest import LimiterStub
@@ -133,7 +132,6 @@ def test_navigator_send_text_masks_secret_in_timeline(tmp_path):
 
 def test_timeline_writer_cancel_mid_write_does_not_race_with_close(tmp_path):
     import threading
-    import time
 
     tl_file = tmp_path / "cancel_race.jsonl"
     writer = TimelineWriter(tl_file)

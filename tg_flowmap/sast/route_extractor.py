@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 import re
 
 from tg_flowmap.sast.evaluator import _ast_to_value
@@ -328,7 +328,7 @@ def _eval_callback_filter_expr(expr: ast.AST, active_constants: dict[str, Any]) 
 
 
 def _combine_callback_exprs(
-    nodes: List[ast.AST],
+    nodes: Sequence[ast.AST],
     is_and: bool,
     active_constants: dict[str, Any],
 ) -> Optional[List[_CallbackRouteSpec]]:
@@ -492,7 +492,7 @@ class RouteExtractorMixin:
     def _inspect_match_route(self, match_node: Any, filepath: Path) -> None:
         """Handles Python 3.10+ match ... case statements."""
         subject = getattr(match_node, "subject", None)
-        kind = _classify_operand_source(subject)
+        kind = _classify_operand_source(subject) if subject is not None else None
         if kind is None:
             sub_name = getattr(subject, "id", "") or getattr(subject, "attr", "")
             if sub_name in ("data", "call_data", "callback_data"):
