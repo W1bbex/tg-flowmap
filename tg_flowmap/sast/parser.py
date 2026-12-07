@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import tokenize
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -24,6 +25,12 @@ __all__ = [
     "AstParser",
     "KeyboardStore",
 ]
+
+
+def _read_python_source(filepath: Path) -> str:
+    """Reads Python source respecting UTF-8 BOM and PEP 263 encoding cookies."""
+    with tokenize.open(filepath) as fh:
+        return fh.read()
 
 
 class AstParser(
@@ -272,12 +279,12 @@ class AstParser(
         parsed_trees: List[Tuple[Path, ast.AST]] = []
         for filepath in py_files:
             try:
-                content = filepath.read_text(encoding="utf-8", errors="replace")
+                content = _read_python_source(filepath)
                 tree: ast.AST = ast.parse(content, filename=str(filepath))
                 parsed_trees.append((filepath, tree))
                 self.state.file_frameworks[str(filepath)] = self._detect_file_framework(tree)
                 self._extract_global_constants(tree, filepath)
-            except (SyntaxError, UnicodeDecodeError, ValueError, RecursionError, OSError) as e:
+            except (SyntaxError, UnicodeDecodeError, LookupError, ValueError, RecursionError, OSError) as e:
                 self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
                 continue
 
@@ -313,14 +320,14 @@ class AstParser(
             self._load_icons_json(filepath.parent)
         self.state.parsed_files.discard(filepath)
         try:
-            content = filepath.read_text(encoding="utf-8", errors="replace")
-        except (OSError, UnicodeDecodeError) as e:
+            content = _read_python_source(filepath)
+        except (OSError, UnicodeDecodeError, LookupError, SyntaxError, ValueError) as e:
             self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
             return
 
         try:
             tree = ast.parse(content, filename=str(filepath))
-        except (SyntaxError, UnicodeDecodeError, ValueError, RecursionError, OSError) as e:
+        except (SyntaxError, UnicodeDecodeError, LookupError, ValueError, RecursionError, OSError) as e:
             self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
             return
 

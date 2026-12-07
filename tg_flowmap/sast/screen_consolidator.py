@@ -3,6 +3,21 @@ from __future__ import annotations
 from typing import Set
 
 
+def _is_placeholder_text(text: str) -> bool:
+    s = (text or "").strip()
+    return not s or s.startswith(("Handler ", "Command /"))
+
+
+def _norm_screen_text(text: str) -> str:
+    return " ".join((text or "").split()).strip().lower()
+
+
+def _texts_compatible(text_a: str, text_b: str) -> bool:
+    if _is_placeholder_text(text_a) or _is_placeholder_text(text_b):
+        return True
+    return _norm_screen_text(text_a) == _norm_screen_text(text_b)
+
+
 class ScreenConsolidatorMixin:
     """Mixin consolidating duplicate screen representations and hub return handlers."""
 
@@ -26,15 +41,27 @@ class ScreenConsolidatorMixin:
                     if other_id == node_id or not other_id.startswith("cb:"):
                         continue
                     other_clean = other_id.split("cb:", 1)[-1]
-                    name_matches = (
-                        other_clean in (f"{cmd_clean}_menu", f"{cmd_clean}_open", cmd_clean, f"open_{cmd_clean}")
-                        or other_clean.startswith(f"{cmd_clean}_")
+                    exact_name_matches = other_clean in (
+                        f"{cmd_clean}_menu",
+                        f"{cmd_clean}_open",
+                        cmd_clean,
+                        f"open_{cmd_clean}",
                     )
+                    prefix_matches = other_clean.startswith(f"{cmd_clean}_")
                     kb_matches = bool(other_node.keyboard and other_node.keyboard.name == node.keyboard.name)
-                    if name_matches and kb_matches:
+                    if exact_name_matches and kb_matches and _texts_compatible(node.text_template, other_node.text_template):
                         target_screen = other_node
                         break
-                    if other_clean in (f"{cmd_clean}_menu", f"{cmd_clean}_open", cmd_clean, f"open_{cmd_clean}") and not other_node.keyboard:
+                    if (
+                        prefix_matches
+                        and kb_matches
+                        and not _is_placeholder_text(node.text_template)
+                        and not _is_placeholder_text(other_node.text_template)
+                        and _norm_screen_text(node.text_template) == _norm_screen_text(other_node.text_template)
+                    ):
+                        target_screen = other_node
+                        break
+                    if exact_name_matches and not other_node.keyboard:
                         target_screen = other_node
                         break
 

@@ -20,6 +20,27 @@ _BACK_TEXT_KEYWORDS = (
 )
 
 
+def _match_text_pattern(text: str, pattern: str) -> bool:
+    """Matches a reply button label against a static `text_pattern` filter."""
+    if not text or not pattern:
+        return False
+    if pattern.startswith("re:"):
+        raw_regex = pattern[3:]
+        if not raw_regex or len(raw_regex) > 256:
+            return False
+        try:
+            return re.search(raw_regex, text) is not None
+        except re.error:
+            return False
+    if len(pattern) > 2 and pattern.startswith("*") and pattern.endswith("*"):
+        return pattern[1:-1] in text
+    if len(pattern) > 1 and pattern.endswith("*"):
+        return text.startswith(pattern[:-1])
+    if len(pattern) > 1 and pattern.startswith("*"):
+        return text.endswith(pattern[1:])
+    return text == pattern
+
+
 class GraphAnalyzer:
     """Resolves navigation edges across parsed handlers/keyboards and runs SAST lint passes."""
 
@@ -75,12 +96,69 @@ class GraphAnalyzer:
                     status="ok",
                 )
             )
-        return (
-            matched_id is not None
-            and matched_id in self.nodes
-            and btn_is_back
-            and re.sub(r"#\d+$", "", node_id) not in ("cb:menu", "cmd:/start", "cb:start")
-        )
+            return (
+                matched_id in self.nodes
+                and btn_is_back
+                and re.sub(r"#\d+$", "", node_id) not in ("cb:menu", "cmd:/start", "cb:start")
+            )
+
+        pattern_matches: List[str] = []
+        for nid, n in self.nodes.items():
+            if getattr(n, "trigger_type", "") == "text_pattern":
+                pat = getattr(n, "trigger_pattern", "") or nid.removeprefix("txt:")
+                if _match_text_pattern(text_target, pat):
+                    pattern_matches.append(nid)
+        pattern_matches.sort()
+
+        if len(pattern_matches) == 1:
+            matched_pat_id = pattern_matches[0]
+            self.edges.append(
+                Edge(
+                    from_node_id=node_id,
+                    to_node_id=matched_pat_id,
+                    button_text=btn.text,
+                    callback_data=btn.text,
+                    is_back=btn_is_back,
+                    status="dynamic",
+                )
+            )
+            return (
+                matched_pat_id in self.nodes
+                and btn_is_back
+                and re.sub(r"#\d+$", "", node_id) not in ("cb:menu", "cmd:/start", "cb:start")
+            )
+
+        if len(pattern_matches) > 1:
+            btn_source = (
+                node.keyboard.source_file
+                if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
+                else node.source_file
+            )
+            self.issues.append(
+                Issue(
+                    severity="warning",
+                    issue_type="ambiguous_reply_route",
+                    message=(
+                        f"Reply-кнопка '{btn.text}' подходит сразу под несколько текстовых шаблонов: "
+                        f"{', '.join(pattern_matches)}"
+                    ),
+                    node_id=node_id,
+                    source_file=btn_source,
+                    line_number=btn.line_number or node.line_number,
+                )
+            )
+            for mid in pattern_matches:
+                self.edges.append(
+                    Edge(
+                        from_node_id=node_id,
+                        to_node_id=mid,
+                        button_text=btn.text,
+                        callback_data=btn.text,
+                        is_back=btn_is_back,
+                        status="dynamic",
+                    )
+                )
+        return False
 
     def _resolve_node_edges(self, node_id: str, node: MessageNode, root_keyboards: Set[str]) -> None:
         if not node.keyboard:

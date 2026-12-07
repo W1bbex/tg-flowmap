@@ -53,3 +53,103 @@ async def on_exact(message):
 
     assert "txt:order:" in parser.nodes
     assert parser.nodes["txt:order:"].trigger_type == "text"
+
+
+def test_reply_buttons_resolve_text_pattern_filters_and_warn_ambiguity(tmp_path: Path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    (tmp_path / "reply_patterns.py").write_text(
+        """
+from aiogram import F, Router
+from aiogram.filters import CommandStart
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
+
+router = Router()
+
+main_reply_kb = ReplyKeyboardMarkup(
+    keyboard=[[
+        KeyboardButton(text="Заказ: 123"),
+        KeyboardButton(text="manual.pdf"),
+        KeyboardButton(text="VIP promo"),
+        KeyboardButton(text="id_42"),
+    ]],
+    resize_keyboard=True,
+)
+
+@router.message(CommandStart())
+async def cmd_start(message):
+    await message.answer("Старт", reply_markup=main_reply_kb)
+
+@router.message(F.text.startswith("Заказ:"))
+async def on_order(message):
+    await message.answer("Карточка заказа")
+
+@router.message(F.text.endswith(".pdf"))
+async def on_pdf(message):
+    await message.answer("Файл")
+
+@router.message(F.text.contains("promo"))
+async def on_promo(message):
+    await message.answer("Акция")
+
+@router.message(F.text.regexp(r"^id_\\d+$"))
+async def on_id_regex(message):
+    await message.answer("По ID")
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    bot_map = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        screen_aliases=parser.screen_aliases,
+        hub_return_nodes=parser.hub_return_nodes,
+    ).build_map()
+
+    resolved = {(e.button_text, e.to_node_id, e.status) for e in bot_map.edges}
+    assert ("Заказ: 123", "txt:Заказ:*", "dynamic") in resolved
+    assert ("manual.pdf", "txt:*.pdf", "dynamic") in resolved
+    assert ("VIP promo", "txt:*promo*", "dynamic") in resolved
+    assert ("id_42", r"txt:re:^id_\d+$", "dynamic") in resolved
+    assert not [i for i in bot_map.issues if i.issue_type == "ambiguous_reply_route"]
+
+
+def test_reply_button_matching_multiple_text_patterns_emits_warning(tmp_path: Path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    (tmp_path / "ambig_patterns.py").write_text(
+        """
+from aiogram import F, Router
+from aiogram.filters import CommandStart
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
+
+router = Router()
+kb = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="Заказ: promo")]])
+
+@router.message(CommandStart())
+async def cmd_start(message):
+    await message.answer("Старт", reply_markup=kb)
+
+@router.message(F.text.startswith("Заказ:"))
+async def on_prefix(message):
+    await message.answer("Префикс")
+
+@router.message(F.text.contains("promo"))
+async def on_promo(message):
+    await message.answer("Промо")
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+
+    ambig_issues = [i for i in bot_map.issues if i.issue_type == "ambiguous_reply_route"]
+    assert len(ambig_issues) == 1
+    assert "Заказ: promo" in ambig_issues[0].message
+    targets = {e.to_node_id for e in bot_map.edges if e.button_text == "Заказ: promo"}
+    assert targets == {"txt:Заказ:*", "txt:*promo*"}
+

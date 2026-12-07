@@ -229,3 +229,72 @@ def test_consolidate_preserves_source_keyboard():
     assert "/settings" in parser.nodes["cb:settings_menu"].aliases
     assert "cmd:/settings" not in parser.nodes
 
+
+def test_paired_dispatch_does_not_mix_greeting_text_with_second_keyboard(tmp_path: Path):
+    code = '''
+def nav_kb():
+    return {"inline_keyboard": [[{"text": "Далее", "callback_data": "next"}]]}
+
+@dp.message(Command("welcome"))
+async def cmd_welcome(message):
+    await message.answer("Добро пожаловать!")
+    await message.answer("Выберите раздел:", reply_markup=nav_kb())
+'''
+    p = tmp_path / "paired.py"
+    p.write_text(code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(p)
+    node = parser.nodes["cmd:/welcome"]
+    assert node.text_template == "Выберите раздел:"
+    assert node.keyboard is not None and node.keyboard.name == "nav_kb"
+
+
+def test_media_dispatch_ignores_positional_file_id_and_uses_caption(tmp_path: Path):
+    code = '''
+@dp.message(Command("card"))
+async def cmd_card(message):
+    await message.answer_photo("file_123", caption="Карточка товара")
+
+@dp.message(Command("invoice"))
+async def cmd_invoice(message):
+    await message.reply_document("doc_456", caption="Счёт на оплату")
+
+@dp.message(Command("rawphoto"))
+async def cmd_rawphoto(message):
+    await message.answer_photo("AgACAgIAAxkBA123")
+'''
+    p = tmp_path / "media_bot.py"
+    p.write_text(code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(p)
+    assert parser.nodes["cmd:/card"].text_template == "Карточка товара"
+    assert parser.nodes["cmd:/invoice"].text_template == "Счёт на оплату"
+    assert parser.nodes["cmd:/rawphoto"].text_template == "Command /rawphoto"
+
+
+def test_consolidation_preserves_distinct_screens_sharing_keyboard(tmp_path: Path):
+    code = '''
+def nav_kb():
+    return {"inline_keyboard": [[{"text": "История", "callback_data": "profile_history"}]]}
+
+@dp.message(Command("profile"))
+async def cmd_profile(message):
+    await message.answer("Ваш профиль и баланс", reply_markup=nav_kb())
+
+@dp.callback_query(F.data == "profile_history")
+async def cb_profile_history(call):
+    await call.message.edit_text("История операций за месяц", reply_markup=nav_kb())
+'''
+    p = tmp_path / "shared_kb.py"
+    p.write_text(code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(p)
+    assert "cmd:/profile" in parser.nodes
+    assert "cb:profile_history" in parser.nodes
+    assert parser.nodes["cmd:/profile"].text_template == "Ваш профиль и баланс"
+    assert parser.nodes["cb:profile_history"].text_template == "История операций за месяц"
+
+

@@ -25,10 +25,63 @@ _DISPATCH_CALL_HINTS = (
     "edit_caption",
     "send_photo",
     "sendphoto",
+    "send_document",
+    "send_video",
+    "send_audio",
+    "send_animation",
+    "send_voice",
+    "reply_photo",
+    "reply_document",
+    "reply_video",
+    "reply_audio",
+    "reply_animation",
+    "reply_voice",
     "answer",
     "send_player_card",
 )
+_SEND_MEDIA_WITH_CHAT_AND_FILE = frozenset({
+    "send_photo",
+    "sendphoto",
+    "send_document",
+    "send_video",
+    "send_audio",
+    "send_animation",
+    "send_voice",
+})
+_REPLY_OR_ANSWER_MEDIA = frozenset({
+    "answer_photo",
+    "reply_photo",
+    "answer_document",
+    "reply_document",
+    "answer_video",
+    "reply_video",
+    "answer_audio",
+    "reply_audio",
+    "answer_animation",
+    "reply_animation",
+    "answer_voice",
+    "reply_voice",
+})
+_STICKER_CALLS = frozenset({
+    "answer_sticker",
+    "reply_sticker",
+    "send_sticker",
+    "sendsticker",
+})
 _CALLBACK_CALLER_HINTS = ("call", "callback", "callback_query", "query", "cb")
+
+
+def _extract_call_positional_text_args(subnode: ast.Call, func_low: str) -> list[ast.AST]:
+    """Returns only positional arguments that may hold text/caption for the given method."""
+    if func_low == "send_message" and len(subnode.args) >= 2:
+        return list(subnode.args[1:])
+    if func_low in _SEND_MEDIA_WITH_CHAT_AND_FILE:
+        return list(subnode.args[2:])
+    if func_low in _REPLY_OR_ANSWER_MEDIA:
+        return list(subnode.args[1:])
+    if func_low in _STICKER_CALLS:
+        return []
+    return list(subnode.args)
 
 
 @dataclass
@@ -294,10 +347,8 @@ class DispatchParserMixin:
         active_constants = self._get_constants_for_file(filepath)
         state = self._collect_dispatch_body_state(body, active_constants)
 
-        text_str = ""
         fallback_toast: Optional[str] = None
-        kb_name: Optional[str] = None
-        inline_kb: Optional[Keyboard] = None
+        dispatches: list[tuple[str, Optional[str], Optional[Keyboard], bool]] = []
 
         for stmt in body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -311,44 +362,56 @@ class DispatchParserMixin:
                     continue
 
                 is_toast = _is_toast_call(subnode, func_low)
-                if func_low == "send_message" and len(subnode.args) >= 2:
-                    pos_args = subnode.args[1:]
-                elif func_low in ("send_photo", "sendphoto"):
-                    pos_args = subnode.args[2:]
-                else:
-                    pos_args = subnode.args
-                for arg in pos_args:
-                    val = _ast_to_value(arg, state.local_body_vars, active_constants)
-                    if (
-                        isinstance(val, str)
-                        and bool(val.strip())
-                        and not val.startswith("$")
-                        and not _looks_like_chat_id(val)
-                    ):
-                        if not is_toast and not text_str:
-                            text_str = val
-                        elif not text_str and not fallback_toast:
-                            fallback_toast = val
+                is_markup_only = "reply_markup" in func_low
+                call_kw_text = ""
+                call_pos_text = ""
+                call_kb_name: Optional[str] = None
+                call_inline_kb: Optional[Keyboard] = None
 
                 for kw in subnode.keywords:
-                    if kw.arg in ("text", "caption"):
+                    if kw.arg in ("text", "caption") and not call_kw_text:
                         val = _ast_to_value(kw.value, state.local_body_vars, active_constants)
                         if isinstance(val, str) and val:
-                            if not is_toast and not text_str:
-                                text_str = val
-                            elif not text_str and not fallback_toast:
-                                fallback_toast = val
+                            call_kw_text = val
                     elif kw.arg == "reply_markup":
                         lineno = getattr(kw.value, "lineno", getattr(subnode, "lineno", 0))
                         cand_kb_name, cand_inline_kb = self._resolve_reply_markup_kw(
                             kw.value, lineno, filepath, state, active_constants
                         )
-                        if cand_inline_kb and not inline_kb:
-                            inline_kb = cand_inline_kb
-                        if cand_kb_name and not kb_name:
-                            kb_name = cand_kb_name
+                        if cand_inline_kb and not call_inline_kb:
+                            call_inline_kb = cand_inline_kb
+                        if cand_kb_name and not call_kb_name:
+                            call_kb_name = cand_kb_name
 
-        if not text_str and fallback_toast:
-            text_str = fallback_toast
+                if not call_kw_text:
+                    for arg in _extract_call_positional_text_args(subnode, func_low):
+                        val = _ast_to_value(arg, state.local_body_vars, active_constants)
+                        if (
+                            isinstance(val, str)
+                            and bool(val.strip())
+                            and not val.startswith("$")
+                            and not _looks_like_chat_id(val)
+                        ):
+                            call_pos_text = val
+                            break
 
-        return text_str, kb_name, inline_kb
+                call_text = call_kw_text or call_pos_text
+                if is_toast and not (call_kb_name or call_inline_kb):
+                    if call_text and not fallback_toast:
+                        fallback_toast = call_text
+                    continue
+                dispatches.append((call_text, call_kb_name, call_inline_kb, is_markup_only))
+
+        last_preceding_text = ""
+        for call_text, call_kb_name, call_inline_kb, is_markup_only in dispatches:
+            if call_kb_name is not None or call_inline_kb is not None:
+                chosen_text = call_text or (last_preceding_text if is_markup_only else "")
+                return chosen_text, call_kb_name, call_inline_kb
+            if call_text and not last_preceding_text:
+                last_preceding_text = call_text
+
+        for call_text, _kb_name, _inline_kb, _is_markup_only in dispatches:
+            if call_text:
+                return call_text, None, None
+
+        return (fallback_toast or ""), None, None

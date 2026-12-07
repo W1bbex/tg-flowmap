@@ -71,3 +71,41 @@ def test_parse_dir_skips_pass2_for_files_failing_pass1b(tmp_path: Path, monkeypa
     assert bad_file in {p for p, _ in parser.skipped_files}
     assert bad_file not in parser.parsed_files
     assert good_file in parser.parsed_files
+
+
+def test_parser_reads_utf8_bom_and_pep263_cp1251_in_file_and_dir(tmp_path: Path):
+    bom_file = tmp_path / "bom_bot.py"
+    bom_code = (
+        '@dp.message(Command("bom"))\n'
+        'async def cmd_bom(message):\n'
+        '    await message.answer("Привет BOM")\n'
+    )
+    bom_file.write_bytes(b"\xef\xbb\xbf" + bom_code.encode("utf-8"))
+
+    cp_file = tmp_path / "cp1251_bot.py"
+    cp_code = (
+        "# -*- coding: cp1251 -*-\n"
+        '@dp.message(Command("cp"))\n'
+        "async def cmd_cp(message):\n"
+        '    await message.answer("Кириллица без искажений")\n'
+    )
+    cp_file.write_bytes(cp_code.encode("cp1251"))
+
+    p_dir = AstParser()
+    p_dir.parse_dir(tmp_path)
+    assert p_dir.skipped_files == []
+    assert bom_file in p_dir.parsed_files
+    assert cp_file in p_dir.parsed_files
+    assert p_dir.nodes["cmd:/bom"].text_template == "Привет BOM"
+    assert p_dir.nodes["cmd:/cp"].text_template == "Кириллица без искажений"
+
+    p_single = AstParser()
+    p_single.parse_file(bom_file)
+    assert p_single.skipped_files == []
+    assert p_single.nodes["cmd:/bom"].text_template == "Привет BOM"
+
+    p_cp = AstParser()
+    p_cp.parse_file(cp_file)
+    assert p_cp.skipped_files == []
+    assert p_cp.nodes["cmd:/cp"].text_template == "Кириллица без искажений"
+
