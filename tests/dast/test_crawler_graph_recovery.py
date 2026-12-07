@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler, make_crawler_manual
 
 from tg_flowmap.dast.models import PressOutcome
 
@@ -270,3 +270,92 @@ def test_recovery_refuses_stale_candidate_and_answer_only_local_path_no_teleport
         assert crawler._current_screen_id == "s0"
 
     asyncio.run(scenario())
+
+
+def test_maybe_answer_input_blocks_sensitive_screens(cfg, state, tmp_path):
+    from unittest.mock import AsyncMock
+
+    manual = {BOT: {"screens": [{"match": ".*", "match_type": "regex", "answer": "my-secret"}]}}
+    nav = FakeNavigator(FakeMessage(1, "Root"), {})
+    nav.send_text = AsyncMock()
+
+    state.register_bot(BOT, 10)
+    pw_msg = FakeMessage(10, "Введите пароль:")
+    del_msg = FakeMessage(11, "Вы уверены, что хотите удалить аккаунт?")
+
+    crawler = make_crawler_manual(cfg, state, nav, manual=manual, tmp_path=tmp_path, bot=BOT)
+
+    async def scenario():
+        pw_ref, _, _ = await crawler._observe(pw_msg, "new", 1, None, [], "pw", None, create_route=True)
+        del_ref, _, _ = await crawler._observe(del_msg, "new", 1, None, [], "del", None, create_route=True)
+
+        await crawler.recovery.maybe_answer_input(pw_ref.screen_id, None)
+        await crawler.recovery.maybe_answer_input(del_ref.screen_id, None)
+        assert nav.send_text.await_count == 0
+
+    asyncio.run(scenario())
+
+
+def test_maybe_answer_input_marks_answered_on_delivered_timeout_and_skips_pre_send_error(cfg, state, tmp_path):
+    from tg_flowmap.dast.navigator import EventRouter, Navigator
+    from tg_flowmap.dast.ratelimit import FloodGate, GlobalLimiter, PerBotLimiter
+    from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
+
+    cfg.wait_response_timeout = 0.05
+    cfg.wait_stabilization = 0.02
+    manual = {BOT: {"screens": [{"match": ".*", "match_type": "regex", "answer": "user@example.com"}]}}
+    state.register_bot(BOT, 10)
+    ask_msg = FakeMessage(20, "Введите email:")
+    ask_msg.reply_markup = None
+
+    writer = TimelineWriter(tmp_path / "tl.jsonl")
+    action_logger = ActionLogger(state, writer)
+
+    class SendThenTimeoutClient:
+        def __init__(self):
+            self.sent: list[str] = []
+            self.fail_send = False
+
+        async def send_message(self, _chat, text):
+            if self.fail_send:
+                raise RuntimeError("network drop before send")
+            self.sent.append(text)
+
+    client = SendThenTimeoutClient()
+    nav = Navigator(
+        client,
+        BOT,
+        "chat",
+        EventRouter(),
+        cfg,
+        state,
+        action_logger,
+        PerBotLimiter(0.0, 0.0),
+        GlobalLimiter(0.0),
+        FloodGate(),
+    )
+    crawler = make_crawler_manual(cfg, state, nav, manual=manual, tmp_path=tmp_path, bot=BOT)
+
+    async def scenario():
+        ask_ref, _, rowid = await crawler._observe(ask_msg, "new", 1, None, [], "ask", None, create_route=True)
+        assert state.get_screen(BOT, ask_ref.screen_id)["requires_input"] == 1
+        crawler._set_position(ask_ref.screen_id, ask_msg, rowid)
+
+        client.fail_send = True
+        await crawler.recovery.maybe_answer_input(ask_ref.screen_id, None)
+        assert client.sent == []
+        assert state.progress_get(BOT, f"answered:{ask_ref.screen_id}", "") == ""
+
+        client.fail_send = False
+        await crawler.recovery.maybe_answer_input(ask_ref.screen_id, None)
+        assert client.sent == ["user@example.com"]
+        assert state.progress_get(BOT, f"answered:{ask_ref.screen_id}", "") == "1"
+
+        await crawler.recovery.maybe_answer_input(ask_ref.screen_id, None)
+        assert client.sent == ["user@example.com"]
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        writer.close()
+

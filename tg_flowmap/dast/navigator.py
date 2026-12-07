@@ -116,7 +116,7 @@ class Navigator:
 
     # -------------------------------------------------------------- экшены
     async def _handle_action_exception(
-        self, action_id: str, t0: float, exc: Exception,
+        self, action_id: str, t0: float, exc: Exception, *, delivered: bool = False,
     ) -> PressOutcome:
         fw = self._flood_wait_seconds(exc)
         if fw is not None:
@@ -126,7 +126,11 @@ class Navigator:
             action_id, self.bot, "error", duration_ms=duration_ms, error=str(exc),
         )
         return PressOutcome(
-            kind="error", error=str(exc), duration_ms=duration_ms, action_id=action_id,
+            kind="error",
+            error=str(exc),
+            duration_ms=duration_ms,
+            action_id=action_id,
+            delivered=delivered,
         )
 
     async def _send_message_action(
@@ -139,10 +143,12 @@ class Navigator:
     ) -> PressOutcome:
         action_id = await self.logger.start_action(self.bot, action_name, start_payload)
         t0 = time.monotonic()
+        delivered = False
         try:
             await self._through_limiters()
             self.router.drain()
             await self.client.send_message(self.chat, text)
+            delivered = True
             if mark_start_ts:
                 self._last_start_ts = time.monotonic()
             primary, extras = await self.router.wait_result(
@@ -150,7 +156,12 @@ class Navigator:
             )
             duration_ms = int((time.monotonic() - t0) * 1000)
             if primary is None:
-                out = PressOutcome(kind="timeout", duration_ms=duration_ms, action_id=action_id)
+                out = PressOutcome(
+                    kind="timeout",
+                    duration_ms=duration_ms,
+                    action_id=action_id,
+                    delivered=delivered,
+                )
                 status = "timeout"
             else:
                 out = PressOutcome(
@@ -159,6 +170,7 @@ class Navigator:
                     extra_messages=extras,
                     duration_ms=duration_ms,
                     action_id=action_id,
+                    delivered=delivered,
                 )
                 status = "success"
             await self.logger.finish_action(
@@ -169,7 +181,7 @@ class Navigator:
             await self.logger.finish_action(action_id, self.bot, "interrupted", error="cancelled")
             raise
         except Exception as e:  # noqa: BLE001
-            return await self._handle_action_exception(action_id, t0, e)
+            return await self._handle_action_exception(action_id, t0, e, delivered=delivered)
 
     async def send_start(self) -> PressOutcome:
         # повторный /start не чаще start_cooldown

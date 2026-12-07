@@ -288,3 +288,40 @@ def test_safety_menu_with_colon_not_requires_input():
     )
     assert is_input_cancel is True
 
+
+def test_safety_destructive_confirmation_blocks_yes_allows_safe_abort():
+    cfg = Config(allowed_button_labels=["да", "yes"])
+    safety = SafetyFilter(cfg)
+    prompt = "Вы уверены, что хотите удалить аккаунт?"
+
+    assert safety.screen_is_sensitive(prompt) is True
+
+    can_yes, reason_yes = safety.button_verdict("Да", "callback", prompt, callback_data=b"\x01\x02\x03")
+    assert can_yes is False
+    assert reason_yes == "destructive_confirmation_screen"
+
+    can_continue, reason_continue = safety.button_verdict("Continue", "callback", "Confirm account reset.")
+    assert can_continue is False
+    assert reason_continue == "destructive_confirmation_screen"
+
+    can_no, reason_no = safety.button_verdict("Нет", "callback", prompt, callback_data=b"\x04\x05")
+    assert can_no is True
+    assert reason_no is None
+
+    can_cancel, _ = safety.button_verdict("Отмена", "callback", prompt, callback_data=b"opaque_99")
+    assert can_cancel is True
+
+    can_back, _ = safety.button_verdict("Назад", "callback", prompt, callback_data=b"opaque_back")
+    assert can_back is True
+
+    # Safe abort label with dangerous callback payload must still be blocked
+    can_trap, trap_reason = safety.button_verdict("Нет", "callback", prompt, callback_data=b"delete_now")
+    assert can_trap is False
+    assert "danger_callback_word" in trap_reason
+
+    # Informative screen without confirmation/question does not block unrelated action
+    assert safety.screen_is_sensitive("В разделе можно удалить черновики в любой момент.") is False
+    can_regular, _ = safety.button_verdict("Да", "callback", "В разделе можно удалить черновики в любой момент.")
+    assert can_regular is True
+
+

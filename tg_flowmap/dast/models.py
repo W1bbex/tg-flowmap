@@ -171,6 +171,7 @@ class PressOutcome:
     extra_messages: list = field(default_factory=list)
     error: str | None = None
     action_id: str | None = None     # связь с timeline/callbacks
+    delivered: bool = False
 
     @property
     def is_message_result(self) -> bool:

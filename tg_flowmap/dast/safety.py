@@ -25,6 +25,22 @@ PAYMENT_INSTRUCTION_WORDS = [
 ]
 QUANTITY_WORDS = ["количество", "кол-во", "quantity", "штук", "шт.", "шт:"]
 PASSWORD_WORDS = ["пароль", "password", "пин-код", "pin code", "пинкод"]
+DESTRUCTIVE_WORDS = [
+    "удалить", "удалите", "удаление", "стереть", "сбросить", "сбросьте", "сброс",
+    "очистить", "очистите", "уничтожить", "деактивировать", "заблокировать",
+    "отменить подписку", "delete", "remove", "erase", "wipe", "reset",
+    "destroy", "clear", "deactivate", "terminate", "revoke", "cancel subscription",
+]
+CONFIRMATION_PROMPT_WORDS = [
+    "вы уверены", "уверены", "подтвердите", "подтвердить", "подтверждение",
+    "точно хотите", "необратим", "действительно хотите", "are you sure",
+    "confirm", "confirmation", "irreversible", "cannot be undone",
+    "permanent", "proceed",
+]
+SAFE_ABORT_WORDS = [
+    "нет", "no", "не надо", "отмена", "отменить", "cancel",
+    "назад", "back", "abort", "keep", "оставить", "вернуться",
+]
 CANCEL_WORDS = ["cancel", "отмена", "отменить", "stop", "стоп", "прервать"]
 INPUT_PROMPT_WORDS = [
     "введите", "укажите", "отправьте", "напишите", "введи", "укажи",
@@ -73,6 +89,18 @@ class SafetyFilter:
         self.payment_instruction_words = [_norm(w) for w in PAYMENT_INSTRUCTION_WORDS]
         self.cancel_words = [_norm(w) for w in CANCEL_WORDS]
         self.input_prompt_words = [_norm(w) for w in INPUT_PROMPT_WORDS]
+        self.destructive_patterns = [
+            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
+            for w in DESTRUCTIVE_WORDS if _norm(w)
+        ]
+        self.confirmation_patterns = [
+            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
+            for w in CONFIRMATION_PROMPT_WORDS if _norm(w)
+        ]
+        self.safe_abort_patterns = [
+            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
+            for w in SAFE_ABORT_WORDS if _norm(w)
+        ]
 
     def find_danger_word(self, text: str) -> str | None:
         if not text:
@@ -81,6 +109,27 @@ class SafetyFilter:
             if pat.search(text):
                 return word
         return None
+
+    def _is_destructive_confirmation(self, normalized_text: str) -> bool:
+        if not normalized_text:
+            return False
+        has_destructive = any(pat.search(normalized_text) for pat in self.destructive_patterns)
+        if not has_destructive:
+            return False
+        has_prompt = "?" in normalized_text or any(
+            pat.search(normalized_text) for pat in self.confirmation_patterns
+        )
+        return has_prompt
+
+    def _is_safe_abort(self, label: str) -> bool:
+        lnorm = _norm(label)
+        if not lnorm:
+            return False
+        if self.find_danger_word(lnorm):
+            return False
+        if any(pat.search(lnorm) for pat in self.destructive_patterns):
+            return False
+        return self.is_back(label) or any(pat.search(lnorm) for pat in self.safe_abort_patterns)
 
     # ------------------------------------------------------------------ экран
     def screen_context(self, screen_text: str) -> dict:
@@ -93,6 +142,7 @@ class SafetyFilter:
             "has_price": bool(self.price_re.search(raw_text) or self.price_re.search(t)),
             "has_quantity": any(w in t for w in self.quantity_words),
             "password_required": any(w in t for w in self.password_words),
+            "is_destructive_confirmation": self._is_destructive_confirmation(t),
         }
 
     def screen_is_sensitive(self, screen_text: str) -> bool:
@@ -102,6 +152,7 @@ class SafetyFilter:
             or ctx["has_wallet"]
             or ctx["has_payment_instruction"]
             or ctx["password_required"]
+            or ctx["is_destructive_confirmation"]
         )
 
     # ----------------------------------------------------------------- кнопка
@@ -156,6 +207,8 @@ class SafetyFilter:
             return False, "payment_screen"
         if ctx["password_required"]:
             return False, "password_required"
+        if ctx["is_destructive_confirmation"] and not self._is_safe_abort(label):
+            return False, "destructive_confirmation_screen"
         # Проверка опасных действий внутри callback_data payload (проверяется ДО allowlist)
         if callback_data:
             cb_text = ""

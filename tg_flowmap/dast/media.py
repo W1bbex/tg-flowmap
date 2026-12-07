@@ -44,6 +44,41 @@ def media_file_name(msg, kind: str, tg_id: str | None = None, doc: object = None
     return f"msg{mid}{idx_part}_{_safe(kind)}_{_safe(tg_id or '')}{ext}"
 
 
+def _extract_media_size(msg) -> int | None:
+    """Извлекает известный размер медиа в байтах (document, photo sizes, video/audio/voice)."""
+    doc = getattr(msg, "document", None)
+    if doc is not None:
+        doc_size = getattr(doc, "size", None)
+        if type(doc_size) is int:
+            return doc_size
+
+    photo = getattr(msg, "photo", None)
+    if photo is not None:
+        found_sizes: list[int] = []
+        for sz in getattr(photo, "sizes", None) or ():
+            s_val = getattr(sz, "size", None)
+            if type(s_val) is int:
+                found_sizes.append(s_val)
+            prog = getattr(sz, "sizes", None)
+            if isinstance(prog, (list, tuple)):
+                for item in prog:
+                    if type(item) is int:
+                        found_sizes.append(item)
+        if found_sizes:
+            return max(found_sizes)
+        p_size = getattr(photo, "size", None)
+        if type(p_size) is int:
+            return p_size
+
+    for attr in ("video", "animation", "audio", "voice", "sticker"):
+        media_obj = getattr(msg, attr, None)
+        if media_obj is not None:
+            m_size = getattr(media_obj, "size", None)
+            if type(m_size) is int:
+                return m_size
+    return None
+
+
 async def download_media(
     client,
     msg,
@@ -59,9 +94,8 @@ async def download_media(
     - Ошибки не прерывают обход (возвращается None)."""
     try:
         doc = getattr(msg, "document", None)
-        size = getattr(doc, "size", None) if doc is not None else None
-        if (max_size_bytes is not None and isinstance(size, int)
-                and size > max_size_bytes):
+        size = _extract_media_size(msg)
+        if max_size_bytes is not None and size is not None and size > max_size_bytes:
             return None  # слишком большой — не качаем
 
         photo = getattr(msg, "photo", None)

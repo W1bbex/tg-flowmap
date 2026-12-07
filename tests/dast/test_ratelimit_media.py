@@ -100,6 +100,18 @@ def test_navigator_download_media_uses_limiters_and_pauses_floodgate(tmp_path: P
                 self.size = size
                 self.mime_type = "image/png"
 
+        class PhotoSize:
+            def __init__(self, size: int | None = None, sizes: list[int] | None = None):
+                if size is not None:
+                    self.size = size
+                if sizes is not None:
+                    self.sizes = sizes
+
+        class Photo:
+            def __init__(self, photo_id: int, sizes):
+                self.id = photo_id
+                self.sizes = sizes
+
         client = MediaClient()
         nav = Navigator(client, "@media_bot", "c", EventRouter(), cfg, state, logger, ZeroPerBot(), CountingLimiter(), gate)
         media_dir = tmp_path / "media"
@@ -110,22 +122,37 @@ def test_navigator_download_media_uses_limiters_and_pauses_floodgate(tmp_path: P
             assert await nav.download_media(big_msg, media_dir) is None
             assert acquire_calls == 0
 
+            # Oversized photos (PhotoSize and PhotoSizeProgressive) also skip download and limiter
+            big_photo_msg = FakeMessage(11, "big_photo", photo=Photo(11, [PhotoSize(size=1024), PhotoSize(size=5_000_000)]))
+            assert await nav.download_media(big_photo_msg, media_dir) is None
+            assert acquire_calls == 0
+
+            prog_photo_msg = FakeMessage(12, "prog_photo", photo=Photo(12, [PhotoSize(sizes=[100_000, 3_500_000])]))
+            assert await nav.download_media(prog_photo_msg, media_dir) is None
+            assert acquire_calls == 0
+
+            # Photo within max_size_bytes downloads normally
+            small_photo_msg = FakeMessage(13, "ok_photo", photo=Photo(13, [PhotoSize(size=512)]))
+            saved_photo = await nav.download_media(small_photo_msg, media_dir)
+            assert saved_photo is not None and Path(saved_photo).exists()
+            assert acquire_calls == 1
+
             # Uncached media acquires limiter once and downloads
             ok_msg = FakeMessage(2, "ok", document=Doc(2, size=50))
             saved = await nav.download_media(ok_msg, media_dir)
             assert saved is not None and Path(saved).exists()
-            assert acquire_calls == 1
+            assert acquire_calls == 2
 
             # Cached media hits disk without hitting limiter again
             cached = await nav.download_media(ok_msg, media_dir)
             assert cached == saved
-            assert acquire_calls == 1
+            assert acquire_calls == 2
 
             # FloodWaitError during download triggers FloodGate pause
             client.fail_next = True
             fw_msg = FakeMessage(3, "fw", document=Doc(3, size=50))
             assert await nav.download_media(fw_msg, media_dir) is None
-            assert acquire_calls == 2
+            assert acquire_calls == 3
             assert gate.paused is True
 
         asyncio.run(scenario())

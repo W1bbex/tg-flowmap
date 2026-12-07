@@ -386,6 +386,8 @@ class RecoveryService:
         if ctx.state.progress_get(ctx.bot, once_key, "") == "1":
             return None, None, None, None
         text = ctx.state.latest_message_text(ctx.bot, screen_id)
+        if ctx.safety.screen_is_sensitive(text or ""):
+            return None, None, None, None
         answer = ctx.safety.manual_answer(ctx.manual_answers, ctx.bot, text or "")
         if not answer:
             return None, None, None, None
@@ -415,12 +417,20 @@ class RecoveryService:
             ok = await self.return_to_screen(screen_id, base_path, route_id)
             if not ok or ctx.current_screen_id != screen_id:
                 return
+        live_text = (
+            getattr(ctx.current_msg, "raw_text", None)
+            or getattr(ctx.current_msg, "text", None)
+            or ""
+        )
+        if live_text and ctx.safety.screen_is_sensitive(live_text):
+            return
         from_rowid = ctx.current_msg_rowid
         await ctx.ensure_action_budget_async()
         outcome = await ctx.navigator.send_text(answer, why="manual_answer")
         await asyncio.to_thread(self._record_manual_answer_bump)
-        if outcome.message is not None:
+        if getattr(outcome, "delivered", False) or outcome.message is not None:
             await asyncio.to_thread(ctx.state.progress_set, ctx.bot, once_key, "1")
+        if outcome.message is not None:
             masked = f"manual answer: {mask_secret(answer)}"
             msgs = [(_outcome_event_type(outcome.kind), outcome.message)]
             for kind, m in (getattr(outcome, "extra_messages", None) or []):
