@@ -249,3 +249,27 @@ def test_navigation_graph_get_outgoing_copy_and_confidence_threshold(cfg, state,
 
     crawler._current_screen_id = "s0"
     assert crawler.recovery._find_local_return_path("s1") is None
+
+
+def test_recovery_refuses_stale_candidate_and_answer_only_local_path_no_teleport(cfg, state, tmp_path):
+    from unittest.mock import AsyncMock, MagicMock
+    from tg_flowmap.dast.models import PressOutcome
+    from tg_flowmap.dast.navigation_graph import EdgeInfo
+
+    state.register_bot(BOT, 10)
+    state.upsert_screen(BOT, "s0", "fp0", 0, "Root")
+    nav = FakeNavigator(FakeMessage(1, "Root"), {})
+    nav.press_button = AsyncMock(return_value=PressOutcome(kind="answer_only", message=None))
+    crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
+    msg = MagicMock(id=1, raw_text="Root", message="Root")
+    crawler._set_position("s0", msg, 1)
+
+    assert crawler.recovery._select_replay_button({"action": "Menu", "label": "Menu"}, []) is None
+
+    async def scenario():
+        edge = EdgeInfo(source_screen_id="s0", action_id="act_1", destination_screen_id="s1")
+        ok = await crawler._execute_local_path([edge])
+        assert ok is False
+        assert crawler._current_screen_id == "s0"
+
+    asyncio.run(scenario())

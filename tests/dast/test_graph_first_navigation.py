@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler, make_message_capture
 
 from tg_flowmap.dast.config import Config
 from tg_flowmap.dast.crawler import BotCrawler
@@ -104,13 +104,7 @@ def test_binary_callback_bytes_exact_roundtrip(cfg, state):
     bref = ButtonRef(0, 0, "Binary Test", "callback", callback_data=raw_bytes)
     
     rowid = state.insert_message(
-        capture_message_stub := type("Cap", (), {
-            "bot": BOT, "chat_id": 123, "message_id": 1, "version": 1,
-            "event_type": "new", "captured_at": "2026-08-17T00:00:00Z",
-            "raw_text": "Binary", "html": "Binary", "date": None,
-            "edit_date": None, "reply_to_msg_id": None, "entities": [],
-            "media": [], "has_force_reply": False, "emojis": [],
-        })(),
+        make_message_capture(BOT, raw_text="Binary"),
         "s_bin_test",
     )
     state.insert_button_instances(BOT, "s_bin_test", rowid, [bref])
@@ -360,22 +354,26 @@ def test_resume_preserves_graph_and_frontier(cfg, tmp_path):
     """После закрытия и повторного открытия State все экраны, рёбра графа и метрики восстанавливаются."""
     db_file = tmp_path / "resume_test.db"
     s1 = State(db_file)
-    s1.register_bot(BOT)
-    s1.upsert_screen(BOT, "s_root", "fp_root", 0, "Root Screen", False)
-    s1.upsert_graph_edge(BOT, {
-        "source_screen_id": "s_root", "action_id": "act_1",
-        "destination_screen_id": "s_sec", "confidence": 0.95
-    })
-    s1.metric_incr(BOT, "telegram_actions", 5)
-    s1.close()
+    try:
+        s1.register_bot(BOT)
+        s1.upsert_screen(BOT, "s_root", "fp_root", 0, "Root Screen", False)
+        s1.upsert_graph_edge(BOT, {
+            "source_screen_id": "s_root", "action_id": "act_1",
+            "destination_screen_id": "s_sec", "confidence": 0.95
+        })
+        s1.metric_incr(BOT, "telegram_actions", 5)
+    finally:
+        s1.close()
 
     # Открываем заново
     s2 = State(db_file)
-    edges = s2.graph_edges_all(BOT)
-    assert len(edges) == 1
-    assert edges[0]["action_id"] == "act_1"
-    assert s2.metric_get(BOT, "telegram_actions") == 5
-    s2.close()
+    try:
+        edges = s2.graph_edges_all(BOT)
+        assert len(edges) == 1
+        assert edges[0]["action_id"] == "act_1"
+        assert s2.metric_get(BOT, "telegram_actions") == 5
+    finally:
+        s2.close()
 
 
 # 14. Ctrl+C: crawler корректно останавливается
@@ -521,13 +519,7 @@ def test_safety_blocked_button_never_selected_by_planner(cfg, state):
     
     # Вставляем сообщение для получения message_rowid
     rowid = state.insert_message(
-        type("Cap", (), {
-            "bot": BOT, "chat_id": 123, "message_id": 1, "version": 1,
-            "event_type": "new", "captured_at": "2026-08-17T00:00:00Z",
-            "raw_text": "Shop Screen", "html": "Shop Screen", "date": None,
-            "edit_date": None, "reply_to_msg_id": None, "entities": [],
-            "media": [], "has_force_reply": False, "emojis": [],
-        })(),
+        make_message_capture(BOT, raw_text="Shop Screen"),
         "s_shop",
     )
 
@@ -700,13 +692,7 @@ def test_map_html_xss_escaping_for_injected_labels(cfg, state, tmp_path):
     state.upsert_screen(BOT, "s_xss", "fp_xss", 0, xss_text, False)
 
     rowid = state.insert_message(
-        type("Cap", (), {
-            "bot": BOT, "chat_id": 123, "message_id": 1, "version": 1,
-            "event_type": "new", "captured_at": "2026-08-17T00:00:00Z",
-            "raw_text": xss_text, "html": xss_text, "date": None,
-            "edit_date": None, "reply_to_msg_id": None, "entities": [],
-            "media": [], "has_force_reply": False, "emojis": [],
-        })(),
+        make_message_capture(BOT, raw_text=xss_text),
         "s_xss",
     )
 

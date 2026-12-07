@@ -157,3 +157,25 @@ def factory_kb():
     btns = parser.get_keyboard("factory_kb", bot_file).all_buttons()
     assert [b.callback_data for b in btns] == ["OrderCb:0", "ToggleCb:False"]
 
+
+def test_unwind_call_chain_directly():
+    import ast
+    from tg_flowmap.sast.builder_utils import unwind_call_chain
+
+    call_expr = ast.parse("InlineKeyboardBuilder().button(text='Go', callback_data='go').adjust(2)").body[0].value
+    root_id, chain = unwind_call_chain(call_expr)
+    assert root_id is not None and "InlineKeyboardBuilder" in root_id
+    assert [name for name, _ in chain] == ["button", "adjust"]
+
+
+def test_lint_button_flags_null_emoji_and_invalid_button():
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.sast.linter import lint_button
+
+    kb = Keyboard(name="test_kb", rows=[[Button(text="Broken", icon_custom_emoji_id="bad_id")]])
+    node = MessageNode(id="cb:test", title="Test", keyboard=kb, source_file="bot.py", line_number=10)
+    issues = lint_button(kb.rows[0][0], node)
+    issue_types = {i.issue_type for i in issues}
+    assert "null_emoji" in issue_types
+    assert "invalid_button" in issue_types
+

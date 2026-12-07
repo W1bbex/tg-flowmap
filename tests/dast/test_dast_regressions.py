@@ -1,33 +1,13 @@
-import ast
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 from pathlib import Path
 import pytest
-from tg_flowmap.sast.evaluator import evaluate_ast_node
 from tg_flowmap.dast.crawler import BotCrawler
 from tg_flowmap.dast.config import Config
 from tg_flowmap.dast.state import State
 from tg_flowmap.dast.models import ButtonRef
 from tg_flowmap.dast.safety import SafetyFilter
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
-
-
-def test_evaluator_if_exp_condition_handling():
-    # True condition -> body
-    node_true = ast.parse('"admin" if True else "user"').body[0].value
-    assert evaluate_ast_node(node_true, {}, {}) == "admin"
-
-    # False condition -> orelse
-    node_false = ast.parse('"admin" if False else "user"').body[0].value
-    assert evaluate_ast_node(node_false, {}, {}) == "user"
-
-    # Unresolvable variable condition -> None (does not blindly return body)
-    node_unresolved = ast.parse('"admin" if is_admin else "user"').body[0].value
-    assert evaluate_ast_node(node_unresolved, {}, {}) is None
-
-    # Both branches identical -> resolves safely
-    node_same = ast.parse('"same" if is_admin else "same"').body[0].value
-    assert evaluate_ast_node(node_same, {}, {}) == "same"
 
 
 def test_crawler_cancellation_sets_paused(tmp_path: Path):
@@ -103,104 +83,6 @@ def test_crawler_fail_closed_on_low_confidence_button(tmp_path: Path):
             state.close()
 
     asyncio.run(_run())
-
-
-def test_dast_storage_and_navigation_invariants(tmp_path: Path):
-    from tg_flowmap.dast.auth import create_client
-    from tg_flowmap.dast.models import CallbackResult, PressOutcome
-    from tg_flowmap.dast.navigation_graph import EdgeInfo, NavigationGraph
-    from tg_flowmap.dast.route_planner import RoutePlanner
-    from tg_flowmap.dast.tl_serial import clean
-
-    # 1. tl_serial DAG reuse & non-finite float
-    shared = {"x": 1}
-    dag = {"a": shared, "b": shared, "bad_float": float("nan")}
-    cleaned_dag = clean(dag)
-    assert cleaned_dag["a"] == {"x": 1} and cleaned_dag["b"] == {"x": 1}
-    assert cleaned_dag["bad_float"] is None
-
-    # 2. Placeholder auth credentials fail fast
-    bad_cfg = Config(root=tmp_path, api_id=12345, api_hash="YOUR_TELEGRAM_API_HASH")
-    with pytest.raises(RuntimeError, match="API credentials"):
-        asyncio.run(create_client(bad_cfg))
-
-    # 3. Nested Database.transaction + SQLite chunked messages_all (>999 rows) + NULL metrics/progress
-    state = State(tmp_path / "bulk.db")
-    writer = TimelineWriter(tmp_path / "bulk.jsonl")
-    try:
-        state.register_bot("@bulk", 10)
-        state.upsert_screen("@bulk", "s0", "fp0", 0, "Root")
-        with state._db.transaction() as conn:
-            conn.execute("INSERT INTO metrics(bot, key, value) VALUES(?, ?, NULL)", ("@bulk", "null_metric"))
-            with state._db.transaction():
-                state._db.exec("INSERT INTO scan_progress(bot, key, value) VALUES(?, ?, NULL)", ("@bulk", "null_prog"))
-        assert state.metric_get("@bulk", "null_metric", 7) == 7
-        assert state.metrics_all("@bulk") == {}
-        assert state.progress_get("@bulk", "null_prog", "5") == "5"
-        assert state.progress_incr("@bulk", "null_prog") == 1
-
-        # Insert 1050 messages to exceed SQLite 999 variable limit on single IN(...)
-        with state._db.transaction() as conn:
-            for i in range(1050):
-                conn.execute(
-                    "INSERT INTO messages(bot, chat_id, message_id, version, event_type, captured_at, screen_id, raw_text) "
-                    "VALUES(?,?,?,?,?,?,?,?)",
-                    ("@bulk", 10, i + 1, 1, "new", "2026-11-29T00:00:00Z", "s0", f"msg {i}"),
-                )
-        msgs = state.messages_all("@bulk")
-        assert len(msgs) == 1050
-
-        # 4. RoutePlanner filters stale routes and picks shortest depth + propagates route_id
-        state.upsert_route("@bulk", "r_stale", "rfp1", None, "s1", [{"screen_id": "s1", "action": "stale"}], 1)
-        state.mark_route_stale("@bulk", "r_stale")
-        state.upsert_route("@bulk", "r_short", "rfp2", None, "s1", [{"screen_id": "s1", "action": "short"}], 1)
-        state.upsert_route("@bulk", "r_deep", "rfp3", None, "s1", [{"screen_id": "s1", "action": "s1"}, {"screen_id": "s1", "action": "s1"}], 2)
-        planner = RoutePlanner("@bulk", NavigationGraph("@bulk", state), frontier_strategy="bfs")
-        plan = planner.plan_next_step(
-            current_screen_id=None,
-            unexplored_actions_by_screen={"s1": [{"action_id": "act_x"}]},
-            known_routes=state.routes_all("@bulk"),
-        )
-        assert plan.plan_type == "recovery_start"
-        assert plan.recovery_route_id == "r_short"
-        assert len(plan.recovery_path_steps) == 1
-
-        # 5. insert_button_instances preserves existing action_id and avoids double emoji_occurrences
-        b1 = ButtonRef(row=0, col=0, label="Menu", button_type="callback", callback_data=b"m", custom_emoji_id="999001", message_id=1)
-        state.insert_button_instances("@bulk", "s0", 1, [b1])
-        first_aid = b1.button_fp
-        state.insert_buttons("@bulk", "s0", 1, [b1], [first_aid])
-        assert len(state.emoji_occurrences_all("@bulk")) == 1
-
-        b2 = ButtonRef(row=0, col=0, label="Menu", button_type="callback", callback_data=b"m2", url="https://changed.example", message_id=2)
-        state.insert_button_instances("@bulk", "s0", 2, [b2])
-        assert b2.button_fp == first_aid
-        assert len(state.actions_all("@bulk")) == 1
-        assert state.callbacks_all("@bulk") == []
-        state.add_callback("@bulk", b1.db_id, first_aid, CallbackResult(message="hi"))
-        assert len(state.callbacks_all("@bulk")) == 1
-
-        # 6. Recovery refuses stale historical cand & answer_only in execute_local_path does NOT teleport position
-        async def _check_recovery_and_local_path():
-            cfg = Config()
-            nav = MagicMock()
-            nav.press_button = AsyncMock(return_value=PressOutcome(kind="answer_only", message=None))
-            crawler = BotCrawler(cfg, state, ActionLogger(state, writer), SafetyFilter(cfg), nav, {}, "@bulk")
-            msg = MagicMock(id=1, raw_text="Root", message="Root")
-            crawler._set_position("s0", msg, 1)
-
-            # Empty cur_instances must yield None instead of stale button from DB history
-            assert crawler.recovery._select_replay_button({"action": "Menu", "label": "Menu"}, []) is None
-
-            edge = EdgeInfo(source_screen_id="s0", action_id=first_aid, destination_screen_id="s1")
-            ok = await crawler._execute_local_path([edge])
-            assert ok is False
-            assert crawler._current_screen_id == "s0"
-
-        asyncio.run(_check_recovery_and_local_path())
-    finally:
-        writer.close()
-        state.close()
 
 
 def test_safety_filter_blocks_inflected_danger_words_and_preserves_word_boundaries():
@@ -530,51 +412,6 @@ def test_set_bot_status_running_clears_finished_at_index_and_emoji_dedup(tmp_pat
         assert "777001" in state.screen_premium_emojis("@st_bot")["s_emo"]
     finally:
         state.close()
-
-
-def test_map_payload_omits_bloated_messages_and_comparison_zero_edit(tmp_path: Path):
-    from tg_flowmap.dast.comparison import build_comparison_md
-    from tg_flowmap.dast.map_render import build_map_payload
-
-    state = State(tmp_path / "map_zero.db")
-    try:
-        state.register_bot("@m_bot")
-        state.upsert_screen("@m_bot", "s0", "fp0", 0, "Root")
-        state._exec(
-            "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at, screen_id, raw_text) "
-            "VALUES (1, '@m_bot', 1, 1, 'new', '2026-01-01T00:00:00Z', 's0', 'Root full text')"
-        )
-        nodes, _ = build_map_payload(state, "@m_bot")
-        assert len(nodes) == 1
-        assert nodes[0]["messages_count"] == 1
-        assert "messages" not in nodes[0]
-    finally:
-        state.close()
-
-    md = build_comparison_md([
-        {
-            "bot": "@zero_bot",
-            "screens": 1,
-            "buttons": 0,
-            "blocked_buttons": 0,
-            "routes": 1,
-            "dead_ends": 0,
-            "missing_back": 0,
-            "product_screens": 0,
-            "photo_product_screens": 0,
-            "max_depth": 0,
-            "timeouts_errors": 0,
-            "transitions": 0,
-            "metrics": {},
-            "root_sections": [],
-            "result_counts": {"edit": 0, "new": 0},
-            "price_examples": [],
-            "no_stock_hits": 0,
-            "blocked_reasons": {},
-            "checkout_zone_screens": [],
-        }
-    ])
-    assert "переключение экранов через `edit_message`" not in md
 
 
 def test_exhausted_and_max_restarts_return_non_done_statuses(tmp_path: Path):

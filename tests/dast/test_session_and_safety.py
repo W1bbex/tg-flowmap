@@ -182,3 +182,12 @@ def test_auth_put_your_api_id() -> None:
             await create_client(cfg)
 
     asyncio.run(_run())
+
+
+def test_auth_placeholder_api_hash_rejected(tmp_path):
+    import asyncio
+    from tg_flowmap.dast.auth import create_client
+
+    bad_cfg = Config(root=tmp_path, api_id=12345, api_hash="YOUR_TELEGRAM_API_HASH")
+    with pytest.raises(RuntimeError, match="API credentials"):
+        asyncio.run(create_client(bad_cfg))

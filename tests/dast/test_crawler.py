@@ -20,7 +20,7 @@ from tg_flowmap.dast.ratelimit import FloodGate
 from tg_flowmap.dast.safety import SafetyFilter
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
 from tg_flowmap.dast.crawler import BotCrawler
-from conftest import FakeMessage, FakeNavigator, inline_markup
+from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler_manual
 
 BOT = "@fake_bot"
 
@@ -59,13 +59,6 @@ def happy_transitions():
         b"item300": {"kind": "edit", "msg": card_msg()},
         b"cardback": {"kind": "edit", "msg": catalog_msg()},
     }
-
-
-def make_crawler_manual(cfg, state, nav, manual=None, tmp_path=None):
-    writer = TimelineWriter(tmp_path / "manual.jsonl")
-    logger = ActionLogger(state, writer)
-    return BotCrawler(cfg, state, logger, SafetyFilter(cfg), nav,
-                      manual or {}, BOT, media_dir=tmp_path / "media")
 
 
 # ------------------------------------------------------------------ тесты
@@ -253,7 +246,7 @@ def test_requires_input_and_manual_answer(cfg, state, tmp_path):
     manual = {BOT: {"screens": [
         {"match": "Введите email:", "match_type": "exact",
          "answer": "research@example.com"}]}}
-    crawler = make_crawler_manual(cfg, state, nav, manual, tmp_path)
+    crawler = make_crawler_manual(cfg, state, nav, manual, tmp_path, bot=BOT)
     asyncio.run(crawler.run())
 
     # Ответ отправлен при первом визите (graph-first избегает повторного replay ввода)

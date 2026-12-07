@@ -253,3 +253,97 @@ def test_markdown_report_escapes_pipe_in_blocked_reason():
     )
     assert "BLOCKED: blocked_pattern:pay\\|buy" in md_report
 
+
+def test_dast_map_template_renders_valid_html(tmp_path):
+    from pathlib import Path
+    import tg_flowmap.dast.map_render as map_render
+    from tg_flowmap.dast.map_render import generate_maps
+    from tg_flowmap.dast.state import State
+
+    template_file = Path(map_render.__file__).resolve().parent / "templates" / "dast_map.html"
+    assert template_file.is_file()
+
+    state = State(tmp_path / "map_tpl.db")
+    try:
+        state.register_bot("@xss</script>bot", chat_id=1)
+        state.upsert_screen("@xss</script>bot", "scr_home", "fp_home", depth=0, text_norm="Welcome <script>")
+        outputs = generate_maps(state, "@xss</script>bot", tmp_path / "maps_out")
+        rendered = outputs["html"].read_text(encoding="utf-8")
+        assert "__BOT_TITLE__" not in rendered
+        assert "__BOT_HEADING__" not in rendered
+        assert "__ESCAPED_DATA__" not in rendered
+        assert "@xss&lt;/script&gt;bot" in rendered
+        assert "\\u003cscript\\u003e" in rendered
+    finally:
+        state.close()
+
+
+def test_map_payload_omits_bloated_messages(tmp_path):
+    from tg_flowmap.dast.map_render import build_map_payload
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "map_zero.db")
+    try:
+        state.register_bot("@m_bot")
+        state.upsert_screen("@m_bot", "s0", "fp0", 0, "Root")
+        state._exec(
+            "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at, screen_id, raw_text) "
+            "VALUES (1, '@m_bot', 1, 1, 'new', '2026-01-01T00:00:00Z', 's0', 'Root full text')"
+        )
+        nodes, _ = build_map_payload(state, "@m_bot")
+        assert len(nodes) == 1
+        assert nodes[0]["messages_count"] == 1
+        assert "messages" not in nodes[0]
+    finally:
+        state.close()
+
+
+def test_comparison_omits_zero_edit_note():
+    from tg_flowmap.dast.comparison import build_comparison_md
+
+    md = build_comparison_md([
+        {
+            "bot": "@zero_bot",
+            "screens": 1,
+            "buttons": 0,
+            "blocked_buttons": 0,
+            "routes": 1,
+            "dead_ends": 0,
+            "missing_back": 0,
+            "product_screens": 0,
+            "photo_product_screens": 0,
+            "max_depth": 0,
+            "timeouts_errors": 0,
+            "transitions": 0,
+            "metrics": {},
+            "root_sections": [],
+            "result_counts": {"edit": 0, "new": 0},
+            "price_examples": [],
+            "no_stock_hits": 0,
+            "blocked_reasons": {},
+            "checkout_zone_screens": [],
+        }
+    ])
+    assert "переключение экранов через `edit_message`" not in md
+
+
+def test_mermaid_syntax_recovery_edges():
+    """Ensures Mermaid generation doesn't produce invalid double-pipe syntax."""
+    from tg_flowmap.dast.map_render import _render_map_mmd
+
+    nodes = [{"id": "s1", "text_norm": "Screen 1"}, {"id": "s2", "text_norm": "Screen 2"}]
+    edges = [{"source": "s1", "target": "s2", "label": "back", "result_type": "recovery"}]
+    mmd = _render_map_mmd("@test_bot", nodes, edges)
+    assert "|recovery||" not in mmd
+    assert '-.->|"recovery: back"|' in mmd
+
+
+def test_html_render_blocks_javascript_urls():
+    """Ensures html_render replaces javascript: with safe fallback href."""
+    from telethon.tl.types import MessageEntityTextUrl
+
+    ent = MessageEntityTextUrl(offset=0, length=4, url="javascript:alert(1)")
+    html_out = render_html("link", [ent])
+    assert 'href="javascript:' not in html_out
+    assert 'href="#"' in html_out
+

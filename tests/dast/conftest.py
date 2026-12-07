@@ -16,7 +16,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from tg_flowmap.dast.config import Config  # noqa: E402
 from tg_flowmap.dast.crawler import BotCrawler  # noqa: E402
-from tg_flowmap.dast.models import CallbackResult, PressOutcome  # noqa: E402
+from tg_flowmap.dast.models import CallbackResult, MessageCapture, PressOutcome  # noqa: E402
 from tg_flowmap.dast.safety import SafetyFilter  # noqa: E402
 from tg_flowmap.dast.state import State  # noqa: E402
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter  # noqa: E402
@@ -82,7 +82,7 @@ def inline_markup(spec: list[list[tuple | dict]]):
 
 
 def reply_markup(labels: list[list[str]]):
-    rows = [KeyboardButtonRow(buttons=[KeyboardButton(text=l) for l in row])
+    rows = [KeyboardButtonRow(buttons=[KeyboardButton(text=label) for label in row])
             for row in labels]
     return ReplyKeyboardMarkup(rows=rows, resize=None, single_use=None,
                                selective=None, placeholder=None, is_persistent=None)
@@ -183,3 +183,56 @@ def state(cfg):
     s = State(cfg.db_path)
     yield s
     s.close()
+
+
+class LimiterStub:
+    async def wait(self):
+        return None
+
+    async def acquire(self):
+        return None
+
+
+def make_message_capture(
+    bot: str,
+    *,
+    chat_id: int = 123,
+    message_id: int = 1,
+    version: int = 1,
+    event_type: str = "new",
+    captured_at: str = "2026-08-17T00:00:00Z",
+    raw_text: str = "",
+    html: str | None = None,
+    date: str | None = None,
+    edit_date: str | None = None,
+    reply_to_msg_id: int | None = None,
+    entities: list | None = None,
+    media: list | None = None,
+    has_force_reply: bool = False,
+    emojis: list | None = None,
+) -> MessageCapture:
+    return MessageCapture(
+        bot=bot,
+        chat_id=chat_id,
+        message_id=message_id,
+        version=version,
+        event_type=event_type,
+        captured_at=captured_at,
+        raw_text=raw_text,
+        html=raw_text if html is None else html,
+        date=date,
+        edit_date=edit_date,
+        reply_to_msg_id=reply_to_msg_id,
+        entities=entities or [],
+        media=media or [],
+        has_force_reply=has_force_reply,
+        emojis=emojis or [],
+    )
+
+
+def make_crawler_manual(cfg, state, nav, manual=None, tmp_path=None, bot="@fake_bot"):
+    writer = TimelineWriter((tmp_path or cfg.root) / f"manual_{bot}.jsonl")
+    weakref.finalize(writer, writer.close)
+    logger = ActionLogger(state, writer)
+    return BotCrawler(cfg, state, logger, SafetyFilter(cfg), nav,
+                      manual or {}, bot, media_dir=(tmp_path or cfg.root) / "media")

@@ -16,7 +16,7 @@ from tg_flowmap.dast.navigator import EventRouter, Navigator
 from tg_flowmap.dast.ratelimit import FloodGate
 from tg_flowmap.dast.safety import SafetyFilter
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
-from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+from conftest import FakeMessage, FakeNavigator, LimiterStub, inline_markup, make_crawler
 
 BOT = "@fake_bot"
 
@@ -579,12 +579,6 @@ def test_real_navigator_and_event_router_multi_message_start(cfg, state, tmp_pat
             router.feed("new", menu)
             return None
 
-    class LimiterStub:
-        async def wait(self):
-            return None
-        async def acquire(self):
-            return None
-
     nav = Navigator(
         FakeTelethonClient(), BOT, "chat", router, cfg, state, logger,
         LimiterStub(), LimiterStub(), FloodGate(),
@@ -729,12 +723,6 @@ def test_resume_with_pending_frontier_and_multi_message_start_pipeline(cfg, stat
             return None
 
         async def get_messages(self, chat, ids=None):
-            return None
-
-    class LimiterStub:
-        async def wait(self):
-            return None
-        async def acquire(self):
             return None
 
     class Step1Nav(FakeNavigator):

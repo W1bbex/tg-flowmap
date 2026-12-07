@@ -82,3 +82,15 @@ def test_run_compare_does_not_create_output_dir_on_missing_source(tmp_path):
     out_dir = tmp_path / "deferred_out"
     assert run_compare(str(tmp_path / "missing_a.py"), str(tmp_path / "missing_b.py"), output_dir=out_dir) == 1
     assert not out_dir.exists()
+
+
+def test_load_target_data_reads_single_python_file(tmp_path):
+    bot_file = tmp_path / "bot.py"
+    bot_file.write_text(
+        'from aiogram.types import InlineKeyboardButton\n'
+        'kb = [[InlineKeyboardButton(text="Go", callback_data="go")]]\n',
+        encoding="utf-8",
+    )
+    loaded = load_target_data(str(bot_file), tmp_path / "out")
+    assert loaded is not None
+    assert "metrics" in loaded and "screens" in loaded

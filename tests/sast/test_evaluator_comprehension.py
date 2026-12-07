@@ -170,3 +170,46 @@ def test_evaluator_dict_get_supports_int_key_fallback():
     missing = ast.parse("{1: 'one'}.get(2, 'fallback')", mode="eval").body
     assert evaluate_ast_node(missing) == "fallback"
 
+
+def test_evaluator_if_exp_condition_handling():
+    node_true = ast.parse('"admin" if True else "user"').body[0].value
+    assert evaluate_ast_node(node_true, {}, {}) == "admin"
+
+    node_false = ast.parse('"admin" if False else "user"').body[0].value
+    assert evaluate_ast_node(node_false, {}, {}) == "user"
+
+    node_unresolved = ast.parse('"admin" if is_admin else "user"').body[0].value
+    assert evaluate_ast_node(node_unresolved, {}, {}) is None
+
+    node_same = ast.parse('"same" if is_admin else "same"').body[0].value
+    assert evaluate_ast_node(node_same, {}, {}) == "same"
+
+
+def test_evaluator_recursion_guard_and_tuples_sets_unary():
+    """Tests max recursion depth protection and handling of UnaryOp, Tuple, Set."""
+    tree = ast.parse("-42")
+    assert evaluate_ast_node(tree.body[0].value) == -42
+
+    tree_tuple = ast.parse("('/start', '/help')")
+    assert evaluate_ast_node(tree_tuple.body[0].value) == ("/start", "/help")
+
+    tree_set = ast.parse("{'a', 'b'}")
+    assert evaluate_ast_node(tree_set.body[0].value) == {"a", "b"}
+
+    local_vars = {"a": ast.Name(id="b"), "b": ast.Name(id="a")}
+    res = evaluate_ast_node(ast.Name(id="a"), local_vars=local_vars, max_depth=5)
+    assert res is None
+
+
+def test_evaluator_subscript_dict_and_list():
+    """Verifies that evaluate_ast_node evaluates dict and list subscripting."""
+    tree = ast.parse("ROUTES['catalog']")
+    local_vars = {"ROUTES": {"catalog": "screens.catalog", "help": "screens.help"}}
+    result = evaluate_ast_node(tree.body[0].value, local_vars=local_vars)
+    assert result == "screens.catalog"
+
+    tree_list = ast.parse("BUTTONS[1]")
+    local_vars_list = {"BUTTONS": ["back", "forward", "cancel"]}
+    result_list = evaluate_ast_node(tree_list.body[0].value, local_vars=local_vars_list)
+    assert result_list == "forward"
+

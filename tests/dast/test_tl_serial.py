@@ -70,3 +70,11 @@ def test_tl_serial_clean_handles_cycles():
     cleaned = clean(cyclic_dict)
     assert cleaned["a"] == 1
     assert "$cycle" in cleaned["self"]
+
+
+def test_tl_serial_clean_preserves_dag_and_nan_float():
+    shared = {"x": 1}
+    dag = {"a": shared, "b": shared, "bad_float": float("nan")}
+    cleaned_dag = clean(dag)
+    assert cleaned_dag["a"] == {"x": 1} and cleaned_dag["b"] == {"x": 1}
+    assert cleaned_dag["bad_float"] is None

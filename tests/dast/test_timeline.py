@@ -5,6 +5,7 @@ import asyncio
 import json
 
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter, read_valid_lines
+from conftest import LimiterStub
 
 BOT = "@bot_a"
 BOT2 = "@bot_b"
@@ -104,13 +105,6 @@ def test_navigator_send_text_masks_secret_in_timeline(tmp_path):
     class FakeClient:
         async def send_message(self, chat, text):
             sent_raw.append(text)
-            return None
-
-    class LimiterStub:
-        async def wait(self):
-            return None
-
-        async def acquire(self):
             return None
 
     nav = Navigator(

@@ -462,3 +462,117 @@ def test_screens_repo_null_screen_id_raw_text_and_sql_latest_map(state, monkeypa
     assert details_map["s1"]["version"] == 2
     assert len(details_map["s1"]["media"]) == 1
 
+
+def test_state_storage_repos_named_read_queries(tmp_path):
+    from tg_flowmap.dast.models import EntityInfo, MediaInfo, MessageCapture
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "test_repos.db")
+    try:
+        state.register_bot("@shop_bot", chat_id=101)
+        state.upsert_screen("@shop_bot", "scr_1", "fp_1", depth=0, text_norm="Catalog", requires_input=False)
+
+        cap1 = MessageCapture(
+            bot="@shop_bot",
+            chat_id=101,
+            message_id=1,
+            version=1,
+            event_type="new",
+            captured_at="2026-11-29T12:00:00+00:00",
+            raw_text="First draft",
+            html="First draft",
+            date="2026-11-29T12:00:00+00:00",
+            edit_date=None,
+            reply_to_msg_id=None,
+            has_force_reply=False,
+            entities=[EntityInfo(type="custom_emoji", offset=0, length=2, document_id=555001, is_premium=True, symbol="★")],
+            media=[MediaInfo(kind="photo", tg_id="p1", size=1234, file_path="/tmp/p1.jpg")],
+        )
+        cap2 = MessageCapture(
+            bot="@shop_bot",
+            chat_id=101,
+            message_id=1,
+            version=2,
+            event_type="edit",
+            captured_at="2026-11-29T12:01:00+00:00",
+            raw_text="Price: 500 RUB",
+            html="Price: 500 RUB",
+            date="2026-11-29T12:01:00+00:00",
+            edit_date=None,
+            reply_to_msg_id=None,
+            has_force_reply=False,
+        )
+        state.insert_message(cap1, "scr_1")
+        state.insert_message(cap2, "scr_1")
+
+        assert state.screen_texts_map("@shop_bot") == {"scr_1": "Price: 500 RUB"}
+        latest = state.latest_message_with_details("@shop_bot", "scr_1")
+        assert latest is not None and latest["raw_text"] == "Price: 500 RUB"
+        assert state.screen_premium_emojis("@shop_bot") == {"scr_1": {"555001"}}
+        assert [v["version"] for v in state.screen_message_versions("@shop_bot", "scr_1")] == [1, 2]
+        assert len(state.screen_media_rows("@shop_bot", "scr_1")) == 1
+        assert state.screens_with_photo_media("@shop_bot") == {"scr_1"}
+    finally:
+        state.close()
+
+
+def test_database_nested_transaction_null_metrics_and_chunked_messages_all(tmp_path):
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "bulk.db")
+    try:
+        state.register_bot("@bulk", 10)
+        state.upsert_screen("@bulk", "s0", "fp0", 0, "Root")
+        with state._db.transaction() as conn:
+            conn.execute("INSERT INTO metrics(bot, key, value) VALUES(?, ?, NULL)", ("@bulk", "null_metric"))
+            with state._db.transaction():
+                state._db.exec("INSERT INTO scan_progress(bot, key, value) VALUES(?, ?, NULL)", ("@bulk", "null_prog"))
+        assert state.metric_get("@bulk", "null_metric", 7) == 7
+        assert state.metrics_all("@bulk") == {}
+        assert state.progress_get("@bulk", "null_prog", "5") == "5"
+        assert state.progress_incr("@bulk", "null_prog") == 1
+
+        with state._db.transaction() as conn:
+            for i in range(1050):
+                conn.execute(
+                    "INSERT INTO messages(bot, chat_id, message_id, version, event_type, captured_at, screen_id, raw_text) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    ("@bulk", 10, i + 1, 1, "new", "2026-11-29T00:00:00Z", "s0", f"msg {i}"),
+                )
+        msgs = state.messages_all("@bulk")
+        assert len(msgs) == 1050
+    finally:
+        state.close()
+
+
+def test_insert_button_instances_preserves_action_id_and_single_emoji(tmp_path):
+    from tg_flowmap.dast.models import ButtonRef, CallbackResult
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "actions_emo.db")
+    try:
+        state.register_bot("@bulk", 10)
+        state.upsert_screen("@bulk", "s0", "fp0", 0, "Root")
+        with state._db.transaction() as conn:
+            for mid in (1, 2):
+                conn.execute(
+                    "INSERT INTO messages(id, bot, chat_id, message_id, version, event_type, captured_at, screen_id, raw_text) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    (mid, "@bulk", 10, mid, 1, "new", "2026-11-29T00:00:00Z", "s0", f"msg {mid}"),
+                )
+        b1 = ButtonRef(row=0, col=0, label="Menu", button_type="callback", callback_data=b"m", custom_emoji_id="999001", message_id=1)
+        state.insert_button_instances("@bulk", "s0", 1, [b1])
+        first_aid = b1.button_fp
+        state.insert_buttons("@bulk", "s0", 1, [b1], [first_aid])
+        assert len(state.emoji_occurrences_all("@bulk")) == 1
+
+        b2 = ButtonRef(row=0, col=0, label="Menu", button_type="callback", callback_data=b"m2", url="https://changed.example", message_id=2)
+        state.insert_button_instances("@bulk", "s0", 2, [b2])
+        assert b2.button_fp == first_aid
+        assert len(state.actions_all("@bulk")) == 1
+        assert state.callbacks_all("@bulk") == []
+        state.add_callback("@bulk", b1.db_id, first_aid, CallbackResult(message="hi"))
+        assert len(state.callbacks_all("@bulk")) == 1
+    finally:
+        state.close()
+

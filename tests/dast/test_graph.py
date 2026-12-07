@@ -174,3 +174,93 @@ def test_navigation_graph_persists_unstable_edges_to_sqlite(tmp_path) -> None:
             assert e["confidence"] <= 0.5
     finally:
         state.close()
+
+
+def test_navigation_graph_shared_dijkstra():
+    from tg_flowmap.dast.navigation_graph import NavigationGraph
+
+    graph = NavigationGraph("@demo_bot")
+    graph.record_transition("s0", "act_1", "s1", "edit", success=True)
+    graph.record_transition("s1", "act_2", "s2", "edit", success=True)
+    graph.record_transition("s0", "act_3", "s3", "edit", success=True)
+
+    shortest = graph.find_shortest_path("s0", "s2")
+    assert shortest is not None
+    assert [edge.destination_screen_id for edge in shortest] == ["s1", "s2"]
+
+    nearest = graph.find_nearest_screen_with_targets("s0", {"s2", "s3"})
+    assert nearest is not None
+    sid, edges, _cost = nearest
+    assert sid == "s3"
+    assert len(edges) == 1
+
+    direct = graph._dijkstra("s0", lambda node: node == "s2")
+    assert direct is not None and direct[0] == "s2"
+
+
+def test_route_planner_filters_stale_routes_and_picks_shortest(tmp_path):
+    from tg_flowmap.dast.navigation_graph import NavigationGraph
+    from tg_flowmap.dast.route_planner import RoutePlanner
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "planner_routes.db")
+    try:
+        state.register_bot("@bulk", 10)
+        state.upsert_route("@bulk", "r_stale", "rfp1", None, "s1", [{"screen_id": "s1", "action": "stale"}], 1)
+        state.mark_route_stale("@bulk", "r_stale")
+        state.upsert_route("@bulk", "r_short", "rfp2", None, "s1", [{"screen_id": "s1", "action": "short"}], 1)
+        state.upsert_route("@bulk", "r_deep", "rfp3", None, "s1", [{"screen_id": "s1", "action": "s1"}, {"screen_id": "s1", "action": "s1"}], 2)
+        planner = RoutePlanner("@bulk", NavigationGraph("@bulk", state), frontier_strategy="bfs")
+        plan = planner.plan_next_step(
+            current_screen_id=None,
+            unexplored_actions_by_screen={"s1": [{"action_id": "act_x"}]},
+            known_routes=state.routes_all("@bulk"),
+        )
+        assert plan.plan_type == "recovery_start"
+        assert plan.recovery_route_id == "r_short"
+        assert len(plan.recovery_path_steps) == 1
+    finally:
+        state.close()
+
+
+def test_failed_edge_preserves_zero_values_after_reload():
+    from tg_flowmap.dast.navigation_graph import NavigationGraph
+    from tg_flowmap.dast.state import State
+
+    state = State(":memory:")
+    try:
+        graph = NavigationGraph("@assessment", state)
+        edge = graph.record_transition("source", "action", "target", success=False)
+        before = (edge.confidence, edge.success_count)
+        reloaded = NavigationGraph("@assessment", state).edges[("source", "action", "target")]
+        assert (reloaded.confidence, reloaded.success_count) == before
+    finally:
+        state.close()
+
+
+def test_dijkstra_tie_breaker_equal_costs():
+    """Ensures Dijkstra doesn't crash with TypeError when alternative paths have equal cost."""
+    from tg_flowmap.dast.navigation_graph import EdgeInfo, NavigationGraph
+
+    graph = NavigationGraph("@test_bot")
+    graph.add_node("start")
+    graph.add_node("mid1")
+    graph.add_node("mid2")
+    graph.add_node("target")
+
+    edge1 = EdgeInfo("start", "act_mid1", "mid1", confidence=1.0)
+    edge2 = EdgeInfo("mid1", "act_target1", "target", confidence=1.0)
+    edge3 = EdgeInfo("start", "act_mid2", "mid2", confidence=1.0)
+    edge4 = EdgeInfo("mid2", "act_target2", "target", confidence=1.0)
+
+    graph.outgoing["start"] = [edge1, edge3]
+    graph.outgoing["mid1"] = [edge2]
+    graph.outgoing["mid2"] = [edge4]
+
+    path = graph.find_shortest_path("start", "target")
+    assert path is not None
+    assert len(path) == 2
+
+    nearest = graph.find_nearest_screen_with_targets("start", {"target"})
+    assert nearest is not None
+    assert nearest[0] == "target"

@@ -188,3 +188,122 @@ def test_llm_exporter_handles_message_nodes_and_null_counts() -> None:
     assert "| **Всего экранов** | не измерено | 3 |" in prompt
     assert "| **Всего кнопок / действий** | не измерено | не измерено |" in prompt
     assert "| None |" not in prompt
+
+
+def test_load_env_token_from_bot_file_parent(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("BOT_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    bot_dir = tmp_path / "bot_proj"
+    bot_dir.mkdir()
+    bot_file = bot_dir / "bot.py"
+    bot_file.write_text("# bot", encoding="utf-8")
+    (bot_dir / ".env").write_text("BOT_TOKEN=123456:ABCDEF_test_token\n", encoding="utf-8")
+
+    assert load_env_token(bot_file) == "123456:ABCDEF_test_token"
+
+
+def test_env_token_logs_warning_on_unreadable_dotenv(tmp_path: Path, monkeypatch, caplog):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("BOT_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    (tmp_path / ".env").mkdir()
+    with caplog.at_level("WARNING", logger="tg_flowmap.core.env"):
+        token = load_env_token(tmp_path)
+
+    assert token is None
+    assert any(rec.levelname == "WARNING" and ".env" in rec.message for rec in caplog.records)
+
+
+def test_comparator_supports_raw_screens_list_and_omits_fabricated_depth():
+    raw_dast = {
+        "bot": "@sample_bot",
+        "screens": [
+            {"id": "s1", "title": "Start", "text": "Welcome", "buttons": [{"label": "Go"}, {"label": "Back"}]},
+            {"id": "s2", "title": "Leaf", "text": "Done", "buttons": []},
+        ],
+    }
+    comp = BotComparator("SampleBot", raw_dast, "OtherBot", {"nodes": {}})
+    metrics_a, _ = comp._resolve_metrics()
+
+    assert metrics_a["screens_count"] == 2
+    assert metrics_a["buttons_count"] == 2
+    assert metrics_a["max_depth"] is None
+
+
+def test_comparator_handles_none_keyboards_and_botmap_object():
+    """Tests that BotComparator handles both dicts with None keyboards and BotMap dataclasses."""
+    bot_map = BotMap()
+    node = MessageNode(id="test", title="Test", source_file="b.py", line_number=1)
+    node.keyboard = None
+    bot_map.nodes["test"] = node
+
+    dict_with_none_kb = {
+        "nodes": {
+            "root": {"keyboard": None, "title": "Root"},
+            "sub": {"keyboard": {"rows": [[{"text": "Btn"}]]}},
+        },
+        "issues": [],
+    }
+
+    comparator = BotComparator("BotA", bot_map, "BotB", dict_with_none_kb)
+    metrics_a, metrics_b = comparator._resolve_metrics()
+    assert metrics_a["screens_count"] == 1
+    assert metrics_b["screens_count"] == 2
+    assert metrics_b["buttons_count"] == 1
+
+    md = comparator.build_comparison_markdown()
+    assert "BotA" in md
+    assert "BotB" in md
+
+
+def test_comparator_leader_returns_draw_on_non_numeric_metrics():
+    """Non-numeric unequal metrics must not award victory to bot_a."""
+    a_data = {"metrics": {"screens_count": "N/A", "buttons_count": "N/A", "dead_ends": "unknown", "missing_back": "same"}}
+    b_data = {"metrics": {"screens_count": 5, "buttons_count": "N/A", "dead_ends": 2, "missing_back": "same"}}
+
+    md = BotComparator("BotAlpha", a_data, "BotBeta", b_data).build_comparison_markdown()
+    assert "| Всего экранов в структуре | N/A | 5 | — |" in md
+    assert "| Всего интерактивных действий | N/A | N/A | — |" in md
+    assert "| Тупиковые экраны (Dead-ends) | unknown | 2 | — (меньше = лучше) |" in md
+    assert "| Экраны без кнопки возврата | same | same | Ничья |" in md
+
+
+def test_comparator_screen_and_action_counts_are_informational_without_winner():
+    """Higher screen/action counts must not crown a winner in comparison markdown."""
+    bloated = {"metrics": {"screens_count": 40, "buttons_count": 120, "dead_ends": 3, "missing_back": 2}}
+    lean = {"metrics": {"screens_count": 8, "buttons_count": 15, "dead_ends": 0, "missing_back": 1}}
+
+    md = BotComparator("BloatedBot", bloated, "LeanBot", lean).build_comparison_markdown()
+    assert "| Всего экранов в структуре | 40 | 8 | — |" in md
+    assert "| Всего интерактивных действий | 120 | 15 | — |" in md
+    assert "| Тупиковые экраны (Dead-ends) | 3 | 0 | LeanBot (меньше = лучше) |" in md
+    assert "| Экраны без кнопки возврата | 2 | 1 | LeanBot |" in md
+
+
+def test_llm_exporter_handles_none_buttons():
+    """Ensures generate_llm_benchmark_prompt doesn't crash if buttons key is None or has dicts."""
+    prompt = generate_llm_benchmark_prompt(
+        bot_a_name="BotA",
+        bot_a_metrics={"screens_count": 1, "buttons_count": 0},
+        bot_b_name="BotB",
+        bot_b_metrics={"screens_count": 1, "buttons_count": 1},
+        bot_a_screens=[{"title": "Menu", "buttons": None}],
+        bot_b_screens=[{"title": "Shop", "buttons": [{"label": "Buy", "row": 0}]}],
+    )
+    assert "BotA" in prompt
+    assert "нет кнопок" in prompt
+    assert "Buy" in prompt
+
+
+def test_comparator_draw_status():
+    """Verifies that equal metrics produce 'Ничья' instead of defaulting to BotA."""
+    comparator = BotComparator(
+        bot_a_name="BotA",
+        bot_a_data={"screens_count": 5, "buttons_count": 10, "dead_ends": 0, "missing_back": 0},
+        bot_b_name="BotB",
+        bot_b_data={"screens_count": 5, "buttons_count": 10, "dead_ends": 0, "missing_back": 0},
+    )
+    md = comparator.build_comparison_markdown()
+    assert "Ничья" in md

@@ -216,3 +216,63 @@ def test_state_messages_all_batch_queries(tmp_path):
         assert msgs[1]["media"][0]["kind"] == "photo"
     finally:
         state.close()
+
+
+def test_state_json_clean_bytes(tmp_path):
+    """Ensures state.py handles bytes in timeline payloads and callbacks without TypeError."""
+    from tg_flowmap.dast.models import CallbackResult
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "test.db")
+    try:
+        state.register_bot("@test_bot")
+        payload = {"data": b"\x01\x02raw", "text": "hello"}
+        state.timeline_create("act_1", "@test_bot", "press", payload)
+
+        res = CallbackResult(alert=False, raw={"raw_bytes": b"somedata"})
+        with state.transaction() as conn:
+            cur = conn.execute("INSERT INTO buttons(bot, label) VALUES(?, ?)", ("@test_bot", "Btn"))
+            btn_id = cur.lastrowid
+        cb_id = state.add_callback("@test_bot", btn_id, "act_1", res)
+        assert cb_id > 0
+        callbacks = state.callbacks_all("@test_bot")
+        assert len(callbacks) == 1
+        assert "$bytes" in callbacks[0]["raw_json"]
+        assert "c29tZWRhdGE=" in callbacks[0]["raw_json"]
+    finally:
+        state.close()
+
+
+def test_sqlite_isolation_level_none(tmp_path):
+    """Verifies SQLite connection uses isolation_level=None to avoid transaction conflicts."""
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "autocommit.db")
+    try:
+        assert state._conn.isolation_level is None
+        state.register_bot("@test_bot")
+        with state.transaction() as conn:
+            conn.execute("INSERT INTO bots(username) VALUES(?)", ("@bot2",))
+        assert state.bot_info("@bot2") is not None
+    finally:
+        state.close()
+
+
+def test_state_exec_rollback_on_error(tmp_path):
+    """Ensures failed _exec rolls back implicit transaction and avoids OperationalError."""
+    import sqlite3
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "rollback_test.db")
+    try:
+        state.register_bot("@test_bot")
+        try:
+            state._exec("INSERT INTO callbacks(bot, button_rowid) VALUES(?, ?)", ("@test_bot", 999999))
+        except sqlite3.IntegrityError:
+            pass
+
+        with state.transaction() as conn:
+            conn.execute("INSERT INTO bots(username) VALUES(?)", ("@another_bot",))
+        assert state.bot_info("@another_bot") is not None
+    finally:
+        state.close()

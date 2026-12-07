@@ -341,3 +341,21 @@ def handle(data, text):
         p.unlink(missing_ok=True)
 
 
+def test_build_sast_markdown_report_renders_buttons_and_issues(tmp_path: Path):
+    from tg_flowmap.core.models import BotMap, Button, Issue, Keyboard, MessageNode
+    from tg_flowmap.sast.markdown_report import build_sast_markdown_report
+
+    bot_file = tmp_path / "bot.py"
+    bot_file.write_text("# bot", encoding="utf-8")
+    kb = Keyboard(name="main_kb", rows=[[Button(text="Catalog", callback_data="cat")]])
+    bmap = BotMap(
+        nodes={"start": MessageNode(id="start", title="Start", keyboard=kb)},
+        issues=[Issue(issue_type="dead_end", severity="warning", message="Dead end", source_file=str(bot_file), line_number=1)],
+        stats={"total_nodes": 1, "dead_ends": 1},
+    )
+    md = build_sast_markdown_report(bmap, bot_file)
+    assert "TG-FLOWMAP SAST Report: bot.py" in md
+    assert "`Catalog`" in md
+    assert "[DEAD_END]" in md
+
+

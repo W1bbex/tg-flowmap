@@ -228,3 +228,63 @@ def test_safety_is_back_matches_arrow_emoji_with_variation_selector():
     assert sf.is_back("←") is True
     assert sf.is_back("Feedback") is False
 
+
+def test_safety_callback_data_and_danger_words():
+    """Verifies that callback_data containing destructive words is blocked."""
+    safety = make_safety()
+
+    can_press, reason = safety.button_verdict(
+        label="Да, продолжить",
+        button_type="callback",
+        screen_text="Вы уверены?",
+        callback_data=b"admin:delete_database",
+    )
+    assert can_press is False
+    assert "danger_callback_word" in reason
+
+    can_wipe, reason_wipe = safety.button_verdict(
+        label="Дальше",
+        button_type="callback",
+        screen_text="Продолжить",
+        callback_data=b"profile:wipe_all",
+    )
+    assert can_wipe is False
+    assert "danger_callback_word" in reason_wipe
+
+
+def test_safety_tron_and_price_regex():
+    """Verifies that TRON addresses and USD prices in buttons are blocked correctly."""
+    safety = make_safety()
+
+    tron_addr = "TEkxiTehnFdKuAAxjf3umKy6R123456789"
+    ctx = safety.screen_context(f"Отправьте оплату на адрес: {tron_addr}")
+    assert ctx["has_wallet"] is True
+    assert safety.screen_is_sensitive(f"Отправьте оплату на адрес: {tron_addr}") is True
+
+    allowed, reason = safety.button_verdict("Купить 15 USD", "callback", "")
+    assert allowed is False
+    assert reason == "price_with_action_word"
+
+    allowed_lower, reason_lower = safety.button_verdict("купить 15 usd", "callback", "")
+    assert allowed_lower is False
+    assert reason_lower == "price_with_action_word"
+
+
+def test_safety_menu_with_colon_not_requires_input():
+    """Verifies screen_requires_input doesn't flag menu ending with ':' as input when buttons exist."""
+    safety = make_safety()
+
+    is_input = safety.screen_requires_input(
+        text="Главное меню бота:",
+        has_force_reply=False,
+        pressable_labels=["Каталог", "Личный кабинет", "Помощь"],
+    )
+    assert is_input is False
+
+    is_input_cancel = safety.screen_requires_input(
+        text="Введите сумму пополнения:",
+        has_force_reply=False,
+        pressable_labels=["Отмена", "Назад"],
+    )
+    assert is_input_cancel is True
+

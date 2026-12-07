@@ -350,3 +350,19 @@ def test_run_bat_preserves_caller_cwd():
     assert "cd /d" not in bat.lower()
     assert '"%SCRIPT_DIR%run.py" %*' in bat
 
+
+def test_launcher_ui_and_actions_importable(tmp_path: Path):
+    from tg_flowmap.launcher.actions import RESERVED_CLI_COMMANDS
+    from tg_flowmap.launcher.config_wizard import is_telethon_configured
+    from tg_flowmap.launcher.ui import clean_input_path
+
+    sample = tmp_path / "bot_entry.py"
+    sample.write_text("# bot", encoding="utf-8")
+    assert clean_input_path(f'"{sample}"') == sample.resolve()
+
+    cfg_path = tmp_path / "config.json"
+    assert is_telethon_configured(cfg_path) is False
+    cfg_path.write_text('{"api_id": 42, "api_hash": "0123456789abcdef"}', encoding="utf-8")
+    assert is_telethon_configured(cfg_path) is True
+    assert {"sast", "dast", "compare"}.issubset(RESERVED_CLI_COMMANDS)
+

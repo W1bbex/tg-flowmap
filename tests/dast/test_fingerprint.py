@@ -125,3 +125,22 @@ def test_screen_identity_row_col_none_fallback() -> None:
     matched, conf, _ = match_button_instance({"row": None, "col": None, "label": "Test", "button_type": "callback"}, [btn])
     assert matched is not None
     assert conf == 1.0
+
+
+def test_screen_identity_match_button_with_sqlite_row():
+    """Verifies that match_button_instance works properly when passed sqlite3.Row objects."""
+    import sqlite3
+    from tg_flowmap.dast.screen_identity import match_button_instance
+
+    con = sqlite3.connect(":memory:")
+    try:
+        con.row_factory = sqlite3.Row
+        action_row = con.execute("SELECT 1 AS row, 0 AS col, 'Каталог' AS label, 'callback' AS button_type, '' AS style_icon_id").fetchone()
+        inst_row = con.execute("SELECT 1 AS row, 0 AS col, 'Каталог' AS label, 'callback' AS button_type, '' AS style_icon_id").fetchone()
+
+        matched, conf, reason = match_button_instance(action_row, [inst_row])
+        assert matched is not None
+        assert conf == 1.0
+        assert reason == "exact_position_and_label"
+    finally:
+        con.close()

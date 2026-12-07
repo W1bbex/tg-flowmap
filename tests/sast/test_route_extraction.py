@@ -136,3 +136,96 @@ async def setup(bot):
     assert any(e.from_node_id == "cmd:/start" and e.to_node_id == "txt:Привет" for e in bot_map.edges)
     assert not any(i.issue_type == "orphan_command" for i in bot_map.issues)
 
+
+def test_parser_distinct_commands_not_merged_by_shared_keyboard(tmp_path):
+    """Ensures /help and /start are not merged into one screen when sharing a footer keyboard."""
+    code = """
+@dp.message_handler(commands=['start'])
+async def start_cmd(message):
+    await message.answer("Добро пожаловать в бот!", reply_markup=nav_markup)
+
+@dp.message_handler(commands=['help'])
+async def help_cmd(message):
+    await message.answer("Справка по командам", reply_markup=nav_markup)
+"""
+    test_file = tmp_path / "bot.py"
+    test_file.write_text(code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(test_file)
+
+    assert "cmd:/start" in parser.nodes
+    assert "cmd:/help" in parser.nodes
+    assert parser.nodes["cmd:/start"].title == "/start"
+    assert parser.nodes["cmd:/help"].title == "/help"
+
+
+def test_parser_match_or_pattern(tmp_path):
+    """Verifies Python 3.10+ case 'a' | 'b': generates both callback nodes."""
+    code = """
+async def callback_handler(call):
+    match call.data:
+        case "menu" | "catalog":
+            await call.message.answer("Раздел каталога")
+"""
+    test_file = tmp_path / "bot_match.py"
+    test_file.write_text(code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(test_file)
+
+    assert "cb:menu" in parser.nodes
+    assert "cb:catalog" in parser.nodes
+
+
+def test_parser_message_answer_vs_call_answer(tmp_path):
+    """Verifies that message.answer(...) extracts real screen text and is not degraded to toast."""
+    code = """
+@dp.message_handler(commands=['start'])
+async def start_handler(message):
+    await message.answer("Главное меню каталога", reply_markup=main_kb)
+    await call.answer("Всплывающее уведомление", show_alert=True)
+"""
+    test_file = tmp_path / "bot_test.py"
+    test_file.write_text(code, encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_file(test_file)
+    assert len(parser.nodes) > 0
+    assert any("Главное меню" in (n.text_template or n.title) for n in parser.nodes.values())
+    node = parser.nodes["cmd:/start"]
+    assert "Главное меню" in node.text_template
+    assert node.is_alert is False
+
+
+def test_reply_keyboard_resolves_command_buttons():
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    keyboard = Keyboard(name="reply_menu", rows=[[Button(text="/help")]], keyboard_type="reply")
+    nodes = {
+        "cmd:/start": MessageNode(id="cmd:/start", title="Start", keyboard=keyboard),
+        "cmd:/help": MessageNode(id="cmd:/help", title="Help", text_template="Help text"),
+    }
+    bot_map = GraphAnalyzer(nodes=nodes, keyboards={}).build_map()
+
+    assert [(edge.to_node_id, edge.status) for edge in bot_map.edges] == [("cmd:/help", "ok")]
+
+
+def test_consolidate_preserves_source_keyboard():
+    """Verify screen consolidation preserves the keyboard when merging into a callback node lacking one."""
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+
+    parser = AstParser()
+    kb = Keyboard(name="kb_settings", rows=[[Button(text="Opt", callback_data="opt")]])
+    parser.nodes["cmd:/settings"] = MessageNode(id="cmd:/settings", title="Settings", text_template="Cfg", keyboard=kb)
+    parser.nodes["cb:settings_menu"] = MessageNode(id="cb:settings_menu", title="Settings Menu", text_template="Menu", keyboard=None)
+
+    parser._consolidate_duplicate_screens()
+
+    assert "cb:settings_menu" in parser.nodes
+    assert parser.nodes["cb:settings_menu"].keyboard is not None
+    assert parser.nodes["cb:settings_menu"].keyboard.name == "kb_settings"
+    assert "/settings" in parser.nodes["cb:settings_menu"].aliases
+    assert "cmd:/settings" not in parser.nodes
+
