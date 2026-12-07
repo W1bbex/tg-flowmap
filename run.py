@@ -26,7 +26,7 @@ def main() -> None:
         arg_lower = first_arg.lower()
         target_path = clean_input_path(first_arg)
 
-        if target_path is None and arg_lower in ("demo", "config"):
+        if len(sys.argv) == 2 and target_path is None and arg_lower in ("demo", "config"):
             try:
                 if arg_lower == "demo":
                     handle_demo_action()
@@ -38,7 +38,7 @@ def main() -> None:
                 wait_for_exit()
             return
 
-        if target_path and not first_arg.startswith("-") and arg_lower not in RESERVED_CLI_COMMANDS:
+        if len(sys.argv) == 2 and target_path and not first_arg.startswith("-") and arg_lower not in RESERVED_CLI_COMMANDS:
             exit_code = 0
             try:
                 exit_code = execute_sast_scan(target_path)

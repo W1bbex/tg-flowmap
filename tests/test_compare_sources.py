@@ -66,3 +66,19 @@ def test_load_target_data_handles_camelcase_and_telegram_url(tmp_path):
     loaded = load_target_data("https://t.me/Camel_Bot", tmp_path / "output")
     assert loaded is not None
     assert loaded["metrics"]["screens_count"] == 1
+
+
+def test_load_target_data_blocks_legacy_path_traversal(tmp_path):
+    secret_dir = tmp_path / "secret"
+    secret_dir.mkdir()
+    (secret_dir / "graph.json").write_text(json.dumps({"nodes": [], "edges": []}), encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    assert load_target_data("../secret", out_dir) is None
+
+
+def test_run_compare_does_not_create_output_dir_on_missing_source(tmp_path):
+    out_dir = tmp_path / "deferred_out"
+    assert run_compare(str(tmp_path / "missing_a.py"), str(tmp_path / "missing_b.py"), output_dir=out_dir) == 1
+    assert not out_dir.exists()

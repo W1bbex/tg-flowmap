@@ -10,6 +10,7 @@ from tg_flowmap import __version__
 from tg_flowmap.compare_loader import load_target_data
 from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.env import load_env_token
+from tg_flowmap.core.fs_utils import atomic_write_text
 from tg_flowmap.core.models import BotMap
 from tg_flowmap.launcher.ui import setup_console_utf8
 from tg_flowmap.sast.analyzer import GraphAnalyzer
@@ -86,18 +87,15 @@ def _write_sast_outputs(
     output_json: Path | None,
 ) -> None:
     if output_md:
-        output_md.parent.mkdir(parents=True, exist_ok=True)
-        output_md.write_text(build_sast_markdown_report(bot_map, target_path), encoding="utf-8")
+        atomic_write_text(output_md, build_sast_markdown_report(bot_map, target_path))
         print(f"📄 Отчёт сохранён: {output_md.resolve()}")
 
     if output_html:
-        output_html.parent.mkdir(parents=True, exist_ok=True)
         HtmlVisualizer(bot_map).render(output_html)
         print(f"📊 Интерактивная карта сохранена: {output_html.resolve()}")
 
     if output_json:
-        output_json.parent.mkdir(parents=True, exist_ok=True)
-        output_json.write_text(json.dumps(bot_map.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(output_json, json.dumps(bot_map.to_dict(), ensure_ascii=False, indent=2))
         print(f"📦 JSON-структура сохранена: {output_json.resolve()}")
 
 
@@ -199,7 +197,7 @@ def run_dast_scan(
     except (ValueError, OSError) as e:
         print(f"[ERROR] Ошибка чтения конфигурации {cfg_file}: {e}", file=sys.stderr)
         return 1
-    if output_dir:
+    if output_dir is not None:
         cfg.custom_output_dir = output_dir
 
     print("=" * 60)
@@ -245,7 +243,6 @@ def run_compare(
     output_dir: Path | None = None,
 ) -> int:
     out_dir = output_dir or Path("output")
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     print("=" * 60)
     print("  ⚔️ TG-FLOWMAP — Telegram Bot Benchmark & Comparison")
@@ -300,7 +297,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     dast_parser = subparsers.add_parser("dast", aliases=["crawl", "bot"], help="Динамический реверс-инжиниринг через Telethon юзербота")
     dast_parser.add_argument("bot", type=str, help="Имя или юзернейм целевого бота (например, @example_bot)")
     dast_parser.add_argument("--config", type=str, default="config.json", help="Путь к config.json Telethon")
-    dast_parser.add_argument("-o", "--output-dir", type=str, default="output", help="Директория для отчетов (по умолчанию: output/)")
+    dast_parser.add_argument("-o", "--output-dir", type=str, default=None, help="Директория для отчетов (по умолчанию: output/ рядом с config.json)")
 
     compare_parser = subparsers.add_parser("compare", aliases=["diff", "bench"], help="Сравнение двух ботов и генерация промпта для ИИ")
     compare_parser.add_argument("target_a", type=str, help="Бот A (путь к коду или @bot)")
@@ -328,7 +325,6 @@ def main() -> None:
     if args.subcommand in ("sast", "code", "scan"):
         target = Path(args.target)
         out_dir = Path(getattr(args, "output_dir", "output"))
-        out_dir.mkdir(parents=True, exist_ok=True)
         stem = (target.stem if target.is_file() else target.resolve().name) or "report"
         exit_code = run_analysis(
             target_path=target,
@@ -344,7 +340,7 @@ def main() -> None:
         sys.exit(
             run_dast_scan(
                 bot_target=args.bot,
-                output_dir=Path(args.output_dir),
+                output_dir=Path(args.output_dir) if args.output_dir else None,
                 config_path=Path(args.config) if args.config else None,
             )
         )

@@ -78,3 +78,49 @@ def test_dast_cli_propagates_failed_scan_exit_code(dast_run, monkeypatch):
 
     assert error.value.code == 1
     generate.assert_called_once()
+
+
+def test_dast_cli_uses_config_parent_output_dir_when_o_omitted(dast_run, monkeypatch):
+    config, scan, _, _, _, _ = dast_run
+    captured_cfgs = []
+
+    async def capture_scan(cfg, bots):
+        captured_cfgs.append(cfg)
+        return {"@test_bot": "done"}
+
+    scan.side_effect = capture_scan
+    monkeypatch.setattr(sys, "argv", ["tg-flowmap", "dast", "@test_bot", "--config", str(config)])
+
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+
+    assert error.value.code == 0
+    assert len(captured_cfgs) == 1
+    assert captured_cfgs[0].custom_output_dir is None
+    assert captured_cfgs[0].output_dir == config.resolve().parent / "output"
+
+
+def test_sast_cli_does_not_create_output_dir_when_target_missing(tmp_path, monkeypatch):
+    out_dir = tmp_path / "no_out"
+    monkeypatch.setattr(sys, "argv", ["tg-flowmap", "sast", str(tmp_path / "nope.py"), "-o", str(out_dir)])
+
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+
+    assert error.value.code == 1
+    assert not out_dir.exists()
+
+
+def test_run_py_delegates_to_cli_when_extra_flags_passed(tmp_path, monkeypatch):
+    import run as runner
+
+    bot_file = tmp_path / "bot.py"
+    bot_file.write_text("# bot", encoding="utf-8")
+    called = []
+    monkeypatch.setattr(cli, "main", lambda: called.append(list(sys.argv)))
+    monkeypatch.setattr(runner, "execute_sast_scan", MagicMock(side_effect=AssertionError("must not bypass cli.main")))
+    monkeypatch.setattr(sys, "argv", ["run.py", str(bot_file), "--strict", "-o", str(tmp_path / "out2")])
+
+    runner.main()
+
+    assert called == [["run.py", str(bot_file), "--strict", "-o", str(tmp_path / "out2")]]
