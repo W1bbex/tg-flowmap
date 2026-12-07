@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -204,13 +205,148 @@ def test_wizard_opens_requested_template_and_reads_edited_settings(tmp_path, mon
     if platform == "win32":
         editor = MagicMock(side_effect=edit_config)
         monkeypatch.setattr(ui.os, "startfile", editor, raising=False)
-        expected = cfg_path
+        assert config_wizard.run_telegram_config_wizard(cfg_path) is True
+        editor.assert_called_once_with(cfg_path)
     else:
-        editor = MagicMock(side_effect=lambda command: edit_config(command[-1]))
+        editor = MagicMock(side_effect=lambda command, **kwargs: edit_config(command[-1]))
         monkeypatch.setattr(ui.subprocess, "Popen", editor)
-        expected = ["open" if platform == "darwin" else "xdg-open", str(cfg_path)]
-
-    assert config_wizard.run_telegram_config_wizard(cfg_path) is True
-    editor.assert_called_once_with(expected)
+        assert config_wizard.run_telegram_config_wizard(cfg_path) is True
+        expected_cmd = ["open" if platform == "darwin" else "xdg-open", str(cfg_path)]
+        editor.assert_called_once_with(
+            expected_cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
     assert json.loads(cfg_path.read_text(encoding="utf-8"))["api_id"] == 12345678
+
+
+def test_launcher_option_a_installed_vs_repo_paths(tmp_path: Path, monkeypatch):
+    # Repo checkout mode keeps SCRIPT_DIR paths
+    assert ui.is_repo_checkout() is True
+    assert ui.get_work_dir() == ui.SCRIPT_DIR
+    assert ui.get_config_path() == ui.SCRIPT_DIR / "config.json"
+    assert ui.get_demo_bot_path() == ui.SCRIPT_DIR / "examples" / "sample_bot.py"
+
+    # Simulate wheel installation inside site-packages/
+    fake_site = tmp_path / "site-packages"
+    fake_site.mkdir()
+    work_dir = tmp_path / "user_project"
+    work_dir.mkdir()
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+
+    monkeypatch.setattr(ui, "SCRIPT_DIR", fake_site)
+    monkeypatch.chdir(work_dir)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: fake_home))
+
+    assert ui.is_repo_checkout() is False
+    assert ui.get_work_dir() == work_dir
+    assert ui.get_output_dir() == work_dir / "output"
+    assert ui.get_config_path() == fake_home / ".config" / "tg-flowmap" / "config.json"
+    assert ui.get_demo_bot_path() == ui.PACKAGE_DATA_DIR / "sample_bot.py"
+    assert ui.get_demo_bot_path().is_file()
+
+    # Local CWD config.json takes precedence when present
+    local_cfg = work_dir / "config.json"
+    local_cfg.write_text("{}", encoding="utf-8")
+    assert ui.get_config_path() == local_cfg
+
+    # Relative resolution in clean_input_path does not touch site-packages
+    (fake_site / "ghost.py").write_text("# pkg", encoding="utf-8")
+    assert ui.clean_input_path("ghost.py") is None
+
+
+def test_quick_configure_telethon_rejects_non_ascii_and_placeholder_in_interactive(tmp_path: Path, monkeypatch):
+    import tg_flowmap.launcher.config_wizard as config_wizard
+
+    captured_validators = {}
+
+    class FakePrompt:
+        def __init__(self, answer):
+            self._answer = answer
+
+        def ask(self):
+            return self._answer
+
+    class FakeQuestionary:
+        @staticmethod
+        def text(prompt, validate=None, **kwargs):
+            captured_validators["api_id"] = validate
+            return FakePrompt("123456")
+
+        @staticmethod
+        def password(prompt, validate=None, **kwargs):
+            captured_validators["api_hash"] = validate
+            return FakePrompt("abcdef0123456789abcdef0123456789")
+
+    monkeypatch.setattr(config_wizard, "is_interactive", lambda: True)
+    monkeypatch.setattr(config_wizard, "questionary", FakeQuestionary)
+
+    cfg_path = tmp_path / "nested" / "config.json"
+    assert config_wizard._quick_configure_telethon(cfg_path) is True
+    assert cfg_path.is_file()
+
+    id_check = captured_validators["api_id"]
+    hash_check = captured_validators["api_hash"]
+    assert id_check("²") is not True
+    assert id_check("0") is not True
+    assert id_check("42") is True
+    assert hash_check("YOUR_TELEGRAM_API_HASH") is not True
+    assert hash_check("short") is not True
+    assert hash_check("abcdef0123456789abcdef0123456789") is True
+
+
+def test_execute_sast_scan_skips_token_prompt_when_emojis_cached_and_defers_output(tmp_path: Path, monkeypatch):
+    cache_dir = tmp_path / "emoji_cache"
+    cache_dir.mkdir()
+    (cache_dir / "543210001.png").write_bytes(b"png")
+
+    bot_file = tmp_path / "cached_bot.py"
+    bot_file.write_text(
+        """
+@router.message(Command("start"))
+async def cmd_start(message):
+    await message.answer('<tg-emoji emoji-id="543210001">⭐</tg-emoji> Hi')
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setattr("tg_flowmap.sast.emoji.get_default_cache_dir", lambda: cache_dir)
+
+    with (
+        patch("sys.stdin.isatty", return_value=True),
+        patch("tg_flowmap.launcher.actions.is_interactive", return_value=False),
+        patch("getpass.getpass", side_effect=AssertionError("must not prompt for cached emojis")),
+        patch("tg_flowmap.launcher.actions.run_analysis", return_value=0),
+        patch("tg_flowmap.launcher.actions.open_in_browser"),
+    ):
+        assert execute_sast_scan(bot_file, output_dir=tmp_path / "out") == 0
+
+    missing_out = tmp_path / "never_created"
+    assert execute_sast_scan(tmp_path / "missing.py", output_dir=missing_out) == 1
+    assert not missing_out.exists()
+
+
+def test_handle_dast_action_rejects_lone_at_in_non_interactive(tmp_path: Path, monkeypatch):
+    import tg_flowmap.launcher.actions as actions
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text('{"api_id": 123, "api_hash": "abcdef0123456789"}', encoding="utf-8")
+    monkeypatch.setattr(actions, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(actions, "is_interactive", lambda: False)
+
+    with (
+        patch("builtins.input", return_value="@"),
+        patch("tg_flowmap.launcher.actions.run_dast_scan", side_effect=AssertionError("must reject '@'")),
+    ):
+        actions.handle_dast_action()
+
+
+def test_run_bat_preserves_caller_cwd():
+    bat = (Path(__file__).resolve().parent.parent.parent / "run.bat").read_text(encoding="utf-8")
+    assert "cd /d" not in bat.lower()
+    assert '"%SCRIPT_DIR%run.py" %*' in bat
 

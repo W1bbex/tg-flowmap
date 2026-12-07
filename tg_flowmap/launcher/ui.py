@@ -9,6 +9,41 @@ import webbrowser
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent.parent
+PACKAGE_DATA_DIR = Path(__file__).resolve().parent / "templates"
+
+
+def is_repo_checkout(base_dir: Path | None = None) -> bool:
+    """Возвращает True, если пакет запущен из клона репозитория / editable-установки."""
+    root = base_dir if base_dir is not None else SCRIPT_DIR
+    return (root / "pyproject.toml").is_file() and (root / "run.py").is_file()
+
+
+def get_work_dir() -> Path:
+    """Возвращает корень репозитория в repo-режиме или CWD при установке в site-packages."""
+    return SCRIPT_DIR if is_repo_checkout() else Path.cwd()
+
+
+def get_output_dir() -> Path:
+    """Возвращает директорию вывода отчётов для текущего режима установки."""
+    return get_work_dir() / "output"
+
+
+def get_config_path() -> Path:
+    """Возвращает путь к config.json (корень репо, локальный CWD или ~/.config/tg-flowmap)."""
+    if is_repo_checkout():
+        return SCRIPT_DIR / "config.json"
+    cwd_cfg = Path.cwd() / "config.json"
+    if cwd_cfg.is_file():
+        return cwd_cfg
+    return Path.home() / ".config" / "tg-flowmap" / "config.json"
+
+
+def get_demo_bot_path() -> Path:
+    """Возвращает путь к демо-боту (examples/ в репо или встроенный package data)."""
+    repo_demo = SCRIPT_DIR / "examples" / "sample_bot.py"
+    if repo_demo.is_file():
+        return repo_demo
+    return PACKAGE_DATA_DIR / "sample_bot.py"
 
 try:
     from rich.console import Console
@@ -73,9 +108,10 @@ def clean_input_path(raw: str) -> Path | None:
         cwd_p = (Path.cwd() / text).resolve()
         if _safe_exists(cwd_p):
             return cwd_p
-        script_p = (SCRIPT_DIR / text).resolve()
-        if _safe_exists(script_p):
-            return script_p
+        if is_repo_checkout():
+            script_p = (SCRIPT_DIR / text).resolve()
+            if _safe_exists(script_p):
+                return script_p
     except OSError:
         return None
     return None
@@ -104,9 +140,21 @@ def open_path_in_editor(target_path: Path) -> None:
     if sys.platform == "win32":
         os.startfile(target_path)
     elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(target_path)])
+        subprocess.Popen(
+            ["open", str(target_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
     else:
-        subprocess.Popen(["xdg-open", str(target_path)])
+        subprocess.Popen(
+            ["xdg-open", str(target_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
 
 
 def wait_for_exit() -> None:

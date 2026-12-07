@@ -5,18 +5,20 @@ from __future__ import annotations
 import getpass
 import json
 import logging
-import shutil
 from pathlib import Path
 from typing import Any
 
+from tg_flowmap.core.fs_utils import atomic_write_text
 from tg_flowmap.launcher import ui
 from tg_flowmap.launcher.ui import (
     CUSTOM_STYLE,
     Choice,
     HAS_RICH_UI,
+    PACKAGE_DATA_DIR,
     SCRIPT_DIR,
     Separator,
     console,
+    get_config_path,
     is_interactive,
     open_path_in_editor,
     questionary,
@@ -75,10 +77,14 @@ def _write_template_if_missing(cfg_path: Path) -> None:
     if cfg_path.exists():
         return
     example_path = SCRIPT_DIR / "config.example.json"
+    pkg_example = PACKAGE_DATA_DIR / "config.example.json"
     if example_path.exists():
-        shutil.copy(example_path, cfg_path)
+        atomic_write_text(cfg_path, example_path.read_text(encoding="utf-8"))
+    elif pkg_example.exists():
+        atomic_write_text(cfg_path, pkg_example.read_text(encoding="utf-8"))
     else:
-        cfg_path.write_text(
+        atomic_write_text(
+            cfg_path,
             json.dumps(
                 {
                     "api_id": 0,
@@ -90,15 +96,25 @@ def _write_template_if_missing(cfg_path: Path) -> None:
                 },
                 indent=2,
             ),
-            encoding="utf-8",
         )
+
+
+def _validate_api_id_input(raw: Any) -> bool | str:
+    return (_parse_api_id(raw) is not None) or "api_id должен быть целым числом > 0"
+
+
+def _validate_api_hash_input(raw: Any) -> bool | str:
+    cleaned = str(raw or "").strip()
+    if len(cleaned) < 10 or cleaned == "YOUR_TELEGRAM_API_HASH":
+        return "Укажите реальный api_hash (минимум 10 символов)"
+    return True
 
 
 def _quick_configure_telethon(cfg_path: Path) -> bool:
     if is_interactive():
         api_id_val = questionary.text(
             "Введите ваш api_id (число):",
-            validate=lambda v: (v.strip().isdigit() and int(v.strip()) > 0) or "api_id должен быть числом",
+            validate=_validate_api_id_input,
             style=CUSTOM_STYLE,
         ).ask()
         if not api_id_val:
@@ -106,7 +122,7 @@ def _quick_configure_telethon(cfg_path: Path) -> bool:
 
         api_hash_val = questionary.password(
             "Введите ваш api_hash (32 символа):",
-            validate=lambda v: len(v.strip()) >= 10 or "api_hash слишком короткий",
+            validate=_validate_api_hash_input,
             style=CUSTOM_STYLE,
         ).ask()
         if not api_hash_val:
@@ -136,7 +152,7 @@ def _quick_configure_telethon(cfg_path: Path) -> bool:
         "max_actions_per_bot": 300,
     }
     try:
-        cfg_path.write_text(json.dumps(config_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(cfg_path, json.dumps(config_data, ensure_ascii=False, indent=2))
         if HAS_RICH_UI:
             console.print(f"\n[green]✔ Ключи сохранены в {cfg_path.name} (защищён в .gitignore).[/green]\n")
         else:
@@ -201,7 +217,7 @@ def run_telegram_config_wizard(cfg_path: Path) -> bool:
 
 
 def handle_config_action() -> None:
-    cfg_file = SCRIPT_DIR / "config.json"
+    cfg_file = get_config_path()
     configured = is_telethon_configured(cfg_file)
 
     if HAS_RICH_UI:

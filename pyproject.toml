@@ -43,6 +43,7 @@ include-package-data = true
 tg_flowmap = [
     "visualizer/templates/*",
     "dast/templates/*",
+    "launcher/templates/*",
 ]
 
 [tool.pytest.ini_options]

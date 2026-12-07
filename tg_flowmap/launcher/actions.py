@@ -21,10 +21,12 @@ from tg_flowmap.launcher.ui import (
     CUSTOM_STYLE,
     Choice,
     HAS_RICH_UI,
-    SCRIPT_DIR,
     Separator,
     clean_input_path,
     console,
+    get_config_path,
+    get_demo_bot_path,
+    get_output_dir,
     is_interactive,
     open_in_browser,
     questionary,
@@ -38,9 +40,16 @@ RESERVED_CLI_COMMANDS = {
 
 def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
     """Выполняет SAST-анализ и открывает интерактивную HTML-карту в браузере."""
+    if not target_path.exists():
+        err_msg = f"❌ Путь не найден: {target_path}"
+        if HAS_RICH_UI:
+            console.print(f"[bold red]{err_msg}[/bold red]")
+        else:
+            print(f"[ERROR] {err_msg}")
+        return 1
+
     bot_name = (target_path.stem if target_path.is_file() else target_path.resolve().name) or "bot"
-    target_out_dir = output_dir or (SCRIPT_DIR / "output")
-    target_out_dir.mkdir(parents=True, exist_ok=True)
+    target_out_dir = output_dir or get_output_dir()
 
     output_html = target_out_dir / f"{bot_name}_map.html"
     output_md = target_out_dir / f"{bot_name}_report.md"
@@ -53,8 +62,15 @@ def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
     else:
         parser.parse_dir(target_path)
 
-    if parser.custom_emoji_ids and not bot_token and sys.stdin.isatty():
-        msg = f"✨ В коде обнаружено {len(parser.custom_emoji_ids)} уникальных Telegram Premium эмодзи."
+    uncached_emoji_ids: list[str] = []
+    if parser.custom_emoji_ids and not bot_token:
+        from tg_flowmap.sast.emoji import get_default_cache_dir, load_cached_emoji
+
+        cache_dir = get_default_cache_dir()
+        uncached_emoji_ids = [eid for eid in parser.custom_emoji_ids if not load_cached_emoji(eid, cache_dir)]
+
+    if uncached_emoji_ids and not bot_token and sys.stdin.isatty():
+        msg = f"✨ В коде обнаружено {len(uncached_emoji_ids)} некэшированных Telegram Premium эмодзи."
         if HAS_RICH_UI:
             console.print(f"\n[bold magenta]{msg}[/bold magenta]")
         else:
@@ -124,7 +140,7 @@ def handle_sast_action() -> None:
 
 
 def handle_dast_action() -> None:
-    cfg_file = SCRIPT_DIR / "config.json"
+    cfg_file = get_config_path()
 
     if HAS_RICH_UI:
         console.print("\n[bold green]🕵️  Обход чужого бота (Telethon DAST)[/bold green]")
@@ -149,12 +165,12 @@ def handle_dast_action() -> None:
     else:
         bot_username = input("🤖 Юзернейм чужого бота: ").strip()
 
-    if not bot_username or not bot_username.strip():
+    if not bot_username or not bot_username.strip().lstrip("@"):
         if HAS_RICH_UI:
             console.print("[yellow]Отмена.[/yellow]")
         return
 
-    out_dir = SCRIPT_DIR / "output"
+    out_dir = get_output_dir()
     if HAS_RICH_UI:
         console.print(f"\n[bold cyan]🚀 Обход чужого бота {bot_username}...[/bold cyan]")
     else:
@@ -202,11 +218,11 @@ def handle_compare_action() -> None:
     target_b = bot_b.strip().strip('"').strip("'")
     if not target_a or not target_b:
         return
-    run_compare(target_a=target_a, target_b=target_b, output_dir=SCRIPT_DIR / "output")
+    run_compare(target_a=target_a, target_b=target_b, output_dir=get_output_dir())
 
 
 def handle_demo_action() -> None:
-    demo_file = SCRIPT_DIR / "examples" / "sample_bot.py"
+    demo_file = get_demo_bot_path()
     if not demo_file.exists():
         err_msg = f"[ERROR] Демо-бот не найден: {demo_file}"
         if HAS_RICH_UI:
@@ -229,7 +245,7 @@ def handle_demo_action() -> None:
 
 
 def interactive_menu() -> None:
-    cfg_file = SCRIPT_DIR / "config.json"
+    cfg_file = get_config_path()
 
     while True:
         telethon_badge, _ = get_telethon_status_summary(cfg_file)
