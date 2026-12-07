@@ -191,8 +191,20 @@ class BotComparator:
     def _source_warnings(self) -> list[str]:
         warnings = []
         for name, data in ((self.bot_a_name, self.bot_a_data), (self.bot_b_name, self.bot_b_data)):
-            if isinstance(data, dict) and data.get("skipped_files"):
+            if not isinstance(data, dict):
+                continue
+            if data.get("skipped_files"):
                 warnings.append(f"> Неполный анализ {name} — пропущено файлов: {data['skipped_files']}.")
+            crawl_meta = data.get("crawl_meta")
+            if isinstance(crawl_meta, dict):
+                complete = crawl_meta.get("complete")
+                status = crawl_meta.get("status") or "unknown"
+                rem = crawl_meta.get("frontier_remaining")
+                if complete is False:
+                    rem_note = f", осталось в очереди: {rem}" if type(rem) is int and rem > 0 else ""
+                    warnings.append(f"> Неполный DAST-снимок {name} — статус обхода: {status}{rem_note}.")
+                elif complete is None:
+                    warnings.append(f"> Полнота DAST-снимка {name} неизвестна (в graph.json отсутствует статус обхода).")
         return warnings
 
     def build_comparison_markdown(self) -> str:
@@ -234,7 +246,7 @@ class BotComparator:
             "|---|---|---|---|",
             f"| Всего экранов в структуре | {_fmt_metric(s_a)} | {_fmt_metric(s_b)} | — |",
             f"| Всего интерактивных действий | {_fmt_metric(b_a)} | {_fmt_metric(b_b)} | — |",
-            f"| Тупиковые экраны (Dead-ends) | {_fmt_metric(d_a)} | {_fmt_metric(d_b)} | {_leader(d_a, d_b)} (меньше = лучше) |",
+            f"| Тупиковые кнопки (Dead-ends) | {_fmt_metric(d_a)} | {_fmt_metric(d_b)} | {_leader(d_a, d_b)} (меньше = лучше) |",
             f"| Экраны без кнопки возврата | {_fmt_metric(m_a)} | {_fmt_metric(m_b)} | {_leader(m_a, m_b)} |",
             "",
             "---",

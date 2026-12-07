@@ -1,6 +1,20 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Optional
+
+
+def _sanitize_inline_text(value: str) -> str:
+    return re.sub(r"[\r\n\t]+", " ", value).strip()
+
+
+def _safe_markdown_fence(lines: list[str], min_len: int = 3) -> str:
+    max_run = 0
+    for line in lines:
+        for match in re.findall(r"`+", line):
+            if len(match) > max_run:
+                max_run = len(match)
+    return "`" * max(min_len, max_run + 1)
 
 
 def _format_screen_buttons(raw_buttons: Any) -> str:
@@ -9,18 +23,21 @@ def _format_screen_buttons(raw_buttons: Any) -> str:
     formatted = []
     for b in raw_buttons:
         if isinstance(b, str):
-            formatted.append(b)
+            raw_lbl = b
         elif isinstance(b, dict):
-            formatted.append(str(b.get("label") or b.get("text") or "кнопка"))
+            raw_lbl = str(b.get("label") or b.get("text") or "кнопка")
         else:
-            formatted.append(str(getattr(b, "label", getattr(b, "text", "кнопка"))))
+            raw_lbl = str(getattr(b, "label", getattr(b, "text", "кнопка")))
+        formatted.append(_sanitize_inline_text(raw_lbl) or "кнопка")
     return ", ".join(formatted) or "нет кнопок"
 
 
 def _extract_screen_name(s: Any) -> str:
     if isinstance(s, dict):
-        return str(s.get("title") or s.get("screen_id") or s.get("id") or "screen")
-    return str(getattr(s, "title", None) or getattr(s, "screen_id", None) or getattr(s, "id", None) or "screen")
+        raw_name = str(s.get("title") or s.get("screen_id") or s.get("id") or "screen")
+    else:
+        raw_name = str(getattr(s, "title", None) or getattr(s, "screen_id", None) or getattr(s, "id", None) or "screen")
+    return _sanitize_inline_text(raw_name) or "screen"
 
 
 def _extract_screen_buttons(s: Any) -> list:
@@ -109,28 +126,34 @@ def generate_llm_benchmark_prompt(
 
     if bot_a_screens:
         screens_a = list(bot_a_screens.values()) if isinstance(bot_a_screens, dict) else list(bot_a_screens)
-        lines.append(f"### 🗺️ Структура экранов: {bot_a_name}")
-        lines.append("```text")
+        block_a = []
         for s in screens_a[:30]:
             name = _extract_screen_name(s)
             btns = _format_screen_buttons(_extract_screen_buttons(s))
-            lines.append(f"- [{name}]: кнопки -> [{btns}]")
+            block_a.append(f"- [{name}]: кнопки -> [{btns}]")
         if len(screens_a) > 30:
-            lines.append(f"... и ещё {len(screens_a) - 30} экранов")
-        lines.append("```")
+            block_a.append(f"... и ещё {len(screens_a) - 30} экранов")
+        fence_a = _safe_markdown_fence(block_a)
+        lines.append(f"### 🗺️ Структура экранов: {bot_a_name}")
+        lines.append(f"{fence_a}text")
+        lines.extend(block_a)
+        lines.append(fence_a)
         lines.append("")
 
     if bot_b_screens:
         screens_b = list(bot_b_screens.values()) if isinstance(bot_b_screens, dict) else list(bot_b_screens)
-        lines.append(f"### 🗺️ Структура экранов: {bot_b_name}")
-        lines.append("```text")
+        block_b = []
         for s in screens_b[:30]:
             name = _extract_screen_name(s)
             btns = _format_screen_buttons(_extract_screen_buttons(s))
-            lines.append(f"- [{name}]: кнопки -> [{btns}]")
+            block_b.append(f"- [{name}]: кнопки -> [{btns}]")
         if len(screens_b) > 30:
-            lines.append(f"... и ещё {len(screens_b) - 30} экранов")
-        lines.append("```")
+            block_b.append(f"... и ещё {len(screens_b) - 30} экранов")
+        fence_b = _safe_markdown_fence(block_b)
+        lines.append(f"### 🗺️ Структура экранов: {bot_b_name}")
+        lines.append(f"{fence_b}text")
+        lines.extend(block_b)
+        lines.append(fence_b)
         lines.append("")
 
     lines.extend([

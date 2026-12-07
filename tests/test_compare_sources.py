@@ -94,3 +94,67 @@ def test_load_target_data_reads_single_python_file(tmp_path):
     loaded = load_target_data(str(bot_file), tmp_path / "out")
     assert loaded is not None
     assert "metrics" in loaded and "screens" in loaded
+
+
+def test_empty_dir_fails_strict_and_rejected_by_compare_loader(tmp_path):
+    from tg_flowmap.cli import run_analysis
+
+    empty_dir = tmp_path / "empty_build"
+    empty_dir.mkdir()
+    (empty_dir / "README.txt").write_text("no python here", encoding="utf-8")
+
+    assert run_analysis(empty_dir, strict=True) == 1
+    assert load_target_data(str(empty_dir), tmp_path / "out") is None
+
+
+def test_load_target_data_rejects_invalid_graph_json_shape(tmp_path):
+    bad_obj_dir = tmp_path / "out" / "wrong_obj"
+    bad_obj_dir.mkdir(parents=True)
+    (bad_obj_dir / "graph.json").write_text(json.dumps({"foo": "bar"}), encoding="utf-8")
+    assert load_target_data("@wrong_obj", tmp_path / "out") is None
+
+    bad_list_dir = tmp_path / "out" / "wrong_list"
+    bad_list_dir.mkdir(parents=True)
+    (bad_list_dir / "graph.json").write_text(json.dumps([1, 2, 3]), encoding="utf-8")
+    assert load_target_data("@wrong_list", tmp_path / "out") is None
+
+
+def test_dast_graph_records_completeness_and_compare_warns(tmp_path):
+    from tg_flowmap.dast.reports import build_graph
+    from tg_flowmap.dast.state import State
+
+    state = State(tmp_path / "dast.db")
+    try:
+        state.register_bot("@partial_bot", 1)
+        state.upsert_screen("@partial_bot", "s1", "fp1", 0, "Root", False)
+        state.push_frontier("@partial_bot", "s1", "act_1", [], depth=1)
+        state.set_bot_status("@partial_bot", "limit_reached")
+        partial_graph = build_graph(state, "@partial_bot")
+        assert partial_graph["crawl_meta"]["complete"] is False
+        assert partial_graph["crawl_meta"]["status"] == "limit_reached"
+        assert partial_graph["crawl_meta"]["frontier_remaining"] == 1
+
+        state.register_bot("@done_bot", 2)
+        state.upsert_screen("@done_bot", "s2", "fp2", 0, "DoneRoot", False)
+        state.set_bot_status("@done_bot", "done")
+        done_graph = build_graph(state, "@done_bot")
+        assert done_graph["crawl_meta"]["complete"] is True
+        assert done_graph["crawl_meta"]["status"] == "done"
+        assert done_graph["crawl_meta"]["frontier_remaining"] == 0
+    finally:
+        state.close()
+
+    out_dir = tmp_path / "out"
+    (out_dir / "partial_bot").mkdir(parents=True)
+    (out_dir / "partial_bot" / "graph.json").write_text(json.dumps(partial_graph), encoding="utf-8")
+    (out_dir / "legacy_bot").mkdir(parents=True)
+    (out_dir / "legacy_bot" / "graph.json").write_text(json.dumps({"nodes": [], "edges": []}), encoding="utf-8")
+
+    assert run_compare("@partial_bot", "@legacy_bot", output_dir=out_dir) == 0
+    comp_md = (out_dir / "comparison.md").read_text(encoding="utf-8")
+    prompt_md = (out_dir / "llm_prompt.md").read_text(encoding="utf-8")
+    for doc in (comp_md, prompt_md):
+        assert "Неполный DAST-снимок @partial_bot" in doc
+        assert "limit_reached" in doc
+        assert "Полнота DAST-снимка @legacy_bot неизвестна" in doc
+

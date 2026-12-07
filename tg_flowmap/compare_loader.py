@@ -32,6 +32,9 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
                 logger.error("Не удалось разобрать исходники %s (%s: %s)", p, first_file.name, first_error)
                 return None
             logger.warning("Неполный анализ %s: пропущено файлов: %d", p, skipped_count)
+        elif not parser.parsed_files:
+            logger.error("В %s не найдено Python-файлов (.py) для анализа.", p)
+            return None
 
         analyzer = GraphAnalyzer(
             parser.nodes,
@@ -69,11 +72,22 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
     if cand.exists():
         try:
             graph_data = json.loads(cand.read_text(encoding="utf-8"))
-            nodes_data = graph_data.get("nodes") or graph_data.get("screens") or []
+            if not isinstance(graph_data, dict):
+                logger.warning("Некорректный формат графа в %s: ожидался JSON-объект.", cand)
+                return None
+            if "nodes" in graph_data:
+                nodes_data = graph_data.get("nodes")
+            elif "screens" in graph_data:
+                nodes_data = graph_data.get("screens")
+            else:
+                nodes_data = None
+            if not isinstance(nodes_data, (list, dict)):
+                logger.warning("Некорректная структура графа в %s: отсутствует корректное поле 'nodes' или 'screens'.", cand)
+                return None
             nodes = (
                 list(nodes_data.values())
                 if isinstance(nodes_data, dict)
-                else (nodes_data if isinstance(nodes_data, list) else [])
+                else list(nodes_data)
             )
             edges = graph_data.get("edges") or []
             screens_list = [
@@ -89,6 +103,8 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
                 for n in nodes
             ]
             summary = graph_data.get("summary") or {}
+            raw_meta = graph_data.get("crawl_meta")
+            crawl_meta = raw_meta if isinstance(raw_meta, dict) else {"status": "unknown", "complete": None}
             return {
                 "metrics": {
                     "screens_count": len(nodes),
@@ -97,6 +113,7 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
                     "missing_back": summary.get("missing_back"),
                 },
                 "screens": screens_list,
+                "crawl_meta": crawl_meta,
             }
         except Exception as e:
             logger.warning("Ошибка загрузки данных графа из %s: %s", cand, e)

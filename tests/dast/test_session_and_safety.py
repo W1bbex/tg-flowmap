@@ -154,7 +154,7 @@ def test_load_target_data_leaves_unmeasured_dast_metrics_as_none_and_comparator_
     comp = BotComparator("MyBot", sast_side, "DastBot", loaded)
     md = comp.build_comparison_markdown()
     assert "не измерено" in md
-    assert "| Тупиковые экраны (Dead-ends) | 1 | не измерено | — (не измерено)" in md
+    assert "| Тупиковые кнопки (Dead-ends) | 1 | не измерено | — (не измерено)" in md
     assert "| Экраны без кнопки возврата | 1 | не измерено | — (не измерено)" in md
 
 

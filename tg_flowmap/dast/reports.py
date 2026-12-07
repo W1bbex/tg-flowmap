@@ -6,6 +6,7 @@ import json
 import re
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 from tg_flowmap.core.fs_utils import atomic_write_text
 from .config import Config
@@ -108,7 +109,23 @@ def build_graph(state: State, bot: str) -> dict:
         for t in state.transitions_all(bot)
         if t["from_screen"]
     ]
-    return {"nodes": nodes, "edges": edges, "routes": _routes_export(state, bot)}
+    info = state.bot_info(bot) or {}
+    crawl_status = str(info.get("status") or "unknown")
+    frontier_remaining = state.frontier_active_count(bot)
+    crawl_meta: dict[str, Any] = {
+        "status": crawl_status,
+        "complete": crawl_status == "done" and frontier_remaining == 0,
+        "frontier_remaining": frontier_remaining,
+    }
+    if info.get("last_error"):
+        crawl_meta["error"] = str(info["last_error"])
+
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "routes": _routes_export(state, bot),
+        "crawl_meta": crawl_meta,
+    }
 
 
 def build_callbacks_json(state: State, bot: str) -> list[dict]:
