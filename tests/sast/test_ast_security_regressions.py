@@ -627,4 +627,24 @@ def test_evaluator_bounds_fstring_format_spec_and_total_length():
     assert evaluate_ast_node(combined_fstr, {}, {}) is None
 
 
+def test_evaluator_handles_oversized_int_str_conversion_safely():
+    import sys
+    from tg_flowmap.sast.evaluator import evaluate_ast_node
+
+    huge = 10 ** 5000
+    dict_node = ast.Dict(keys=[ast.Constant(huge)], values=[ast.Constant("v")])
+    res_dict = evaluate_ast_node(dict_node, {}, {})
+    if hasattr(sys, "set_int_max_str_digits"):
+        assert res_dict == {}
+    else:
+        assert isinstance(res_dict, dict)
+
+    sub_node = ast.Subscript(value=ast.Dict(keys=[ast.Constant("k")], values=[ast.Constant("v")]), slice=ast.Constant(huge))
+    assert evaluate_ast_node(sub_node, {}, {}) is None
+
+    fstr_node = ast.JoinedStr(values=[ast.Constant(huge)])
+    assert evaluate_ast_node(fstr_node, {}, {}) is None
+
+
+
 

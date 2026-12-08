@@ -131,14 +131,17 @@ def _eval_format_spec(
     if spec is None:
         return None
     if isinstance(spec, ast.Constant):
-        res = str(spec.value)
-        return res if len(res) <= 128 else None
+        res = _safe_to_str(spec.value)
+        return res if (res is not None and len(res) <= 128) else None
     if not isinstance(spec, ast.JoinedStr):
         return None
     spec_parts = []
     for item in spec.values:
         if isinstance(item, ast.Constant):
-            spec_parts.append(str(item.value))
+            part_str = _safe_to_str(item.value)
+            if part_str is None:
+                return None
+            spec_parts.append(part_str)
         elif isinstance(item, ast.FormattedValue):
             item_val = evaluate_ast_node(item.value, local_vars, global_vars, depth + 1, max_depth)
             if _is_unresolved(item_val):
@@ -180,7 +183,8 @@ def _eval_joined_str(
 
     for part in node.values:
         if isinstance(part, ast.Constant):
-            if not _append_piece(str(part.value)):
+            part_str = _safe_to_str(part.value)
+            if part_str is None or not _append_piece(part_str):
                 return None
         elif isinstance(part, ast.FormattedValue):
             val = evaluate_ast_node(part.value, local_vars, global_vars, depth + 1, max_depth)
@@ -424,8 +428,9 @@ def _eval_dict(
                 d.update(unpacked)
         else:
             key_val = evaluate_ast_node(k, local_vars, global_vars, depth + 1, max_depth)
-            if key_val is not None:
-                d[str(key_val)] = evaluate_ast_node(v, local_vars, global_vars, depth + 1, max_depth)
+            key_str = _safe_to_str(key_val) if key_val is not None else None
+            if key_str is not None:
+                d[key_str] = evaluate_ast_node(v, local_vars, global_vars, depth + 1, max_depth)
     return d
 
 
@@ -483,8 +488,9 @@ def _eval_subscript(
         try:
             if key in val:
                 return val[key]
-            if str(key) in val:
-                return val[str(key)]
+            key_str = _safe_to_str(key)
+            if key_str is not None and key_str in val:
+                return val[key_str]
         except TypeError:
             return None
     elif isinstance(val, (list, tuple)) and isinstance(key, int):
