@@ -190,3 +190,95 @@ def test_auth_placeholder_api_hash_rejected(tmp_path):
     bad_cfg = Config(root=tmp_path, api_id=12345, api_hash="YOUR_TELEGRAM_API_HASH")
     with pytest.raises(RuntimeError, match="API credentials"):
         asyncio.run(create_client(bad_cfg))
+
+
+def test_auth_hardens_session_file_and_dedicated_dir_permissions(tmp_path, monkeypatch, caplog):
+    import asyncio
+    import os
+    import stat
+    from pathlib import Path
+    from types import SimpleNamespace
+    import tg_flowmap.dast.auth as auth_mod
+
+    sess_dir = tmp_path / "sessions"
+    sess_dir.mkdir()
+    sess_base = sess_dir / "bot_session"
+    sess_file = sess_dir / "bot_session.session"
+    journal_file = sess_dir / "bot_session.session-journal"
+
+    if os.name == "posix":
+        os.chmod(sess_dir, 0o755)
+        cfg = Config(root=tmp_path, api_id=12345, api_hash="0123456789abcdef", session_name="sessions/bot_session")
+        with caplog.at_level("WARNING", logger="tg_flowmap.dast.auth"):
+            client = asyncio.run(auth_mod.create_client(cfg))
+        assert stat.S_IMODE(sess_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(sess_file.stat().st_mode) == 0o600
+        client.session.close()
+
+        os.chmod(sess_file, 0o644)
+        journal_file.write_bytes(b"j")
+        os.chmod(journal_file, 0o644)
+        fake_client = SimpleNamespace(
+            session=SimpleNamespace(filename=str(sess_file)),
+            connect=lambda: asyncio.sleep(0),
+            is_user_authorized=lambda: asyncio.sleep(0, result=True),
+        )
+        asyncio.run(auth_mod.ensure_authorized(fake_client))
+        assert stat.S_IMODE(sess_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(journal_file.stat().st_mode) == 0o600
+        return
+
+    def key(path) -> str:
+        return os.fspath(path).replace("\\", "/")
+
+    modes: dict[str, int] = {key(sess_dir): 0o755}
+    opened: list[tuple[str, int]] = []
+    chmod_calls: list[tuple[str, int]] = []
+    real_stat = Path.stat
+    real_open = os.open
+    real_close = os.close
+
+    def fake_stat(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        k = key(self)
+        if k in modes:
+            return os.stat_result(((st.st_mode & ~0o7777) | modes[k], *st[1:]))
+        return st
+
+    def fake_open(path, flags, mode=0o777):
+        k = key(path)
+        opened.append((k, mode))
+        with open(os.fspath(path), "wb"):
+            pass
+        modes[k] = mode
+        return real_open(os.fspath(path), os.O_RDONLY)
+
+    def fake_chmod(path, mode):
+        k = key(path)
+        chmod_calls.append((k, mode))
+        modes[k] = mode
+
+    monkeypatch.setattr(auth_mod, "_is_posix", lambda: True)
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    monkeypatch.setattr(auth_mod.os, "open", fake_open)
+    monkeypatch.setattr(auth_mod.os, "close", real_close)
+    monkeypatch.setattr(auth_mod.os, "chmod", fake_chmod)
+
+    auth_mod.harden_session_permissions(sess_base, root_dir=tmp_path, precreate=True)
+    assert (key(sess_dir), 0o700) in chmod_calls
+    assert (key(sess_file), 0o600) in opened
+
+    journal_file.write_bytes(b"j")
+    modes[key(sess_file)] = 0o644
+    modes[key(journal_file)] = 0o644
+    fake_client = SimpleNamespace(
+        session=SimpleNamespace(filename=str(sess_file)),
+        connect=lambda: asyncio.sleep(0),
+        is_user_authorized=lambda: asyncio.sleep(0, result=True),
+    )
+    with caplog.at_level("WARNING", logger="tg_flowmap.dast.auth"):
+        asyncio.run(auth_mod.ensure_authorized(fake_client))
+    assert (key(sess_file), 0o600) in chmod_calls
+    assert (key(journal_file), 0o600) in chmod_calls
+    assert "0600" in caplog.text
+
