@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import getpass
-import re
 import sys
 from pathlib import Path
 
 from tg_flowmap import __version__
 from tg_flowmap.cli import resolve_sast_output_stem, run_analysis, run_compare, run_dast_scan
 from tg_flowmap.core.env import load_env_token
+from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.launcher.config_wizard import (
     get_telethon_status_summary,
@@ -188,7 +188,7 @@ def handle_dast_action() -> None:
     exit_code = run_dast_scan(bot_target=bot_username, output_dir=out_dir, config_path=cfg_file)
     if exit_code == 0:
         norm_bot = normalize_bot_username(bot_username)
-        clean_bot = re.sub(r"[^a-zA-Z0-9_-]", "_", norm_bot.lstrip("@")) or "bot"
+        clean_bot = safe_bot_slug(norm_bot)
         open_in_browser(out_dir / clean_bot / "map.html")
 
 

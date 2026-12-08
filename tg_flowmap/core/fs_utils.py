@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from pathlib import Path
+
+
+def safe_bot_slug(bot: str) -> str:
+    """Преобразует имя/username бота в безопасное ASCII-имя каталога."""
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", (bot or "").lstrip("@")) or "bot"
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:

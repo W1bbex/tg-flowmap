@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import json
-import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from tg_flowmap.core.fs_utils import atomic_write_text
+from tg_flowmap.core.fs_utils import atomic_write_text, safe_bot_slug
 from .config import Config
 from .map_render import generate_maps
 from .models import ButtonRef
@@ -217,7 +216,7 @@ def write_previews(cfg: Config, state: State, bot: str, bot_dir: Path) -> None:
 
 
 def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
-    safe_bot = re.sub(r"[^a-zA-Z0-9_-]", "_", bot.lstrip("@")) or "bot"
+    safe_bot = safe_bot_slug(bot)
     bot_dir = cfg.output_dir / safe_bot
     bot_dir.mkdir(parents=True, exist_ok=True)
 

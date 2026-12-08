@@ -16,6 +16,8 @@ import asyncio
 import logging
 import random
 
+from tg_flowmap.core.fs_utils import safe_bot_slug
+
 from .auth import create_client, ensure_authorized
 from .config import Config, load_manual_answers, normalize_bot_username
 from .crawler import BotCrawler
@@ -30,9 +32,7 @@ logger = logging.getLogger(__name__)
 
 
 def bot_output_dir(cfg: Config, bot: str):
-    import re
-    safe_bot = re.sub(r"[^a-zA-Z0-9_-]", "_", bot.lstrip("@")) or "bot"
-    return cfg.output_dir / safe_bot
+    return cfg.output_dir / safe_bot_slug(bot)
 
 
 def _feed_incoming(router: EventRouter, kind: str, message) -> None:

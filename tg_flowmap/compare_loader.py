@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from pathlib import Path
 
 from tg_flowmap.core.comparator import BotComparator, count_dast_buttons
+from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.sast.analyzer import GraphAnalyzer
 from tg_flowmap.sast.parser import AstParser
@@ -60,7 +60,7 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
         }
 
     norm_bot = normalize_bot_username(target)
-    safe_bot = re.sub(r"[^a-zA-Z0-9_-]", "_", norm_bot.lstrip("@")) or "bot"
+    safe_bot = safe_bot_slug(norm_bot)
     cand = out_dir / safe_bot / "graph.json"
     if not cand.exists():
         legacy_clean = target.lstrip("@").strip()
