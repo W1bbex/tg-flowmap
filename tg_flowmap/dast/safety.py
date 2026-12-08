@@ -41,6 +41,10 @@ SAFE_ABORT_WORDS = [
     "нет", "no", "не надо", "отмена", "отменить", "cancel",
     "назад", "back", "abort", "keep", "оставить", "вернуться",
 ]
+PROCEED_WORDS = [
+    "далее", "дальше", "вперёд", "вперед", "продолжить", "оформить", "готово",
+    "next", "continue", "proceed", "submit", "order", "finish", "done",
+]
 CANCEL_WORDS = ["cancel", "отмена", "отменить", "stop", "стоп", "прервать"]
 INPUT_PROMPT_WORDS = [
     "введите", "укажите", "отправьте", "напишите", "введи", "укажи",
@@ -101,6 +105,10 @@ class SafetyFilter:
             re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
             for w in SAFE_ABORT_WORDS if _norm(w)
         ]
+        self.proceed_patterns = [
+            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
+            for w in PROCEED_WORDS if _norm(w)
+        ]
 
     def find_danger_word(self, text: str) -> str | None:
         if not text:
@@ -130,6 +138,12 @@ class SafetyFilter:
         if any(pat.search(lnorm) for pat in self.destructive_patterns):
             return False
         return self.is_back(label) or any(pat.search(lnorm) for pat in self.safe_abort_patterns)
+
+    def _is_proceed_action(self, label: str) -> bool:
+        lnorm = _norm(label)
+        if not lnorm or self.is_back(label):
+            return False
+        return any(pat.search(lnorm) for pat in self.proceed_patterns)
 
     # ------------------------------------------------------------------ экран
     def screen_context(self, screen_text: str) -> dict:
@@ -191,11 +205,13 @@ class SafetyFilter:
             return False, "price_with_action_word"
 
         ctx = self.screen_context(screen_text)
-        known_purpose = (
-            any(bw and bw in lnorm for bw in self.back_words)
-            or lnorm in self.safe_nav_words
-            or lnorm in self.allowed_labels
+        is_proceed = self._is_proceed_action(label)
+        is_safe_nav = (
+            self._is_safe_abort(label)
+            or any(bw and bw in lnorm for bw in self.back_words)
+            or (lnorm in self.safe_nav_words and not is_proceed)
         )
+        known_purpose = is_safe_nav or lnorm in self.allowed_labels
         # Emoji-only кнопка неизвестного назначения на чувствительном экране
         if (is_emoji_only(label) and not known_purpose
                 and (ctx["has_price"] or self.screen_is_sensitive(screen_text))):

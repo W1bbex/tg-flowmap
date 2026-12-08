@@ -325,3 +325,29 @@ def test_safety_destructive_confirmation_blocks_yes_allows_safe_abort():
     assert can_regular is True
 
 
+def test_safety_blocks_proceed_buttons_on_price_and_quantity_screen():
+    from tg_flowmap.dast.config import DEFAULT_SAFE_NAV_WORDS
+
+    for word in ("далее", "next", "вперёд", "вперед"):
+        assert word not in DEFAULT_SAFE_NAV_WORDS
+
+    screen = "Количество: 2. Сумма: 50 ₽"
+    safety = make_safety(safe_nav_words=[*DEFAULT_SAFE_NAV_WORDS, "далее", "next", "вперёд"])
+
+    for label in ("Далее", "Next", "Вперёд", "Вперед", "Continue", "Proceed"):
+        can_press, reason = safety.button_verdict(label, "callback", screen)
+        assert can_press is False
+        assert reason == "quantity_total_unknown_action"
+
+    for safe_exit in ("Назад", "Отмена", "Меню"):
+        can_exit, exit_reason = safety.button_verdict(safe_exit, "callback", screen)
+        assert can_exit is True
+        assert exit_reason is None
+
+    # Regular pagination outside price+quantity / sensitive screens remains allowed
+    can_paginate, pag_reason = safety.button_verdict("Далее", "callback", "Каталог товаров (стр. 1)")
+    assert can_paginate is True
+    assert pag_reason is None
+
+
+
