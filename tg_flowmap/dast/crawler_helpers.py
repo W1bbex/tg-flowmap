@@ -1,5 +1,20 @@
 from __future__ import annotations
 
+import asyncio
+
+
+async def run_db_shielded(fn, *args):
+    """Выполняет синхронный вызов БД в потоке так, чтобы повторная отмена не теряла запись."""
+    fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+    try:
+        return await asyncio.shield(fut)
+    except asyncio.CancelledError:
+        try:
+            await fut
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
 
 class AbortScan(Exception):
     def __init__(self, reason: str):

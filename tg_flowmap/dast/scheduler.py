@@ -21,6 +21,7 @@ from tg_flowmap.core.fs_utils import safe_bot_slug
 from .auth import create_client, ensure_authorized
 from .config import Config, load_manual_answers, normalize_bot_username
 from .crawler import BotCrawler
+from .crawler_helpers import run_db_shielded
 from .logging_setup import setup_logging
 from .navigator import EventRouter, Navigator
 from .ratelimit import FloodGate, GlobalLimiter, PerBotLimiter
@@ -93,24 +94,12 @@ def _collect_progress_lines(state: State, bots: list[str]) -> list[str]:
     return lines
 
 
-async def _run_db_shielded(fn, *args):
-    fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
-    try:
-        return await asyncio.shield(fut)
-    except asyncio.CancelledError:
-        try:
-            await fut
-        except Exception:  # noqa: BLE001
-            pass
-        raise
-
-
 async def _progress_monitor(state: State, bots: list[str], interval: float) -> None:
     """Периодически выводит компактную строку прогресса:
     bot | screens | actions | frontier | starts | errors"""
     while True:
         await asyncio.sleep(interval)
-        lines = await _run_db_shielded(_collect_progress_lines, state, bots)
+        lines = await run_db_shielded(_collect_progress_lines, state, bots)
         if lines:
             logger.info(" | ".join(lines))
 

@@ -20,7 +20,7 @@ from typing import Any
 from .action_runner import ActionRunner
 from .config import Config
 from .crawler_context import CrawlerContext
-from .crawler_helpers import AbortScan
+from .crawler_helpers import AbortScan, run_db_shielded
 from .fingerprint import route_fingerprint, route_id_of
 from .models import ButtonRef, CrawlerMetrics, ScreenRef
 from .navigation_executor import NavigationExecutor
@@ -311,19 +311,19 @@ class BotCrawler:
             await self._loop()
             return await asyncio.to_thread(self._finalize_loop_status)
         except asyncio.CancelledError:
-            await asyncio.to_thread(self.state.set_bot_status, self.bot, "paused", "cancelled")
+            await run_db_shielded(self.state.set_bot_status, self.bot, "paused", "cancelled")
             raise
         except KeyboardInterrupt:
             self.stopped = True
-            await asyncio.to_thread(self.state.set_bot_status, self.bot, "paused", "interrupted")
+            await run_db_shielded(self.state.set_bot_status, self.bot, "paused", "interrupted")
             raise
         except AbortScan as e:
-            return await asyncio.to_thread(self._handle_abort_status, e.reason)
+            return await run_db_shielded(self._handle_abort_status, e.reason)
         except Exception as e:  # noqa: BLE001 — краш обхода не должен ронять соседнего бота
-            await asyncio.to_thread(self._handle_crash_status, e)
+            await run_db_shielded(self._handle_crash_status, e)
             return "error"
         finally:
-            await asyncio.to_thread(self._finalize_interrupted_status)
+            await run_db_shielded(self._finalize_interrupted_status)
 
     def stop(self) -> None:
         self.stopped = True
