@@ -350,6 +350,17 @@ def _combine_callback_exprs(
     return acc
 
 
+def _expr_has_inversion(expr: ast.AST) -> bool:
+    for node in ast.walk(expr):
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Invert, ast.Not)):
+            return True
+        if isinstance(node, ast.Call):
+            call_name = (getattr(node.func, "attr", None) or getattr(node.func, "id", "") or "").lower()
+            if call_name == "invert_f":
+                return True
+    return False
+
+
 def _extract_callback_decorator_specs_ast(
     dec: ast.AST, func_name: str, active_constants: dict[str, Any]
 ) -> List[_CallbackRouteSpec]:
@@ -367,7 +378,7 @@ def _extract_callback_decorator_specs_ast(
         if evaluated is not None:
             return evaluated
 
-    if _decorator_has_state_filter(dec):
+    if _decorator_has_state_filter(dec) or _expr_has_inversion(dec):
         return []
 
     dec_str = ast.unparse(dec) if hasattr(ast, "unparse") else ""
@@ -389,74 +400,197 @@ def _extract_callback_decorator_routes_ast(
     return [spec.pattern for spec in _extract_callback_decorator_specs_ast(dec, func_name, active_constants)]
 
 
-def _extract_command_decorator_routes_ast(
-    dec: ast.AST, func_name: str, active_constants: dict[str, Any]
-) -> List[Tuple[str, str]]:
-    commands: List[Tuple[str, str]] = []
+def _dedupe_command_routes(routes: Sequence[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    out: List[Tuple[str, str]] = []
     seen: set[Tuple[str, str]] = set()
-
-    def _add(pat: str, kind: str) -> None:
+    for pat, kind in routes:
         key = (pat, kind)
         if pat and key not in seen:
             seen.add(key)
-            commands.append(key)
+            out.append(key)
+    return out
 
-    for node in ast.walk(dec):
-        if isinstance(node, ast.Call):
-            call_name = getattr(node.func, "attr", None) or getattr(node.func, "id", "")
-            if call_name == "CommandStart":
-                _add("start", "command")
-            elif call_name == "Command":
-                for arg in node.args:
-                    for cmd in _iter_eval_strings(arg, active_constants):
-                        _add(cmd.lstrip("/"), "command")
-                for kw in node.keywords:
-                    if kw.arg == "commands":
-                        for cmd in _iter_eval_strings(kw.value, active_constants):
-                            _add(cmd.lstrip("/"), "command")
-            elif call_name == "in_" and isinstance(node.func, ast.Attribute) and node.args:
-                if _classify_operand_source(node.func.value) == "command":
-                    for item in _iter_eval_strings(node.args[0], active_constants):
-                        if item.startswith("/"):
-                            _add(item.lstrip("/"), "command")
-                        else:
-                            _add(item, "text")
+
+def _intersect_command_routes(
+    left: List[Tuple[str, str]],
+    right: List[Tuple[str, str]],
+) -> List[Tuple[str, str]]:
+    matched: List[Tuple[str, str]] = []
+    for pat_a, kind_a in left:
+        for pat_b, kind_b in right:
+            if pat_a == pat_b and kind_a == kind_b:
+                matched.append((pat_a, kind_a))
             elif (
-                call_name in ("startswith", "endswith", "contains", "regexp")
-                and isinstance(node.func, ast.Attribute)
-                and _classify_operand_source(node.func.value) == "command"
+                kind_a == "text_pattern"
+                and kind_b == "text_pattern"
+                and pat_a.endswith("*")
+                and not pat_a.startswith("*")
+                and pat_b.endswith("*")
+                and not pat_b.startswith("*")
             ):
-                pattern_nodes = list(node.args[:1])
-                if not pattern_nodes and call_name == "regexp":
-                    pattern_nodes = [kw.value for kw in node.keywords if kw.arg == "pattern"]
-                for p_node in pattern_nodes:
-                    for item in _iter_eval_strings(p_node, active_constants):
-                        if call_name == "startswith":
-                            _add(f"{item}*", "text_pattern")
-                        elif call_name == "endswith":
-                            _add(f"*{item}", "text_pattern")
-                        elif call_name == "contains":
-                            _add(f"*{item}*", "text_pattern")
-                        elif call_name == "regexp":
-                            _add(f"re:{item}", "text_pattern")
-            else:
-                for kw in node.keywords:
-                    if kw.arg == "commands":
-                        for cmd in _iter_eval_strings(kw.value, active_constants):
-                            _add(cmd.lstrip("/"), "command")
-        elif isinstance(node, ast.Compare):
-            for val, kind in _extract_compare_routes(node, active_constants):
-                if kind == "command":
-                    if val.startswith("/"):
-                        _add(val.lstrip("/"), "command")
-                    else:
-                        _add(val, "text")
-    if not commands and not _decorator_has_state_filter(dec):
-        if func_name.startswith("cmd_") or func_name.startswith("command_"):
-            _add(func_name.split("_", 1)[1], "command")
-        elif func_name in ("start", "start_handler", "start_command"):
-            _add("start", "command")
-    return commands
+                pa, pb = pat_a[:-1], pat_b[:-1]
+                if pa.startswith(pb):
+                    matched.append((pat_a, "text_pattern"))
+                elif pb.startswith(pa):
+                    matched.append((pat_b, "text_pattern"))
+            elif kind_a == "text_pattern" and kind_b == "text" and pat_a.endswith("*") and not pat_a.startswith("*"):
+                if pat_b.startswith(pat_a[:-1]):
+                    matched.append((pat_b, "text"))
+            elif kind_b == "text_pattern" and kind_a == "text" and pat_b.endswith("*") and not pat_b.startswith("*"):
+                if pat_a.startswith(pat_b[:-1]):
+                    matched.append((pat_a, "text"))
+    return _dedupe_command_routes(matched)
+
+
+def _eval_command_call_routes(
+    node: ast.Call, active_constants: dict[str, Any]
+) -> Optional[List[Tuple[str, str]]]:
+    call_name = getattr(node.func, "attr", None) or getattr(node.func, "id", "") or ""
+    call_low = call_name.lower()
+    if call_low in ("and_f", "all_"):
+        return _combine_command_exprs(node.args, is_and=True, active_constants=active_constants)
+    if call_low in ("or_f", "any_"):
+        return _combine_command_exprs(node.args, is_and=False, active_constants=active_constants)
+    if call_low == "invert_f":
+        return None
+
+    routes: List[Tuple[str, str]] = []
+    if call_name == "CommandStart":
+        routes.append(("start", "command"))
+    elif call_name == "Command":
+        for arg in node.args:
+            for cmd in _iter_eval_strings(arg, active_constants):
+                routes.append((cmd.lstrip("/"), "command"))
+        for kw in node.keywords:
+            if kw.arg == "commands":
+                for cmd in _iter_eval_strings(kw.value, active_constants):
+                    routes.append((cmd.lstrip("/"), "command"))
+    elif call_name == "in_" and isinstance(node.func, ast.Attribute) and node.args:
+        if _classify_operand_source(node.func.value) == "command":
+            for item in _iter_eval_strings(node.args[0], active_constants):
+                if item.startswith("/"):
+                    routes.append((item.lstrip("/"), "command"))
+                else:
+                    routes.append((item, "text"))
+    elif (
+        call_name in ("startswith", "endswith", "contains", "regexp")
+        and isinstance(node.func, ast.Attribute)
+        and _classify_operand_source(node.func.value) == "command"
+    ):
+        pattern_nodes = list(node.args[:1])
+        if not pattern_nodes and call_name == "regexp":
+            pattern_nodes = [kw.value for kw in node.keywords if kw.arg == "pattern"]
+        for p_node in pattern_nodes:
+            for item in _iter_eval_strings(p_node, active_constants):
+                if call_name == "startswith":
+                    routes.append((f"{item}*", "text_pattern"))
+                elif call_name == "endswith":
+                    routes.append((f"*{item}", "text_pattern"))
+                elif call_name == "contains":
+                    routes.append((f"*{item}*", "text_pattern"))
+                elif call_name == "regexp":
+                    routes.append((f"re:{item}", "text_pattern"))
+    else:
+        for kw in node.keywords:
+            if kw.arg == "commands":
+                for cmd in _iter_eval_strings(kw.value, active_constants):
+                    routes.append((cmd.lstrip("/"), "command"))
+    deduped = _dedupe_command_routes(routes)
+    return deduped if deduped else None
+
+
+def _eval_command_filter_expr(
+    expr: ast.AST, active_constants: dict[str, Any]
+) -> Optional[List[Tuple[str, str]]]:
+    if isinstance(expr, ast.Lambda):
+        return _eval_command_filter_expr(expr.body, active_constants)
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.Invert, ast.Not)):
+        return None
+    if isinstance(expr, ast.BoolOp) and isinstance(expr.op, (ast.And, ast.Or)):
+        return _combine_command_exprs(
+            expr.values, is_and=isinstance(expr.op, ast.And), active_constants=active_constants
+        )
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.BitAnd, ast.BitOr)):
+        return _combine_command_exprs(
+            [expr.left, expr.right],
+            is_and=isinstance(expr.op, ast.BitAnd),
+            active_constants=active_constants,
+        )
+    if isinstance(expr, ast.Compare):
+        routes: List[Tuple[str, str]] = []
+        for val, kind in _extract_compare_routes(expr, active_constants):
+            if kind == "command":
+                if val.startswith("/"):
+                    routes.append((val.lstrip("/"), "command"))
+                else:
+                    routes.append((val, "text"))
+        deduped = _dedupe_command_routes(routes)
+        return deduped if deduped else None
+    if isinstance(expr, ast.Call):
+        return _eval_command_call_routes(expr, active_constants)
+    return None
+
+
+def _combine_command_exprs(
+    nodes: Sequence[ast.AST],
+    is_and: bool,
+    active_constants: dict[str, Any],
+) -> Optional[List[Tuple[str, str]]]:
+    acc: Optional[List[Tuple[str, str]]] = None
+    for sub_node in nodes:
+        sub = _eval_command_filter_expr(sub_node, active_constants)
+        if is_and:
+            if sub is None:
+                continue
+            if not sub:
+                return []
+            acc = _dedupe_command_routes(sub) if acc is None else _intersect_command_routes(acc, sub)
+            if not acc:
+                return []
+        else:
+            if sub is None:
+                return None
+            acc = _dedupe_command_routes([*(acc or []), *sub])
+    return acc
+
+
+def _extract_command_decorator_routes_ast(
+    dec: ast.AST, func_name: str, active_constants: dict[str, Any]
+) -> List[Tuple[str, str]]:
+    evaluated: Optional[List[Tuple[str, str]]] = None
+    if isinstance(dec, ast.Call):
+        filter_nodes: List[ast.AST] = list(dec.args)
+        kw_commands: List[Tuple[str, str]] = []
+        for kw in dec.keywords:
+            if kw.arg in ("func", "filter", "filters"):
+                filter_nodes.append(kw.value)
+            elif kw.arg == "commands":
+                for cmd in _iter_eval_strings(kw.value, active_constants):
+                    kw_commands.append((cmd.lstrip("/"), "command"))
+        if kw_commands:
+            evaluated = _dedupe_command_routes(kw_commands)
+        if filter_nodes:
+            arg_eval = _combine_command_exprs(filter_nodes, is_and=True, active_constants=active_constants)
+            if arg_eval is not None:
+                evaluated = (
+                    arg_eval
+                    if evaluated is None
+                    else _intersect_command_routes(evaluated, arg_eval)
+                )
+    else:
+        evaluated = _eval_command_filter_expr(dec, active_constants)
+
+    if evaluated is not None:
+        return evaluated
+
+    if _decorator_has_state_filter(dec) or _expr_has_inversion(dec):
+        return []
+
+    if func_name.startswith("cmd_") or func_name.startswith("command_"):
+        return _dedupe_command_routes([(func_name.split("_", 1)[1], "command")])
+    if func_name in ("start", "start_handler", "start_command"):
+        return [("start", "command")]
+    return []
 
 
 def _extract_callback_decorator_routes(dec_str: str, func_name: str) -> List[str]:

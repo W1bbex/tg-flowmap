@@ -52,7 +52,7 @@ def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
 
     if btn.icon_custom_emoji_id is not None:
         val = str(btn.icon_custom_emoji_id).strip()
-        if not val.startswith("$") and (val.lower() in ("none", "null", "") or not val.isdigit()):
+        if not val.startswith("$") and (val.lower() in ("none", "null", "") or not (val.isascii() and val.isdigit())):
             issues.append(
                 Issue(
                     severity="error",

@@ -153,3 +153,65 @@ async def on_promo(message):
     targets = {e.to_node_id for e in bot_map.edges if e.button_text == "Заказ: promo"}
     assert targets == {"txt:Заказ:*", "txt:*promo*"}
 
+
+def test_decorator_negation_and_boolean_and_do_not_extract_inverted_routes(tmp_path: Path):
+    from tg_flowmap.core.models import Button, MessageNode
+    from tg_flowmap.sast.linter import lint_button
+
+    (tmp_path / "negated_routes.py").write_text(
+        """
+from aiogram import F, Router
+from aiogram.filters import Command, invert_f
+
+router = Router()
+
+@router.message(~Command("blocked_cmd"))
+async def cmd_blocked_cmd(message):
+    await message.answer("Negated command")
+
+@router.message(Command("keep") & ~Command("drop"))
+async def handle_keep(message):
+    await message.answer("Keep only")
+
+@router.message(Command("left") & Command("right"))
+async def handle_impossible(message):
+    await message.answer("Impossible")
+
+@router.callback_query(~(F.data == "neg_cb"))
+async def on_not_cb(call):
+    await call.answer("Negated cb")
+
+@router.callback_query(~F.data.startswith("adm_"))
+async def on_not_prefix(call):
+    await call.answer("Negated prefix")
+
+@router.callback_query(invert_f(F.data == "inv_cb"))
+async def on_inv_fn(call):
+    await call.answer("Inverted fn")
+
+@router.callback_query(F.data.startswith("ok:") & ~(F.data == "ok:skip"))
+async def on_ok_prefix(call):
+    await call.message.answer("Allowed prefix")
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    assert "cmd:/blocked_cmd" not in parser.nodes
+    assert "cmd:/keep" in parser.nodes
+    assert "cmd:/drop" not in parser.nodes
+    assert "cmd:/left" not in parser.nodes
+    assert "cmd:/right" not in parser.nodes
+    assert "cb:neg_cb" not in parser.nodes
+    assert "cb:adm_*" not in parser.nodes
+    assert "cb:inv_cb" not in parser.nodes
+    assert "cb:ok:*" in parser.nodes
+
+    node = MessageNode(id="cmd:/start", title="Start")
+    non_ascii_btn = Button(text="Emoji", callback_data="ok", icon_custom_emoji_id="²²")
+    issues = lint_button(non_ascii_btn, node)
+    assert any(i.issue_type == "null_emoji" for i in issues)
+
+
