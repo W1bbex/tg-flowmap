@@ -3,7 +3,7 @@ Sample Telegram Bot for TG-FLOWMAP demonstration.
 Demonstrates navigation, menus, and inline keyboards.
 """
 
-from aiogram import Bot, Dispatcher, F, types
+from aiogram import Dispatcher, F, types
 from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
