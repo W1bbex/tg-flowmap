@@ -7,7 +7,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from tg_flowmap.launcher.actions import (
+from tg_flowmap.launcher.actions import (  # noqa: E402
     RESERVED_CLI_COMMANDS,
     clean_input_path,
     execute_sast_scan,
@@ -15,7 +15,7 @@ from tg_flowmap.launcher.actions import (
     handle_demo_action,
     interactive_menu,
 )
-from tg_flowmap.launcher.ui import setup_console_utf8, wait_for_exit
+from tg_flowmap.launcher.ui import setup_console_utf8, wait_for_exit  # noqa: E402
 
 setup_console_utf8()
 
