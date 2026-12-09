@@ -2,10 +2,80 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from tg_flowmap.sast.evaluator import _ast_to_value
 from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file
+
+_BindingsMap = dict[str, list[ast.AST]]
+
+
+def _merge_bindings(target: _BindingsMap, branch: _BindingsMap) -> None:
+    for name, exprs in branch.items():
+        bucket = target.setdefault(name, [])
+        for expr in exprs:
+            if expr not in bucket:
+                bucket.append(expr)
+
+
+def _record_assign(stmt: ast.Assign | ast.AnnAssign, bindings: _BindingsMap, *, append: bool) -> None:
+    if stmt.value is None:
+        return
+    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+    for tgt in targets:
+        if isinstance(tgt, ast.Name):
+            if append:
+                bucket = bindings.setdefault(tgt.id, [])
+                if stmt.value not in bucket:
+                    bucket.append(stmt.value)
+            else:
+                bindings[tgt.id] = [stmt.value]
+
+
+def _iter_branch_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    blocks: list[list[ast.stmt]] = []
+    if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+        if stmt.body:
+            blocks.append(stmt.body)
+        if stmt.orelse:
+            blocks.append(stmt.orelse)
+    elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+        if stmt.body:
+            blocks.append(stmt.body)
+    elif isinstance(stmt, ast.Try) or type(stmt).__name__ == "TryStar":
+        for attr in ("body", "orelse", "finalbody"):
+            sub = getattr(stmt, attr, None)
+            if sub:
+                blocks.append(sub)
+        for handler in getattr(stmt, "handlers", ()):
+            if getattr(handler, "body", None):
+                blocks.append(handler.body)
+    elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+        for case in stmt.cases:
+            if case.body:
+                blocks.append(case.body)
+    return blocks
+
+
+def _collect_module_bindings(tree: ast.AST) -> _BindingsMap:
+    bindings: _BindingsMap = {}
+
+    def _walk_module_stmts(stmts: list[ast.stmt], *, in_branch: bool) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                _record_assign(stmt, bindings, append=in_branch)
+                continue
+            for block in _iter_branch_blocks(stmt):
+                _walk_module_stmts(block, in_branch=True)
+
+    _walk_module_stmts(list(getattr(tree, "body", ())), in_branch=False)
+    return bindings
+
+
+def _clone_bindings(bindings: _BindingsMap) -> _BindingsMap:
+    return {k: list(v) for k, v in bindings.items()}
 
 
 class CommandParser:
@@ -17,29 +87,133 @@ class CommandParser:
     def extract_set_my_commands(self, tree: ast.AST, filepath: Path) -> None:
         """Extracts bot commands registered in set_my_commands / setMyCommands calls."""
         active_constants = get_constants_for_file(self.state, filepath)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
+        module_bindings = _collect_module_bindings(tree)
+        self._scan_block(
+            list(getattr(tree, "body", ())),
+            tree=tree,
+            scope_bindings={},
+            module_bindings=module_bindings,
+            active_constants=active_constants,
+            in_branch=False,
+        )
+
+    def _scan_block(
+        self,
+        stmts: list[ast.stmt],
+        *,
+        tree: ast.AST,
+        scope_bindings: _BindingsMap,
+        module_bindings: _BindingsMap,
+        active_constants: dict[str, Any],
+        in_branch: bool,
+    ) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self._scan_block(
+                    list(stmt.body),
+                    tree=tree,
+                    scope_bindings={},
+                    module_bindings=module_bindings,
+                    active_constants=active_constants,
+                    in_branch=False,
+                )
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                self._scan_block(
+                    list(stmt.body),
+                    tree=tree,
+                    scope_bindings={},
+                    module_bindings=module_bindings,
+                    active_constants=active_constants,
+                    in_branch=False,
+                )
                 continue
 
-            func_name = getattr(node.func, "attr", None) or getattr(node.func, "id", "")
+            self._inspect_stmt_calls(stmt, tree, scope_bindings, module_bindings, active_constants)
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                _record_assign(stmt, scope_bindings, append=in_branch)
+                continue
+
+            branch_blocks = _iter_branch_blocks(stmt)
+            if branch_blocks:
+                before = _clone_bindings(scope_bindings)
+                merged_branches: _BindingsMap = {}
+                for block in branch_blocks:
+                    branch_scope = _clone_bindings(before)
+                    self._scan_block(
+                        block,
+                        tree=tree,
+                        scope_bindings=branch_scope,
+                        module_bindings=module_bindings,
+                        active_constants=active_constants,
+                        in_branch=True,
+                    )
+                    _merge_bindings(merged_branches, branch_scope)
+                _merge_bindings(scope_bindings, merged_branches)
+
+    def _inspect_stmt_calls(
+        self,
+        stmt: ast.stmt,
+        tree: ast.AST,
+        scope_bindings: _BindingsMap,
+        module_bindings: _BindingsMap,
+        active_constants: dict[str, Any],
+    ) -> None:
+        for subnode in ast.walk(stmt):
+            if subnode is not stmt and isinstance(
+                subnode, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.If, ast.Try, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
+            ):
+                continue
+            if hasattr(ast, "Match") and subnode is not stmt and isinstance(subnode, ast.Match):
+                continue
+            if not isinstance(subnode, ast.Call):
+                continue
+
+            func_name = getattr(subnode.func, "attr", None) or getattr(subnode.func, "id", "")
             if func_name not in ("set_my_commands", "setMyCommands"):
                 continue
 
             self.state.has_set_my_commands = True
             commands_node = None
-
-            for kw in node.keywords:
+            for kw in subnode.keywords:
                 if kw.arg in ("commands", "custom_commands"):
                     commands_node = kw.value
                     break
-
-            if commands_node is None and node.args:
-                commands_node = node.args[0]
-
+            if commands_node is None and subnode.args:
+                commands_node = subnode.args[0]
             if commands_node is None:
+                self.state.ambiguous_menu_commands = True
                 continue
 
-            self.parse_commands_list(commands_node, tree, active_constants=active_constants)
+            self.parse_commands_list(
+                commands_node,
+                tree,
+                active_constants=active_constants,
+                scope_bindings=_clone_bindings(scope_bindings),
+                module_bindings=_clone_bindings(module_bindings),
+            )
+
+    def _resolve_bound_exprs(
+        self,
+        name: str,
+        exprs: list[ast.AST],
+        tree: Optional[ast.AST],
+        visited_names: set[str],
+        active_constants: dict[str, Any],
+        scope_bindings: _BindingsMap,
+        module_bindings: _BindingsMap,
+    ) -> None:
+        if len(exprs) > 1:
+            self.state.ambiguous_menu_commands = True
+        for expr in exprs:
+            self.parse_commands_list(
+                expr,
+                tree,
+                visited_names=set(visited_names),
+                active_constants=active_constants,
+                scope_bindings=scope_bindings,
+                module_bindings=module_bindings,
+            )
 
     def parse_commands_list(
         self,
@@ -47,15 +221,66 @@ class CommandParser:
         tree: Optional[ast.AST] = None,
         visited_names: Optional[set] = None,
         active_constants: Optional[dict] = None,
+        scope_bindings: Optional[_BindingsMap] = None,
+        module_bindings: Optional[_BindingsMap] = None,
     ) -> None:
-        """Parses a list/tuple of BotCommand objects or variable reference."""
+        """Parses a list/tuple/concatenation of BotCommand objects or variable reference."""
         consts = active_constants if active_constants is not None else get_constants_for_file(self.state)
         if isinstance(node, (ast.List, ast.Tuple)):
             for elt in node.elts:
+                if isinstance(elt, ast.Starred):
+                    self.parse_commands_list(
+                        elt.value,
+                        tree,
+                        visited_names=set(visited_names or ()),
+                        active_constants=consts,
+                        scope_bindings=scope_bindings,
+                        module_bindings=module_bindings,
+                    )
+                    continue
                 cmd_name = self._extract_single_bot_command(elt, active_constants=consts)
                 if cmd_name:
                     self.state.registered_menu_commands.add(str(cmd_name).strip().lstrip("/"))
-        elif isinstance(node, ast.Name):
+                else:
+                    self.state.ambiguous_menu_commands = True
+            return
+
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            base_visited = set(visited_names or ())
+            self.parse_commands_list(
+                node.left,
+                tree,
+                visited_names=set(base_visited),
+                active_constants=consts,
+                scope_bindings=scope_bindings,
+                module_bindings=module_bindings,
+            )
+            self.parse_commands_list(
+                node.right,
+                tree,
+                visited_names=set(base_visited),
+                active_constants=consts,
+                scope_bindings=scope_bindings,
+                module_bindings=module_bindings,
+            )
+            return
+
+        if isinstance(node, ast.Name):
+            visited = set(visited_names or ())
+            if node.id in visited:
+                return
+            visited.add(node.id)
+
+            if scope_bindings is not None or module_bindings is not None:
+                s_map = scope_bindings or {}
+                m_map = module_bindings or {}
+                if node.id in s_map:
+                    self._resolve_bound_exprs(node.id, s_map[node.id], tree, visited, consts, s_map, m_map)
+                    return
+                if node.id in m_map:
+                    self._resolve_bound_exprs(node.id, m_map[node.id], tree, visited, consts, s_map, m_map)
+                    return
+
             var_val = consts.get(node.id)
             found_any = False
             has_unresolved = False
@@ -69,21 +294,26 @@ class CommandParser:
                         found_any = True
                     else:
                         has_unresolved = True
-            if (not found_any or has_unresolved) and tree is not None:
-                if visited_names is None:
-                    visited_names = set()
-                if node.id in visited_names:
+                if found_any and not has_unresolved:
                     return
-                visited_names.add(node.id)
+
+            if scope_bindings is not None or module_bindings is not None:
+                self.state.ambiguous_menu_commands = True
+                return
+
+            if (not found_any or has_unresolved) and tree is not None:
                 for n in ast.walk(tree):
                     if isinstance(n, (ast.Assign, ast.AnnAssign)):
                         targets = n.targets if isinstance(n, ast.Assign) else [n.target]
                         for t in targets:
                             if isinstance(t, ast.Name) and t.id == node.id and n.value:
                                 self.parse_commands_list(
-                                    n.value, tree, visited_names=visited_names, active_constants=consts
+                                    n.value, tree, visited_names=visited, active_constants=consts
                                 )
                                 return
+            return
+
+        self.state.ambiguous_menu_commands = True
 
     def _extract_single_bot_command(
         self, elt: ast.AST, active_constants: Optional[dict] = None

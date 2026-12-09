@@ -237,6 +237,7 @@ def lint_orphan_commands(
     nodes: dict[str, MessageNode],
     registered_commands: set[str],
     has_set_my_commands: bool,
+    ambiguous_menu_commands: bool = False,
 ) -> list[Issue]:
     if not has_set_my_commands:
         return []
@@ -277,13 +278,19 @@ def lint_orphan_commands(
 
     for reg_cmd in sorted(registered_commands):
         if reg_cmd not in handled_commands:
+            severity = "warning" if ambiguous_menu_commands else "error"
+            suffix = (
+                " (список команд в set_my_commands определён частично/условно)."
+                if ambiguous_menu_commands
+                else " (вызовет тупик у пользователя при клике в меню)."
+            )
             issues.append(
                 Issue(
-                    severity="error",
+                    severity=severity,
                     issue_type="orphan_command",
                     message=(
                         f"Команда /{reg_cmd} зарегистрирована в set_my_commands, "
-                        f"но не имеет обработчика в коде бота (вызовет тупик у пользователя при клике в меню)."
+                        f"но не имеет обработчика в коде бота{suffix}"
                     ),
                     node_id=f"cmd:/{reg_cmd}",
                 )

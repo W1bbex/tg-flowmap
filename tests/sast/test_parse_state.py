@@ -48,8 +48,8 @@ def beta_kb():
 
     parser = AstParser()
     assert isinstance(parser.state, AstParseState)
-    assert len(fields(AstParseState)) == 21
-    assert "stem_to_files" in {f.name for f in fields(AstParseState)}
+    assert len(fields(AstParseState)) == 22
+    assert {"stem_to_files", "ambiguous_menu_commands"}.issubset({f.name for f in fields(AstParseState)})
 
     parser.parse_file(file_a)
     snapshot = parser.state
@@ -69,6 +69,7 @@ def beta_kb():
     assert "alpha_kb" not in parser.keyboards
     assert "beta_kb" in parser.keyboards
     assert parser.has_set_my_commands is False
+    assert parser.ambiguous_menu_commands is False
     assert parser.registered_menu_commands == set()
     assert parser.custom_emoji_ids == set()
     assert file_a not in parser.parsed_files

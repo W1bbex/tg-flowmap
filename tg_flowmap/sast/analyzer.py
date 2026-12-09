@@ -54,6 +54,7 @@ class GraphAnalyzer:
         registered_commands: Optional[Set[str]] = None,
         has_set_my_commands: bool = False,
         skipped_files: Optional[List[Tuple[Path, str]]] = None,
+        ambiguous_menu_commands: bool = False,
     ):
         self.nodes = nodes
         self.keyboards = keyboards
@@ -62,6 +63,7 @@ class GraphAnalyzer:
         self.registered_commands = set(registered_commands) if registered_commands else set()
         self.has_set_my_commands = has_set_my_commands
         self.skipped_files = skipped_files or []
+        self.ambiguous_menu_commands = ambiguous_menu_commands
         self.edges: List[Edge] = []
         self.issues: List[Issue] = []
 
@@ -297,7 +299,14 @@ class GraphAnalyzer:
         self._connect_hub_returns()
         self.issues.extend(lint_dangling_handlers(self.nodes, self.edges, self.keyboards))
         self.issues.extend(lint_duplicate_screens(self.nodes))
-        self.issues.extend(lint_orphan_commands(self.nodes, self.registered_commands, self.has_set_my_commands))
+        self.issues.extend(
+            lint_orphan_commands(
+                self.nodes,
+                self.registered_commands,
+                self.has_set_my_commands,
+                ambiguous_menu_commands=self.ambiguous_menu_commands,
+            )
+        )
 
         stats = compute_map_stats(self.nodes, self.edges, self.issues)
         return BotMap(

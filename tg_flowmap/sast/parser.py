@@ -158,6 +158,14 @@ class AstParser:
         self.state.has_set_my_commands = value
 
     @property
+    def ambiguous_menu_commands(self) -> bool:
+        return self.state.ambiguous_menu_commands
+
+    @ambiguous_menu_commands.setter
+    def ambiguous_menu_commands(self, value: bool) -> None:
+        self.state.ambiguous_menu_commands = value
+
+    @property
     def skipped_files(self) -> List[Tuple[Path, str]]:
         return self.state.skipped_files
 
@@ -302,6 +310,7 @@ class AstParser:
         self.consolidator.consolidate_duplicate_screens()
 
     def parse_file(self, filepath: Path, reset: bool = True) -> None:
+        """Parses a single Python file (resetting accumulated state unless `reset=False`)."""
         if reset:
             self.reset()
         if reset or not self.state.bootstrap_constant_keys:

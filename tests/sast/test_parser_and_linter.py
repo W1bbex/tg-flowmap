@@ -511,3 +511,105 @@ async def message_router(message):
     assert parser.nodes["cmd:/settings"].node_type == "command"
     assert "меню" in parser.nodes["cmd:/menu"].aliases
     assert parser.nodes["cmd:/calc"].node_type == "command"
+
+
+def test_set_my_commands_resolves_lexical_scope_without_cross_function_leak(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+
+    bot_file = tmp_path / "scoped_commands.py"
+    bot_file.write_text(
+        '''
+from aiogram.types import BotCommand
+
+async def preview_menu():
+    commands = [BotCommand(command="preview_only", description="Preview")]
+    return commands
+
+async def setup_menu(bot):
+    commands = [BotCommand(command="start", description="Start")]
+    await bot.set_my_commands(commands)
+
+@dp.message(Command("start"))
+async def cmd_start(message):
+    await message.answer("Привет")
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    assert parser.registered_menu_commands == {"start"}
+    assert "preview_only" not in parser.registered_menu_commands
+    assert run_analysis(bot_file, strict=True) == 0
+
+
+def test_set_my_commands_resolves_list_concatenation_and_star_unpack(tmp_path: Path):
+    bot_file = tmp_path / "concat_commands.py"
+    bot_file.write_text(
+        '''
+from aiogram.types import BotCommand, BotCommandScopeChat
+
+client_commands = [BotCommand(command="start", description="Start")]
+admin_commands = client_commands + [BotCommand(command="admin", description="Admin")]
+full_commands = [*admin_commands, BotCommand(command="stats", description="Stats")]
+
+async def configure(bot):
+    await bot.set_my_commands(full_commands, scope=BotCommandScopeChat(chat_id=1))
+
+@dp.message(Command("start"))
+async def h_start(m): await m.answer("S")
+
+@dp.message(Command("admin"))
+async def h_admin(m): await m.answer("A")
+
+@dp.message(Command("stats"))
+async def h_stats(m): await m.answer("St")
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    assert parser.registered_menu_commands == {"start", "admin", "stats"}
+    bmap = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+        ambiguous_menu_commands=parser.ambiguous_menu_commands,
+    ).build_map()
+    assert [i for i in bmap.issues if i.issue_type == "orphan_command"] == []
+
+
+def test_set_my_commands_ambiguous_branch_downgrades_to_warning(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+
+    bot_file = tmp_path / "ambiguous_commands.py"
+    bot_file.write_text(
+        '''
+from aiogram.types import BotCommand
+
+async def setup_menu(bot, is_beta: bool):
+    if is_beta:
+        commands = [BotCommand(command="beta_only", description="Beta")]
+    else:
+        commands = [BotCommand(command="start", description="Start")]
+    await bot.set_my_commands(commands)
+
+@dp.message(Command("start"))
+async def h_start(m):
+    await m.answer("OK")
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    assert parser.ambiguous_menu_commands is True
+    bmap = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+        ambiguous_menu_commands=parser.ambiguous_menu_commands,
+    ).build_map()
+    orphan_errs = [i for i in bmap.issues if i.issue_type == "orphan_command" and i.severity == "error"]
+    assert orphan_errs == []
+    assert run_analysis(bot_file, strict=True) == 0
