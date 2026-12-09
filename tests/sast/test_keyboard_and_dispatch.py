@@ -697,3 +697,26 @@ async def on_order_confirm(call):
     parser = AstParser()
     parser.parse_file(p)
     assert parser.nodes["cb:order_confirm"].text_template == "Основной экран заказа"
+
+
+def test_custom_non_telegram_helper_not_treated_as_dispatch(tmp_path: Path):
+    p = tmp_path / "custom_helper.py"
+    p.write_text(
+        '''
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+def menu_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Action", callback_data="do_action")],
+    ])
+
+@dp.message(Command("card"))
+async def on_card(message):
+    await send_player_card(message.chat.id, "Card", reply_markup=menu_kb())
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(p)
+    node = parser.nodes["cmd:/card"]
+    assert node.keyboard is None

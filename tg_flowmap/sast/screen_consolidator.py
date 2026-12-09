@@ -27,8 +27,8 @@ class ScreenConsolidator:
         self.state = state
 
     def consolidate_duplicate_screens(self) -> None:
-        """Merges duplicate screens (e.g. /led command with led_menu callback)
-        and converts pseudo-screens that just return to hub (like console_close)
+        """Merges duplicate screens (e.g. /settings command with settings_menu callback)
+        and converts pseudo-screens that just return to hub (like menu_close)
         into actions transitioning to the hub.
         """
         to_remove: Set[str] = set()

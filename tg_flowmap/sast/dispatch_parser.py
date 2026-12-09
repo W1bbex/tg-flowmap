@@ -40,7 +40,6 @@ _DISPATCH_CALL_HINTS = (
     "reply_animation",
     "reply_voice",
     "answer",
-    "send_player_card",
 )
 _SEND_MEDIA_WITH_CHAT_AND_FILE = frozenset({
     "send_photo",
