@@ -392,7 +392,13 @@ def _eval_call(
         if isinstance(arg_val, dict):
             return dict(arg_val)
 
-    # Support str(x), int(x), float(x)
+    # Support str(x), int(x), float(x), len(x)
+    if isinstance(node.func, ast.Name) and node.func.id == "len" and len(node.args) == 1:
+        arg_val = evaluate_ast_node(node.args[0], local_vars, global_vars, depth + 1, max_depth)
+        if not _is_unresolved(arg_val) and isinstance(arg_val, (str, list, tuple, dict, set)):
+            return len(arg_val)
+        return None
+
     if isinstance(node.func, ast.Name) and node.func.id in ("str", "int", "float") and node.args:
         arg_val = evaluate_ast_node(node.args[0], local_vars, global_vars, depth + 1, max_depth)
         if not _is_unresolved(arg_val):

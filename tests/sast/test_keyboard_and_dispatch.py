@@ -720,3 +720,36 @@ async def on_card(message):
     parser.parse_file(p)
     node = parser.nodes["cmd:/card"]
     assert node.keyboard is None
+
+
+def test_dynamic_ternary_callback_data_does_not_raise_invalid_button(tmp_path: Path):
+    p = tmp_path / "dynamic_btn.py"
+    p.write_text(
+        '''
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+def calendar_kb(back_target: str, explicit_none: bool = False):
+    back_cb = f"cal:{back_target}" if len(back_target) == 10 else back_target
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Назад", callback_data=back_cb)],
+        [InlineKeyboardButton(text="Сломанная", callback_data=None)],
+    ])
+
+@dp.message(Command("start"))
+async def cmd_start(m):
+    await m.answer("Календарь", reply_markup=calendar_kb("menu"))
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(p)
+    btns = parser.keyboards["calendar_kb"].all_buttons()
+    assert btns[0].callback_data == "$back_cb"
+    assert btns[1].callback_data is None
+
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    invalid_msgs = [i.message for i in bmap.issues if i.issue_type == "invalid_button"]
+    assert len(invalid_msgs) == 1
+    assert "Сломанная" in invalid_msgs[0]
+    assert not any("Назад" in msg for msg in invalid_msgs)
+    assert [i for i in bmap.issues if i.issue_type == "dead_end"] == []

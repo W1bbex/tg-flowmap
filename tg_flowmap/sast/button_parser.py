@@ -102,6 +102,18 @@ def _call_framework_hint(func_node: ast.AST, file_framework: str) -> str:
     return file_framework
 
 
+def _fallback_dynamic_action(raw_node: ast.AST | None) -> str | None:
+    if raw_node is None:
+        return None
+    if isinstance(raw_node, ast.Constant) and (raw_node.value is None or raw_node.value == ""):
+        return None
+    if isinstance(raw_node, ast.Name):
+        return f"${raw_node.id}"
+    if isinstance(raw_node, ast.Attribute):
+        return f"${raw_node.attr}"
+    return "$dynamic"
+
+
 def _build_button_from_fields(
     fields: dict[str, Any],
     raw_fields: dict[str, ast.AST],
@@ -121,6 +133,10 @@ def _build_button_from_fields(
     text = str(text_val) if (text_val is not None and text_val != "") else "Button"
     cb = str(cb_val) if (cb_val is not None and str(cb_val) != "") else None
     url = str(url_val) if (url_val is not None and str(url_val) != "") else None
+    if cb is None and "callback_data" in raw_fields:
+        cb = _fallback_dynamic_action(raw_fields.get("callback_data"))
+    if url is None and "url" in raw_fields:
+        url = _fallback_dynamic_action(raw_fields.get("url"))
     web_app_val = _extract_action_field_value(raw_fields.get("web_app"), fields.get("web_app"), local_vars, active_constants)
     switch_inline_val = fields.get("switch_inline_query")
     if switch_inline_val is None:
@@ -242,12 +258,16 @@ def parse_button_call(
             pos_url = _ast_to_value(elt_node.args[1], local_vars, active_constants)
             if isinstance(pos_url, str) and pos_url != "":
                 url_val = pos_url
+            elif pos_url is None:
+                raw_kwargs.setdefault("url", elt_node.args[1])
         if cb_val is None:
             pos_cb = _ast_to_value(elt_node.args[2], local_vars, active_constants)
             if isinstance(pos_cb, str) and pos_cb != "":
                 cb_val = pos_cb
             elif pos_cb is None and isinstance(elt_node.args[2], ast.Call):
                 cb_val = _extract_callback_factory_value(elt_node.args[2], local_vars, active_constants)
+            if cb_val is None:
+                raw_kwargs.setdefault("callback_data", elt_node.args[2])
     elif not is_reply_btn and len(elt_node.args) == 2:
         second_arg = elt_node.args[1]
         second_val = _ast_to_value(second_arg, local_vars, active_constants)
@@ -263,11 +283,15 @@ def parse_button_call(
         if call_fw in ("telebot", "ptb") or is_url_literal:
             if url_val is None and is_str_second and second_val != "":
                 url_val = second_val
+            elif url_val is None:
+                raw_kwargs.setdefault("url", second_arg)
         elif cb_val is None:
             if is_str_second:
                 cb_val = second_val
             elif second_factory is not None:
                 cb_val = second_factory
+            if cb_val is None:
+                raw_kwargs.setdefault("callback_data", second_arg)
 
     return _build_button_from_fields(
         fields=kwargs,
