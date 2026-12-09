@@ -95,12 +95,30 @@ class BotCrawler:
         """Синхронно подготавливает состояние бота к запуску/возобновлению обхода."""
         ctx = self.context
         ctx.state.set_bot_status(ctx.bot, "running")
+        ctx.state.progress_set(ctx.bot, "depth_limited_actions", "0")
+        ctx.state.progress_set(ctx.bot, "limit_reason", "")
         if resume:
             ctx.state.mark_stale_pending(ctx.bot)
             ctx.state.requeue_running_frontier(ctx.bot)
         has_screens = bool(ctx.state.screens_all(ctx.bot))
         return not has_screens or not resume or (
             ctx.planner.frontier_strategy == "graph_only" and ctx.current_screen_id is None
+        )
+
+    def _count_depth_limited_actions(self) -> int:
+        ctx = self.context
+        unexplored = ctx.state.unexplored_actions_all(
+            ctx.bot,
+            include_reply=ctx.cfg.press_reply_keyboard,
+        )
+        depth_by_screen = {
+            s["screen_id"]: s["depth_min"]
+            for s in ctx.state.screens_all(ctx.bot)
+        }
+        return sum(
+            len(acts)
+            for sid, acts in unexplored.items()
+            if depth_by_screen.get(sid, 0) >= ctx.cfg.max_depth
         )
 
     def _finalize_loop_status(self) -> str:
@@ -110,12 +128,17 @@ class BotCrawler:
             status = "paused"
         else:
             status = "done"
+        depth_limited = self._count_depth_limited_actions()
+        ctx.state.progress_set(ctx.bot, "depth_limited_actions", str(depth_limited))
+        ctx.state.progress_set(ctx.bot, "limit_reason", "max_depth" if depth_limited > 0 else "")
         ctx.state.set_bot_status(ctx.bot, status)
         return status
 
     def _handle_abort_status(self, reason: str) -> str:
         """Фиксирует статус остановки по AbortScan."""
         ctx = self.context
+        depth_limited = self._count_depth_limited_actions()
+        ctx.state.progress_set(ctx.bot, "depth_limited_actions", str(depth_limited))
         if reason in ("max_actions_per_bot reached", "max_restarts_per_bot reached"):
             has_pending = (
                 ctx.state.frontier_active_count(ctx.bot) > 0
@@ -126,8 +149,15 @@ class BotCrawler:
                 if (reason == "max_restarts_per_bot reached" or has_pending)
                 else "done"
             )
+            limit_reason = (
+                "max_actions_per_bot"
+                if reason == "max_actions_per_bot reached"
+                else "max_restarts_per_bot"
+            )
+            ctx.state.progress_set(ctx.bot, "limit_reason", limit_reason)
             ctx.state.set_bot_status(ctx.bot, status)
             return status
+        ctx.state.progress_set(ctx.bot, "limit_reason", "max_depth" if depth_limited > 0 else "")
         ctx.state.errors_add(ctx.bot, "abort", reason)
         ctx.state.set_bot_status(ctx.bot, "error", reason)
         return "error"

@@ -200,9 +200,18 @@ class BotComparator:
                 complete = crawl_meta.get("complete")
                 status = crawl_meta.get("status") or "unknown"
                 rem = crawl_meta.get("frontier_remaining")
+                depth_limited = crawl_meta.get("depth_limited_actions")
+                limit_reason = crawl_meta.get("limit_reason")
                 if complete is False:
-                    rem_note = f", осталось в очереди: {rem}" if type(rem) is int and rem > 0 else ""
-                    warnings.append(f"> Неполный DAST-снимок {name} — статус обхода: {status}{rem_note}.")
+                    notes: list[str] = []
+                    if type(rem) is int and rem > 0:
+                        notes.append(f"осталось в очереди: {rem}")
+                    if type(depth_limited) is int and depth_limited > 0:
+                        notes.append(f"ограничено по глубине (max_depth), пропущено действий: {depth_limited}")
+                    elif limit_reason == "max_depth":
+                        notes.append("ограничено по глубине (max_depth)")
+                    extra = f", {', '.join(notes)}" if notes else ""
+                    warnings.append(f"> Неполный DAST-снимок {name} — статус обхода: {status}{extra}.")
                 elif complete is None:
                     warnings.append(f"> Полнота DAST-снимка {name} неизвестна (в graph.json отсутствует статус обхода).")
         return warnings
