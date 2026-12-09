@@ -348,3 +348,67 @@ def test_event_router_wait_result_multiple_extras_contract():
         assert len(item) == 2
         assert isinstance(item[0], str)
         assert hasattr(item[1], "id")
+
+
+def test_press_button_skips_wait_result_on_floodwait_and_rpc_error_but_waits_on_callback_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr("random.uniform", lambda _a, _b: 1.0)
+
+    class FloodWaitError(Exception):
+        def __init__(self, seconds: int):
+            super().__init__(f"flood {seconds}s")
+            self.seconds = seconds
+
+    class BotResponseTimeoutError(Exception):
+        pass
+
+    class CallbackClient:
+        def __init__(self, router: EventRouter):
+            self.router = router
+            self.mode = "flood"
+
+        async def __call__(self, _req):
+            if self.mode == "flood":
+                raise FloodWaitError(3)
+            if self.mode == "rpc_err":
+                raise RuntimeError("MESSAGE_ID_INVALID")
+            self.router.feed("edit", SimpleNamespace(id=77, message="Updated without callback answer"))
+            raise BotResponseTimeoutError("Bot did not answer callback in time")
+
+    client = CallbackClient(EventRouter())
+    nav, router, _gate, state, writer = _make_navigator(tmp_path, client)
+    client.router = router
+
+    wait_calls = 0
+    orig_wait = router.wait_result
+
+    async def counting_wait_result(timeout: float, stabilization: float):
+        nonlocal wait_calls
+        wait_calls += 1
+        return await orig_wait(timeout, stabilization)
+
+    router.wait_result = counting_wait_result  # type: ignore[method-assign]
+    cb_btn = ButtonRef(0, 0, "Open", "callback", callback_data=b"open")
+
+    async def scenario():
+        out_fw = await nav.press_button(cb_btn, 10)
+        assert out_fw.kind == "error"
+        assert out_fw.error == "floodwait:3"
+        assert wait_calls == 0
+
+        nav.flood_gate = FloodGate()
+        client.mode = "rpc_err"
+        out_rpc = await nav.press_button(cb_btn, 10)
+        assert out_rpc.kind == "error"
+        assert "RuntimeError: MESSAGE_ID_INVALID" in (out_rpc.error or "")
+        assert wait_calls == 0
+
+        client.mode = "cb_timeout"
+        out_to = await nav.press_button(cb_btn, 10)
+        assert wait_calls == 1
+        assert out_to.kind == "edit"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        writer.close()
+        state.close()

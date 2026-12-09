@@ -21,6 +21,14 @@ from .timeline_log import ActionLogger
 from .tl_serial import clean
 
 
+def _is_callback_timeout_error(err: str) -> bool:
+    low = err.lower()
+    return (
+        low.startswith(("botresponsetimeouterror:", "timeouterror:"))
+        or "bot_response_timeout" in low
+    )
+
+
 class EventRouter:
     """Per-bot очередь входящих new/edit событий чата."""
 
@@ -229,8 +237,11 @@ class Navigator:
                     error=f"unsupported button type: {button.button_type}")
                 return PressOutcome(kind="error", action_id=action_id,
                                     error=f"unsupported button type: {button.button_type}")
-            primary, extras = await self.router.wait_result(
-                self.cfg.wait_response_timeout, self.cfg.wait_stabilization)
+            if err is not None and not _is_callback_timeout_error(err):
+                primary, extras = None, []
+            else:
+                primary, extras = await self.router.wait_result(
+                    self.cfg.wait_response_timeout, self.cfg.wait_stabilization)
             duration_ms = int((time.monotonic() - t0) * 1000)
             if primary is not None:
                 kind, message = primary
