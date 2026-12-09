@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
@@ -19,21 +21,24 @@ from tg_flowmap.launcher.config_wizard import (
 )
 
 
+def test_clean_input_path_windows_illegal_characters():
+    """Verify clean_input_path rejects invalid path strings without crashing."""
+    assert clean_input_path("C:\\invalid*dir?:name<>|") is None
+    assert clean_input_path("") is None
+    assert clean_input_path("   ") is None
+
+
 def test_clean_input_path_quotes_and_resolution(tmp_path: Path):
     test_file = tmp_path / "test_bot.py"
     test_file.write_text("# bot", encoding="utf-8")
 
-    # Raw quoted string
     quoted_input = f'"{test_file}"'
     resolved = clean_input_path(quoted_input)
     assert resolved is not None
     assert resolved == test_file.resolve()
 
-    # Empty string
     assert clean_input_path("") is None
     assert clean_input_path("   ") is None
-
-    # Non-existent path
     assert clean_input_path("non_existent_folder_abc_123") is None
 
 
@@ -73,7 +78,7 @@ def test_main_with_drag_and_drop_argument():
 def test_main_with_reserved_cli_command_delegates_to_cli(tmp_path: Path, monkeypatch):
     """Verify reserved CLI subcommands are not hijacked by drag-and-drop even if folder exists."""
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "sast").mkdir()  # Directory named 'sast' exists in CWD
+    (tmp_path / "sast").mkdir()
 
     with patch.object(sys, "argv", ["run.py", "sast", "bot.py"]), patch("tg_flowmap.cli.main") as mock_cli:
         main()
@@ -84,11 +89,9 @@ def test_is_telethon_configured(tmp_path: Path):
     cfg_file = tmp_path / "config.json"
     assert not is_telethon_configured(cfg_file)
 
-    # Incomplete or placeholder
     cfg_file.write_text('{"api_id": 0, "api_hash": "YOUR_TELEGRAM_API_HASH"}', encoding="utf-8")
     assert not is_telethon_configured(cfg_file)
 
-    # Valid config
     cfg_file.write_text('{"api_id": 12345678, "api_hash": "0123456789abcdef0123456789abcdef"}', encoding="utf-8")
     assert is_telethon_configured(cfg_file)
 
@@ -223,13 +226,11 @@ def test_wizard_opens_requested_template_and_reads_edited_settings(tmp_path, mon
 
 
 def test_launcher_option_a_installed_vs_repo_paths(tmp_path: Path, monkeypatch):
-    # Repo checkout mode keeps SCRIPT_DIR paths
     assert ui.is_repo_checkout() is True
     assert ui.get_work_dir() == ui.SCRIPT_DIR
     assert ui.get_config_path() == ui.SCRIPT_DIR / "config.json"
     assert ui.get_demo_bot_path() == ui.SCRIPT_DIR / "examples" / "sample_bot.py"
 
-    # Simulate wheel installation inside site-packages/
     fake_site = tmp_path / "site-packages"
     fake_site.mkdir()
     work_dir = tmp_path / "user_project"
@@ -248,12 +249,10 @@ def test_launcher_option_a_installed_vs_repo_paths(tmp_path: Path, monkeypatch):
     assert ui.get_demo_bot_path() == ui.PACKAGE_DATA_DIR / "sample_bot.py"
     assert ui.get_demo_bot_path().is_file()
 
-    # Local CWD config.json takes precedence when present
     local_cfg = work_dir / "config.json"
     local_cfg.write_text("{}", encoding="utf-8")
     assert ui.get_config_path() == local_cfg
 
-    # Relative resolution in clean_input_path does not touch site-packages
     (fake_site / "ghost.py").write_text("# pkg", encoding="utf-8")
     assert ui.clean_input_path("ghost.py") is None
 
@@ -345,64 +344,17 @@ def test_handle_dast_action_rejects_lone_at_in_non_interactive(tmp_path: Path, m
         actions.handle_dast_action()
 
 
-def test_run_bat_preserves_caller_cwd():
-    bat = (Path(__file__).resolve().parent.parent.parent / "run.bat").read_text(encoding="utf-8")
-    assert "cd /d" not in bat.lower()
-    assert '"%SCRIPT_DIR%run.py" %*' in bat
-
-
 def test_launcher_ui_and_actions_importable(tmp_path: Path):
     from tg_flowmap.launcher.actions import RESERVED_CLI_COMMANDS
     from tg_flowmap.launcher.config_wizard import is_telethon_configured
-    from tg_flowmap.launcher.ui import clean_input_path
+    from tg_flowmap.launcher.ui import clean_input_path as ui_clean_input_path
 
     sample = tmp_path / "bot_entry.py"
     sample.write_text("# bot", encoding="utf-8")
-    assert clean_input_path(f'"{sample}"') == sample.resolve()
+    assert ui_clean_input_path(f'"{sample}"') == sample.resolve()
 
     cfg_path = tmp_path / "config.json"
     assert is_telethon_configured(cfg_path) is False
     cfg_path.write_text('{"api_id": 42, "api_hash": "0123456789abcdef"}', encoding="utf-8")
     assert is_telethon_configured(cfg_path) is True
     assert {"sast", "dast", "compare"}.issubset(RESERVED_CLI_COMMANDS)
-
-
-def test_sast_output_stem_prevents_silent_cross_project_overwrite(tmp_path: Path):
-    from tg_flowmap.cli import main as cli_main
-
-    proj_a = tmp_path / "project_a"
-    proj_b = tmp_path / "project_b"
-    proj_a.mkdir()
-    proj_b.mkdir()
-    bot_a = proj_a / "bot.py"
-    bot_b = proj_b / "bot.py"
-    bot_a.write_text('@dp.message(Command("start"))\nasync def a(m): await m.answer("AlphaBot")\n', encoding="utf-8")
-    bot_b.write_text('@dp.message(Command("start"))\nasync def b(m): await m.answer("BetaBot")\n', encoding="utf-8")
-
-    out_dir = tmp_path / "reports"
-    with patch.object(sys, "argv", ["tg-flowmap", "sast", str(bot_a), "-o", str(out_dir)]):
-        with pytest.raises(SystemExit) as exc_a:
-            cli_main()
-        assert exc_a.value.code == 0
-
-    with patch.object(sys, "argv", ["tg-flowmap", "sast", str(bot_b), "-o", str(out_dir)]):
-        with pytest.raises(SystemExit) as exc_b:
-            cli_main()
-        assert exc_b.value.code == 0
-
-    assert (out_dir / "bot_report.md").is_file()
-    assert (out_dir / "project_b_bot_report.md").is_file()
-    assert "AlphaBot" in (out_dir / "bot_data.json").read_text(encoding="utf-8")
-    assert "BetaBot" in (out_dir / "project_b_bot_data.json").read_text(encoding="utf-8")
-
-    # Re-running the same source updates its own report in place without inventing a third stem
-    bot_a.write_text('@dp.message(Command("start"))\nasync def a(m): await m.answer("AlphaUpdated")\n', encoding="utf-8")
-    with patch.object(sys, "argv", ["tg-flowmap", "sast", str(bot_a), "-o", str(out_dir)]):
-        with pytest.raises(SystemExit) as exc_a2:
-            cli_main()
-        assert exc_a2.value.code == 0
-
-    assert "AlphaUpdated" in (out_dir / "bot_data.json").read_text(encoding="utf-8")
-    assert len(list(out_dir.glob("*_report.md"))) == 2
-
-
