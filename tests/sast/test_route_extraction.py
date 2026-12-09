@@ -326,3 +326,80 @@ def test_consolidate_does_not_merge_command_screen_with_same_name_toast_callback
     assert parser.nodes["cb:status"].keyboard is None
 
 
+def test_match_case_skips_statically_false_guard_and_links_runtime_guard_branches(tmp_path: Path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    false_guard_file = tmp_path / "match_false_guard.py"
+    false_guard_file.write_text(
+        '''
+def card_kb():
+    return {"inline_keyboard": [[{"text": "Подробнее", "callback_data": "details"}]]}
+
+@dp.message(Command("start"))
+async def start_cmd(msg):
+    await msg.answer("Меню", reply_markup=card_kb())
+
+@dp.callback_query(F.data.startswith("d_"))
+async def on_details(call):
+    match call.data:
+        case "details" if False:
+            await call.message.edit_text("Отключённый экран")
+        case "details":
+            await call.message.edit_text("Краткий экран")
+''',
+        encoding="utf-8",
+    )
+    p1 = AstParser()
+    p1.parse_file(false_guard_file)
+    assert "cb:details" in p1.nodes
+    assert "cb:details#2" not in p1.nodes
+    assert p1.nodes["cb:details"].text_template == "Краткий экран"
+    bmap1 = GraphAnalyzer(p1.nodes, p1.keyboards).build_map()
+    assert any(e.from_node_id == "cmd:/start" and e.to_node_id == "cb:details" and e.status == "ok" for e in bmap1.edges)
+
+    runtime_guard_file = tmp_path / "match_runtime_guard.py"
+    runtime_guard_file.write_text(
+        '''
+def card_kb():
+    return {"inline_keyboard": [[{"text": "Подробнее", "callback_data": "details"}]]}
+
+@dp.message(Command("start"))
+async def start_cmd(msg):
+    await msg.answer("Меню", reply_markup=card_kb())
+
+@dp.callback_query(F.data.startswith("d_"))
+async def on_details(call, expanded: bool):
+    match call.data:
+        case "details" if expanded:
+            await call.message.edit_text("Расширенный экран")
+        case "details":
+            await call.message.edit_text("Краткий экран")
+''',
+        encoding="utf-8",
+    )
+    p2 = AstParser()
+    p2.parse_file(runtime_guard_file)
+    assert "cb:details" in p2.nodes and "cb:details#2" in p2.nodes
+    bmap2 = GraphAnalyzer(p2.nodes, p2.keyboards).build_map()
+    detail_edges = [e for e in bmap2.edges if e.from_node_id == "cmd:/start" and e.callback_data == "details"]
+    assert {(e.to_node_id, e.status) for e in detail_edges} == {
+        ("cb:details", "dynamic"),
+        ("cb:details#2", "dynamic"),
+    }
+
+
+def test_extract_route_conditions_uses_explicit_filepath_constants(tmp_path: Path):
+    import ast
+
+    file_a = tmp_path / "mod_a.py"
+    file_b = tmp_path / "mod_b.py"
+    parser = AstParser()
+    parser.state.module_constants[str(file_a)] = {"TARGET_CB": "from_a"}
+    parser.state.module_constants[str(file_b)] = {"TARGET_CB": "from_b"}
+    parser.state.current_filepath = file_b
+
+    if_stmt = ast.parse('if call.data == TARGET_CB:\n    pass\n').body[0]
+    assert isinstance(if_stmt, ast.If)
+    assert parser.route_extractor._extract_route_conditions(if_stmt.test, filepath=file_a) == [("from_a", "callback")]
+
+

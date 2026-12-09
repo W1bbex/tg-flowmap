@@ -613,3 +613,16 @@ async def h_start(m):
     orphan_errs = [i for i in bmap.issues if i.issue_type == "orphan_command" and i.severity == "error"]
     assert orphan_errs == []
     assert run_analysis(bot_file, strict=True) == 0
+
+
+def test_connect_hub_returns_does_not_duplicate_existing_menu_edge():
+    kb = Keyboard(name="menu_kb", rows=[[Button(text="Назад", callback_data="menu")]])
+    nodes = {
+        "cb:menu": MessageNode(id="cb:menu", title="Menu", keyboard=kb),
+        "cb:settings_close": MessageNode(id="cb:settings_close", title="Close", keyboard=kb),
+    }
+    bmap = GraphAnalyzer(nodes, {"menu_kb": kb}, hub_return_nodes={"cb:settings_close"}).build_map()
+    edges_to_menu = [
+        e for e in bmap.edges if e.from_node_id == "cb:settings_close" and e.to_node_id == "cb:menu"
+    ]
+    assert len(edges_to_menu) == 1

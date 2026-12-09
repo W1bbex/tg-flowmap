@@ -275,7 +275,9 @@ class GraphAnalyzer:
         if hub_target not in self.nodes:
             return
         for ret_id in self.hub_return_nodes:
-            if ret_id in self.nodes:
+            if ret_id in self.nodes and not any(
+                e.from_node_id == ret_id and e.to_node_id == hub_target for e in self.edges
+            ):
                 self.edges.append(
                     Edge(
                         from_node_id=ret_id,
@@ -321,7 +323,14 @@ class GraphAnalyzer:
         cb = str(cb) if cb is not None else ""
         exact_id = f"cb:{cb}"
         if exact_id in self.nodes:
-            return [(exact_id, "ok")]
+            exact_matches = [exact_id]
+            suffix = 2
+            while f"{exact_id}#{suffix}" in self.nodes:
+                exact_matches.append(f"{exact_id}#{suffix}")
+                suffix += 1
+            if len(exact_matches) == 1:
+                return [(exact_id, "ok")]
+            return [(nid, "dynamic") for nid in exact_matches]
 
         wildcard_targets: List[str] = []
         regex_targets: List[str] = []

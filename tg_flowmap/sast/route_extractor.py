@@ -53,6 +53,11 @@ class RouteExtractor:
 
         active_constants = get_constants_for_file(self.state, filepath)
         for case in getattr(match_node, "cases", []):
+            guard = getattr(case, "guard", None)
+            if guard is not None:
+                guard_val = _ast_to_value(guard, {}, active_constants)
+                if guard_val is not None and not (isinstance(guard_val, str) and guard_val.startswith("$")) and not guard_val:
+                    continue
             pattern = case.pattern
             patterns = pattern.patterns if hasattr(ast, "MatchOr") and isinstance(pattern, ast.MatchOr) else [pattern]
             route_vals = [
@@ -99,7 +104,7 @@ class RouteExtractor:
                 )
 
     def _inspect_if_route(self, if_node: ast.If, filepath: Path) -> None:
-        route_keys = self._extract_route_conditions(if_node.test)
+        route_keys = self._extract_route_conditions(if_node.test, filepath=filepath)
         if not route_keys:
             return
 
@@ -188,13 +193,17 @@ class RouteExtractor:
                     matched.append(cand)
         return matched
 
-    def _extract_route_conditions(self, test_node: ast.AST) -> List[Tuple[str, str]]:
+    def _extract_route_conditions(
+        self,
+        test_node: ast.AST,
+        filepath: Optional[Path] = None,
+    ) -> List[Tuple[str, str]]:
         if isinstance(test_node, ast.BoolOp):
             if isinstance(test_node.op, ast.Or):
                 routes: List[Tuple[str, str]] = []
                 seen: set[Tuple[str, str]] = set()
                 for val_sub in test_node.values:
-                    for item in self._extract_route_conditions(val_sub):
+                    for item in self._extract_route_conditions(val_sub, filepath=filepath):
                         if item not in seen:
                             seen.add(item)
                             routes.append(item)
@@ -203,7 +212,7 @@ class RouteExtractor:
             if isinstance(test_node.op, ast.And):
                 merged_by_kind: dict[str, List[str]] = {}
                 for operand in self._flatten_and_operands(test_node):
-                    sub_routes = self._extract_route_conditions(operand)
+                    sub_routes = self._extract_route_conditions(operand, filepath=filepath)
                     if not sub_routes:
                         continue
                     op_by_kind: dict[str, List[str]] = {}
@@ -221,7 +230,7 @@ class RouteExtractor:
                             merged_by_kind[kind] = narrowed
                 return [(val, kind) for kind, vals in merged_by_kind.items() for val in vals]
 
-        active_constants = get_constants_for_file(self.state)
+        active_constants = get_constants_for_file(self.state, filepath)
         if isinstance(test_node, ast.Compare):
             return extract_compare_routes(test_node, active_constants)
         if isinstance(test_node, ast.Call):
