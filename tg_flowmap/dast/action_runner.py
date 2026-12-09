@@ -263,19 +263,18 @@ class ActionRunner:
     def _commit_local_edge_outcome(self, edge: Any, act: dict, next_depth: int, res: Any) -> bool:
         ctx = self.ctx
         if not res.success:
+            self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
             if res.outcome is not None:
                 ctx.bump_action()
-            self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
             return False
 
         if res.actual_screen_ref is None and (
             res.reason != "answer_only" or edge.source_screen_id != edge.destination_screen_id
         ):
-            ctx.bump_action()
             self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
+            ctx.bump_action()
             return False
 
-        ctx.bump_action()
         next_sid = res.actual_screen_ref.screen_id if res.actual_screen_ref else edge.destination_screen_id
         next_msg = res.nav_msg if res.nav_msg is not None else ctx.current_msg
         next_rowid = res.nav_rowid if res.nav_rowid is not None else ctx.current_msg_rowid
@@ -289,7 +288,9 @@ class ActionRunner:
             if not existing_routes:
                 self._record_direct_route(edge.source_screen_id, next_sid, edge.action_id, act, next_depth - 1)
             self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
+            ctx.bump_action()
             return False
+        ctx.bump_action()
         return True
 
     async def execute_local_path(self, path_edges: list[Any]) -> bool:
@@ -407,8 +408,6 @@ class ActionRunner:
 
     def _begin_record_press(self, b: ButtonRef, item: dict) -> tuple[str, int | None]:
         ctx = self.ctx
-        ctx.bump_action()
-        self._record_button_metric(b.button_type)
         act_id = stable_action_id(
             source_screen_id=item["screen_id"],
             row=b.row,
@@ -433,6 +432,7 @@ class ActionRunner:
     ) -> None:
         ctx = self.ctx
         route_id = item.get("route_id")
+        self._record_button_metric(b.button_type)
         ctx.state.add_transition(
             ctx.bot,
             item["screen_id"],
@@ -461,6 +461,7 @@ class ActionRunner:
             )
         if outcome.kind in ("edit", "new", "answer_only"):
             ctx.state.mark_action_explored(ctx.bot, act_id)
+        ctx.bump_action()
 
     async def record_press(self, b: ButtonRef, item: dict, outcome, depth: int) -> None:
         ctx = self.ctx
