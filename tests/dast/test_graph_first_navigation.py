@@ -66,7 +66,7 @@ def test_random_callback_same_canonical_screen_different_instances(cfg, state, t
         assert len(screens) == 1
 
         # Симулируем edit сообщения на v2
-        await crawler._observe(msg_v2, "edit", 0, None, [], None, None, create_route=False)
+        await crawler.observer.observe(msg_v2, "edit", 0, None, [], None, None, create_route=False)
         screens_after = state.screens_all(BOT)
         assert len(screens_after) == 1, "Новый экран не должен создаваться при смене токена"
 
@@ -210,7 +210,7 @@ def test_outdated_button_instance_not_pressed(cfg, state, tmp_path):
     async def scenario():
         await crawler._start_conversation()
         # Пришёл edit на v2
-        await crawler._observe(msg_v2, "edit", 0, None, [], None, None, create_route=False)
+        await crawler.observer.observe(msg_v2, "edit", 0, None, [], None, None, create_route=False)
 
         # Выполняем обход оставшегося
         await crawler._loop()
@@ -272,7 +272,7 @@ def test_multi_message_after_callback_fully_captured(cfg, state, tmp_path):
         await crawler._start_conversation()
         # Нажимаем Order
         item = state.pop_frontier(BOT)
-        await crawler._explore(item)
+        await crawler.action_runner.explore(item)
 
         # Проверяем, что оба сообщения сохранены
         screens = state.screens_all(BOT)
@@ -281,7 +281,7 @@ def test_multi_message_after_callback_fully_captured(cfg, state, tmp_path):
         assert any("order details" in t for t in texts)
 
         # Текущая позиция — экран с кнопками (Order Details)
-        assert "order details" in state.get_screen(BOT, crawler._current_screen_id)["text_norm"]
+        assert "order details" in state.get_screen(BOT, crawler.context.current_screen_id)["text_norm"]
 
     asyncio.run(scenario())
 
@@ -306,15 +306,15 @@ def test_multi_message_during_recovery_start(cfg, state, tmp_path):
 
     async def scenario():
         await crawler._start_conversation()
-        root_sid = crawler._current_screen_id
+        root_sid = crawler.context.current_screen_id
 
         # Сбиваем позицию и вызываем replay
-        crawler._current_screen_id = "s_lost"
-        crawler._current_msg = None
-        ok = await crawler._replay_path(root_sid, [], None)
+        crawler.context.current_screen_id = "s_lost"
+        crawler.context.current_msg = None
+        ok = await crawler.recovery.replay_path(root_sid, [], None)
         assert ok is True
-        assert crawler._current_screen_id == root_sid
-        assert crawler._current_msg.id == menu.id
+        assert crawler.context.current_screen_id == root_sid
+        assert crawler.context.current_msg.id == menu.id
 
     asyncio.run(scenario())
 
@@ -404,11 +404,11 @@ def test_scheduler_completes_other_bot_after_crawler_failure(cfg, monkeypatch):
     cfg.max_parallel_bots = 2
 
     async def run_child(crawler, resume=False):
-        attempted.append(crawler.bot)
-        if crawler.bot == "@bot_err":
+        attempted.append(crawler.context.bot)
+        if crawler.context.bot == "@bot_err":
             raise RuntimeError("simulated crawler failure")
         await asyncio.sleep(0)
-        crawler.state.set_bot_status(crawler.bot, "done")
+        crawler.context.state.set_bot_status(crawler.context.bot, "done")
         return "done"
 
     monkeypatch.setattr(scheduler.BotCrawler, "run", run_child)
@@ -534,7 +534,7 @@ def test_crawler_stops_when_action_budget_is_reached(cfg, state, tmp_path):
     async def scenario():
         status = await crawler.run()
         assert status == "limit_reached"
-        assert crawler._actions() >= 2
+        assert crawler.context.actions_count() >= 2
 
     asyncio.run(scenario())
 
@@ -610,18 +610,18 @@ def test_replay_uses_fresh_callback_token_never_old_token(cfg, state, tmp_path):
     async def scenario():
         await crawler._start_conversation()
         # Позиционируемся в Catalog
-        ref, _, _ = await crawler._observe(cat_screen, "edit", 1, None, [], "Catalog", None, create_route=True)
+        ref, _, _ = await crawler.observer.observe(cat_screen, "edit", 1, None, [], "Catalog", None, create_route=True)
         cat_sid = ref.screen_id
 
         # Сбиваем текущую позицию
-        crawler._current_screen_id = "s_lost"
-        crawler._current_msg = None
+        crawler.context.current_screen_id = "s_lost"
+        crawler.context.current_msg = None
 
         # Запускаем replay до cat_sid
         routes = state.routes_all(BOT)
         cat_route = next(r for r in routes if r["screen_id"] == cat_sid)
         replay_start = len(nav.presses)
-        ok = await crawler._replay_path(cat_sid, cat_route["path"], cat_route["route_id"])
+        ok = await crawler.recovery.replay_path(cat_sid, cat_route["path"], cat_route["route_id"])
         assert ok is True
         replay_presses = nav.presses[replay_start:]
         assert b"tok_v2" in replay_presses
@@ -660,14 +660,14 @@ def test_transient_action_timeout_retried_and_succeeds(cfg, state, tmp_path):
         cat_act = next(a for a in actions if a["label"] == "Catalog")
 
         # 1-я попытка (таймаут)
-        await crawler._execute_direct_action(root_sid, cat_act["action_id"])
+        await crawler.action_runner.execute_direct_action(root_sid, cat_act["action_id"])
         # explored должен остаться 0!
         unexplored = state.unexplored_actions_all(BOT)
         assert root_sid in unexplored
         assert any(a["action_id"] == cat_act["action_id"] for a in unexplored[root_sid])
 
         # 2-я попытка (успех)
-        await crawler._execute_direct_action(root_sid, cat_act["action_id"])
+        await crawler.action_runner.execute_direct_action(root_sid, cat_act["action_id"])
         # explored должен стать 1!
         unexplored_after = state.unexplored_actions_all(BOT)
         assert root_sid not in unexplored_after or not any(a["action_id"] == cat_act["action_id"] for a in unexplored_after[root_sid])
@@ -800,7 +800,7 @@ def test_recovery_replan_retry_and_exhaustion(cfg, state, tmp_path):
     async def scenario():
         # Регистрация целевого экрана
         tgt_msg = FakeMessage(2, "Target Screen", reply_markup=inline_markup([[("Do Something", b"do_tgt")]]))
-        ref, _, rowid = await crawler._observe(tgt_msg, "new", 1, None, [], "Target", None, create_route=True)
+        ref, _, rowid = await crawler.observer.observe(tgt_msg, "new", 1, None, [], "Target", None, create_route=True)
         tgt_sid = ref.screen_id
         routes = state.routes_all(BOT)
         assert any(r["screen_id"] == tgt_sid for r in routes)
@@ -810,8 +810,8 @@ def test_recovery_replan_retry_and_exhaustion(cfg, state, tmp_path):
             pass
 
         # Сбиваем позицию
-        crawler._current_screen_id = "s_lost"
-        crawler._current_msg = None
+        crawler.context.current_screen_id = "s_lost"
+        crawler.context.current_msg = None
 
         # Запускаем _loop()
         await crawler._loop()
@@ -820,7 +820,7 @@ def test_recovery_replan_retry_and_exhaustion(cfg, state, tmp_path):
         assert start_attempts == 2
         errs = state.errors_list(BOT)
         assert any(e["kind"] == "recovery_exhausted" for e in errs)
-        assert crawler.planner.replan_counts.get(tgt_sid, 0) >= 2
+        assert crawler.context.planner.replan_counts.get(tgt_sid, 0) >= 2
 
     asyncio.run(scenario())
 
@@ -848,23 +848,23 @@ def test_successful_recovery_clears_replan_counter(cfg, state, tmp_path):
     crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
 
     async def scenario():
-        # Регистрация целевого экрана через _observe для точного совпадения fingerprint
-        ref, _, rowid = await crawler._observe(target_msg, "new", 0, None, [], "/start", None, create_route=True)
+        # Регистрация целевого экрана через observe для точного совпадения fingerprint
+        ref, _, rowid = await crawler.observer.observe(target_msg, "new", 0, None, [], "/start", None, create_route=True)
         tgt_sid = ref.screen_id
         routes = state.routes_all(BOT)
         tgt_route = next(r for r in routes if r["screen_id"] == tgt_sid)
 
         # 1-й recovery: ошибка
-        ok1 = await crawler._replay_path(tgt_sid, tgt_route["path"], tgt_route["route_id"])
+        ok1 = await crawler.recovery.replay_path(tgt_sid, tgt_route["path"], tgt_route["route_id"])
         assert ok1 is False
-        crawler.planner.record_replan_failure(tgt_sid)
-        assert crawler.planner.replan_counts.get(tgt_sid) == 1
+        crawler.context.planner.record_replan_failure(tgt_sid)
+        assert crawler.context.planner.replan_counts.get(tgt_sid) == 1
 
         # 2-й recovery: успех
-        ok2 = await crawler._replay_path(tgt_sid, tgt_route["path"], tgt_route["route_id"])
+        ok2 = await crawler.recovery.replay_path(tgt_sid, tgt_route["path"], tgt_route["route_id"])
         assert ok2 is True
-        crawler.planner.clear_replan_failures(tgt_sid)
-        assert tgt_sid not in crawler.planner.replan_counts
+        crawler.context.planner.clear_replan_failures(tgt_sid)
+        assert tgt_sid not in crawler.context.planner.replan_counts
 
     asyncio.run(scenario())
 

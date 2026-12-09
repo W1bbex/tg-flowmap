@@ -625,8 +625,8 @@ def test_replay_root_with_multi_message_start(cfg, state, tmp_path):
         menu_screen = [s for s in state.screens_all(BOT) if "actual menu" in s["text_norm"]][0]
         assert root_route["screen_id"] == menu_screen["screen_id"]
 
-        # Принудительно вызываем _replay_path с пустым путем
-        ok = await crawler._replay_path(root_route["screen_id"], [], root_route["route_id"])
+        # Принудительно вызываем replay_path с пустым путем
+        ok = await crawler.recovery.replay_path(root_route["screen_id"], [], root_route["route_id"])
         assert ok is True
 
         # Проверяем, что route не стал stale
@@ -634,8 +634,8 @@ def test_replay_root_with_multi_message_start(cfg, state, tmp_path):
         assert updated_routes[0]["status"] == "active"
 
         # Текущая позиция — Actual menu, а не Processing
-        assert crawler._current_screen_id == menu_screen["screen_id"]
-        assert crawler._current_msg.id == menu.id
+        assert crawler.context.current_screen_id == menu_screen["screen_id"]
+        assert crawler.context.current_msg.id == menu.id
 
     asyncio.run(scenario())
 
@@ -675,23 +675,23 @@ def test_replay_non_empty_path_with_multi_message_start(cfg, state, tmp_path):
 
         # Исследуем кнопку Section
         item = state.pop_frontier(BOT)
-        await crawler._explore(item)
+        await crawler.action_runner.explore(item)
 
         sec_screen_obj = [s for s in state.screens_all(BOT) if "section screen" in s["text_norm"]][0]
         routes = state.routes_all(BOT)
         sec_route = [r for r in routes if r["screen_id"] == sec_screen_obj["screen_id"]][0]
 
         # Меняем текущую позицию на фиктивную, чтобы вынудить полный replay
-        crawler._current_screen_id = "s_other"
-        crawler._current_msg = None
+        crawler.context.current_screen_id = "s_other"
+        crawler.context.current_msg = None
 
         # Выполняем replay пути до Section
-        ok = await crawler._replay_path(sec_screen_obj["screen_id"], sec_route["path"], sec_route["route_id"])
+        ok = await crawler.recovery.replay_path(sec_screen_obj["screen_id"], sec_route["path"], sec_route["route_id"])
         assert ok is True
 
         # Проверяем: Section достигнут, route не стал stale
-        assert crawler._current_screen_id == sec_screen_obj["screen_id"]
-        assert crawler._current_msg.id == section_screen.id
+        assert crawler.context.current_screen_id == sec_screen_obj["screen_id"]
+        assert crawler.context.current_msg.id == section_screen.id
         updated_sec_route = [r for r in state.routes_all(BOT) if r["route_id"] == sec_route["route_id"]][0]
         assert updated_sec_route["status"] == "active"
 

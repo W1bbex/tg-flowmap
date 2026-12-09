@@ -55,9 +55,9 @@ def test_crawler_fail_closed_on_low_confidence_button(tmp_path: Path):
             nav.press_button = AsyncMock()
             crawler = BotCrawler(cfg, state, logger, safety, nav, {}, "test_bot", media_dir=tmp_path / "media")
 
-            crawler._current_msg = MagicMock(id=123)
-            crawler._current_msg_rowid = 1
-            crawler._current_screen_id = "screen_1"
+            crawler.context.current_msg = MagicMock(id=123)
+            crawler.context.current_msg_rowid = 1
+            crawler.context.current_screen_id = "screen_1"
 
             b = ButtonRef(row=0, col=0, label="Old Button", button_type="callback", callback_data=b"old_data")
 
@@ -75,7 +75,7 @@ def test_crawler_fail_closed_on_low_confidence_button(tmp_path: Path):
             )
 
             item = {"button": b, "screen_id": "screen_1", "path": [], "depth": 1}
-            await crawler._explore(item)
+            await crawler.action_runner.explore(item)
 
             nav.press_button.assert_not_called()
         finally:
@@ -149,7 +149,7 @@ def test_explore_and_recovery_respect_live_safety_filter(tmp_path: Path):
         cfg = Config(max_depth=4)
         crawler = BotCrawler(cfg, state, ActionLogger(state, writer), SafetyFilter(cfg), nav, {}, "@live")
         msg = MagicMock(id=1, raw_text="Главное меню", message="Главное меню")
-        crawler._set_position("s0", msg, msg_rowid)
+        crawler.context.set_position("s0", msg, msg_rowid)
 
         async def _run():
             await crawler.action_runner.explore({"screen_id": "s0", "path": [], "depth": 0, "route_id": None})
@@ -164,7 +164,7 @@ def test_explore_and_recovery_respect_live_safety_filter(tmp_path: Path):
                 "row": 0,
                 "col": 0,
             }
-            act_log_id = await crawler.logger.start_action("@live", "replay", {})
+            act_log_id = await crawler.context.logger.start_action("@live", "replay", {})
             ok = await crawler.recovery._replay_step(0, step, [step], None, act_log_id)
             assert ok is False
             assert nav.press_button.await_count == 0
@@ -197,7 +197,7 @@ def test_record_press_does_not_mark_timeout_as_explored(tmp_path: Path):
         btn.db_id = state.button_db_id("@rp", "s0", 0, 0)
 
         crawler = BotCrawler(Config(), state, ActionLogger(state, writer), SafetyFilter(Config()), MagicMock(), {}, "@rp")
-        crawler._set_position("s0", MagicMock(id=1, raw_text="Root", message="Root"), msg_rowid)
+        crawler.context.set_position("s0", MagicMock(id=1, raw_text="Root", message="Root"), msg_rowid)
         item = {"screen_id": "s0", "path": [], "depth": 0, "route_id": None}
 
         async def _run():
@@ -427,7 +427,7 @@ def test_exhausted_and_max_restarts_return_non_done_statuses(tmp_path: Path):
 
         state.upsert_screen("@rst_bot", "s_sub", "fp_sub", 1, "Sub")
         state.push_frontier("@rst_bot", "r0", "s_sub", [{"screen_id": "s_sub", "action": "Go"}], 1)
-        crawler._set_position("s_else", menu, 1)
+        crawler.context.set_position("s_else", menu, 1)
         assert asyncio.run(crawler.run(resume=True)) == "limit_reached"
 
         cfg_exhausted = Config(
@@ -466,14 +466,14 @@ def test_maybe_answer_input_and_mid_screen_reposition_failure(tmp_path: Path):
         nav.text_msg = FakeMessage(3, "Answered", reply_markup=None)
         manual = {"@inp_bot": {"screens": [{"match": "Введите код:", "match_type": "exact", "answer": "SECRET"}]}}
         crawler, _ = make_crawler(cfg, state, nav, "@inp_bot", tmp_path)
-        crawler.manual_answers = manual
+        crawler.context.manual_answers = manual
 
         async def _check_input_guard():
-            ref, _, rowid = await crawler._observe(ask_msg, "new", 0, None, [], "/start", None, create_route=True)
-            crawler._set_position(ref.screen_id, ask_msg, rowid)
+            ref, _, rowid = await crawler.observer.observe(ask_msg, "new", 0, None, [], "/start", None, create_route=True)
+            crawler.context.set_position(ref.screen_id, ask_msg, rowid)
             crawler.recovery.return_to_screen = AsyncMock(return_value=False)
             item = state.pop_frontier("@inp_bot")
-            ok = await crawler._explore(item)
+            ok = await crawler.action_runner.explore(item)
             assert ok is True
             assert getattr(nav, "sent_texts", []) == []
 
@@ -488,8 +488,8 @@ def test_maybe_answer_input_and_mid_screen_reposition_failure(tmp_path: Path):
         crawler2, _ = make_crawler(cfg, state, nav2, "@mid_bot", tmp_path)
 
         async def _check_mid_fail():
-            ref, _, rowid = await crawler2._observe(msg_two, "new", 0, None, [], "/start", None, create_route=True)
-            crawler2._set_position(ref.screen_id, msg_two, rowid)
+            ref, _, rowid = await crawler2.observer.observe(msg_two, "new", 0, None, [], "/start", None, create_route=True)
+            crawler2.context.set_position(ref.screen_id, msg_two, rowid)
             crawler2.recovery.return_to_screen = AsyncMock(return_value=False)
             item = state.pop_frontier("@mid_bot")
             visits = {}
@@ -528,10 +528,10 @@ def test_action_budget_enforced_before_local_path_and_direct_action(tmp_path: Pa
         crawler, _ = make_crawler(cfg, state, nav, "@budget_bot", tmp_path)
 
         async def _scenario():
-            r0, _, rowid0 = await crawler._observe(s0_msg, "new", 0, None, [], "/start", None, create_route=True)
-            r1, _, _ = await crawler._observe(s1_msg, "edit", 1, None, [], "Step1", None, create_route=False)
-            r2, _, _ = await crawler._observe(s2_msg, "edit", 2, None, [], "Step2", None, create_route=False)
-            crawler._set_position(r0.screen_id, s0_msg, rowid0)
+            r0, _, rowid0 = await crawler.observer.observe(s0_msg, "new", 0, None, [], "/start", None, create_route=True)
+            r1, _, _ = await crawler.observer.observe(s1_msg, "edit", 1, None, [], "Step1", None, create_route=False)
+            r2, _, _ = await crawler.observer.observe(s2_msg, "edit", 2, None, [], "Step2", None, create_route=False)
+            crawler.context.set_position(r0.screen_id, s0_msg, rowid0)
 
             act1 = state.actions_for_screen("@budget_bot", r0.screen_id)[0]
             act2 = state.actions_for_screen("@budget_bot", r1.screen_id)[0]
@@ -539,12 +539,12 @@ def test_action_budget_enforced_before_local_path_and_direct_action(tmp_path: Pa
             edge2 = EdgeInfo(source_screen_id=r1.screen_id, action_id=act2["action_id"], destination_screen_id=r2.screen_id)
 
             with pytest.raises(AbortScan, match="max_actions_per_bot reached"):
-                await crawler._execute_local_path([edge1, edge2])
+                await crawler.action_runner.execute_local_path([edge1, edge2])
             assert nav.presses == [b"step1"]
 
             act3 = state.actions_for_screen("@budget_bot", r2.screen_id)[0]
             with pytest.raises(AbortScan, match="max_actions_per_bot reached"):
-                await crawler._execute_direct_action(r2.screen_id, act3["action_id"])
+                await crawler.action_runner.execute_direct_action(r2.screen_id, act3["action_id"])
             assert nav.presses == [b"step1"]
 
         asyncio.run(_scenario())
@@ -570,7 +570,7 @@ def test_crawler_keyboard_interrupt_sets_paused(tmp_path: Path):
         with pytest.raises(KeyboardInterrupt):
             asyncio.run(crawler.run())
 
-        assert crawler.stopped is True
+        assert crawler.context.stopped is True
         info = state.bot_info("@kbd_bot")
         assert info is not None
         assert info["status"] == "paused"

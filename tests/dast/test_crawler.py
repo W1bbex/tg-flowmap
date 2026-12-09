@@ -304,9 +304,9 @@ def test_crawler_continue_on_stale_button(tmp_path) -> None:
         )
         crawler = BotCrawler(cfg, state, logger, safety, nav, {}, "test_bot", media_dir=tmp_path / "media")
 
-        crawler._current_msg = MagicMock(id=123)
-        crawler._current_msg_rowid = 1
-        crawler._current_screen_id = "screen_1"
+        crawler.context.current_msg = MagicMock(id=123)
+        crawler.context.current_msg_rowid = 1
+        crawler.context.current_screen_id = "screen_1"
 
         state._exec(
             "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -327,7 +327,7 @@ def test_crawler_continue_on_stale_button(tmp_path) -> None:
 
         item = {"screen_id": "screen_1", "path": [], "depth": 1}
         try:
-            await crawler._explore(item)
+            await crawler.action_runner.explore(item)
             assert nav.press_button.call_count == 1
         finally:
             writer.close()
@@ -337,7 +337,7 @@ def test_crawler_continue_on_stale_button(tmp_path) -> None:
 
 
 def test_crawler_circuit_breaker_resets_only_on_success(tmp_path) -> None:
-    """Verifies that _bump_action does not reset _consecutive_errors and circuit breaker fires."""
+    """Verifies that bump_action does not reset consecutive_errors and circuit breaker fires."""
     from unittest.mock import MagicMock
     import pytest
     from tg_flowmap.dast.config import Config
@@ -354,16 +354,16 @@ def test_crawler_circuit_breaker_resets_only_on_success(tmp_path) -> None:
             safety = SafetyFilter(cfg)
             crawler = BotCrawler(cfg, state, logger, safety, MagicMock(), {}, "test_bot")
 
-            crawler._bump_errors()
-            crawler._bump_action()  # Must NOT reset _consecutive_errors
-            assert crawler._consecutive_errors == 1
+            crawler.context.bump_errors()
+            crawler.context.bump_action()  # Must NOT reset consecutive_errors
+            assert crawler.context.consecutive_errors == 1
 
-            crawler._bump_errors()
-            crawler._bump_action()
-            assert crawler._consecutive_errors == 2
+            crawler.context.bump_errors()
+            crawler.context.bump_action()
+            assert crawler.context.consecutive_errors == 2
 
             with pytest.raises(AbortScan, match="too many consecutive errors"):
-                crawler._bump_errors()
+                crawler.context.bump_errors()
         finally:
             writer.close()
     finally:
@@ -443,8 +443,8 @@ def test_dast_services_operate_via_explicit_crawler_context(cfg, state, tmp_path
 
     crawler = BotCrawler(cfg, state, logger, safety, nav, {}, BOT, media_dir=tmp_path / "media")
     crawler.context.set_position("scr_ctx", menu, 77)
-    assert crawler._current_screen_id == "scr_ctx"
-    assert crawler._current_msg is menu
-    assert crawler._current_msg_rowid == 77
+    assert crawler.context.current_screen_id == "scr_ctx"
+    assert crawler.context.current_msg is menu
+    assert crawler.context.current_msg_rowid == 77
     crawler.stop()
     assert crawler.context.stopped is True

@@ -24,15 +24,15 @@ def test_graph_mode_returns_paused_when_unexplored_targets_fail(cfg, state, tmp_
     crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
 
     async def scenario():
-        ref, _, _ = await crawler._observe(tgt_msg, "new", 1, None, [], "go_tgt", None, create_route=True)
+        ref, _, _ = await crawler.observer.observe(tgt_msg, "new", 1, None, [], "go_tgt", None, create_route=True)
         while state.pop_frontier(BOT) is not None:
             pass
-        crawler._current_screen_id = "lost_screen"
-        crawler._current_msg = None
+        crawler.context.current_screen_id = "lost_screen"
+        crawler.context.current_msg = None
         await crawler._loop()
         status = crawler._finalize_loop_status()
         assert status == "paused"
-        assert crawler._exhausted_unexplored is True
+        assert crawler.context.exhausted_unexplored is True
         assert ref.screen_id in {s["screen_id"] for s in state.screens_all(BOT)}
 
     asyncio.run(scenario())
@@ -60,7 +60,7 @@ def test_single_button_failure_does_not_block_sibling_buttons_on_same_screen(cfg
     assert status == "done"
     assert b"bad" in nav.presses
     assert b"good" in nav.presses
-    assert crawler.planner.replan_counts == {}
+    assert crawler.context.planner.replan_counts == {}
 
 
 def test_local_path_failure_falls_back_to_recovery_start(cfg, state, tmp_path):
@@ -84,12 +84,12 @@ def test_local_path_failure_falls_back_to_recovery_start(cfg, state, tmp_path):
     crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
 
     async def scenario():
-        s_ref, _, _ = await crawler._observe(start_msg, "new", 0, None, [], "/start", None, create_route=True)
-        o_ref, _, o_rowid = await crawler._observe(other_msg, "new", 1, None, [], "other", None, create_route=False)
+        s_ref, _, _ = await crawler.observer.observe(start_msg, "new", 0, None, [], "/start", None, create_route=True)
+        o_ref, _, o_rowid = await crawler.observer.observe(other_msg, "new", 1, None, [], "other", None, create_route=False)
         routes = state.routes_all(BOT)
         s_route_id = routes[0]["route_id"]
         go_btn_fp = state.actions_for_screen(BOT, s_ref.screen_id)[0]["action_id"]
-        t_ref, _, _ = await crawler._observe(
+        t_ref, _, _ = await crawler.observer.observe(
             tgt_msg,
             "new",
             1,
@@ -103,11 +103,11 @@ def test_local_path_failure_falls_back_to_recovery_start(cfg, state, tmp_path):
         state.mark_action_explored(BOT, state.actions_for_screen(BOT, s_ref.screen_id)[0]["action_id"])
         flaky_act_id = state.actions_for_screen(BOT, o_ref.screen_id)[0]["action_id"]
         state.mark_action_explored(BOT, flaky_act_id)
-        crawler.graph.record_transition(o_ref.screen_id, flaky_act_id, t_ref.screen_id, success=True)
+        crawler.context.graph.record_transition(o_ref.screen_id, flaky_act_id, t_ref.screen_id, success=True)
         while state.pop_frontier(BOT) is not None:
             pass
 
-        crawler._set_position(o_ref.screen_id, other_msg, o_rowid)
+        crawler.context.set_position(o_ref.screen_id, other_msg, o_rowid)
         await crawler._loop()
 
         assert b"flaky" in nav.presses
@@ -129,7 +129,7 @@ def test_execute_direct_action_answers_buttonless_input_and_binds_target_route(c
     nav = FakeNavigator(start_msg, {b"ask": {"kind": "new", "msg": ask_msg}})
     nav.text_msg = done_msg
     crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
-    crawler.manual_answers = {
+    crawler.context.manual_answers = {
         BOT: {"screens": [{"match": "Введите ваш email:", "match_type": "exact", "answer": "user@example.com"}]}
     }
 
@@ -158,9 +158,9 @@ def test_replay_path_verifies_target_handles_cancel_and_bumps_after_send(cfg, st
     crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
 
     async def scenario():
-        r_ref, _, _ = await crawler._observe(root_msg, "new", 0, None, [], "/start", None, create_route=True)
-        e_ref, _, _ = await crawler._observe(expected_msg, "new", 1, None, [], "Step", None, create_route=True)
-        wrong_ref, _, _ = await crawler._observe(wrong_msg, "new", 1, None, [], "Wrong", None, create_route=False)
+        r_ref, _, _ = await crawler.observer.observe(root_msg, "new", 0, None, [], "/start", None, create_route=True)
+        e_ref, _, _ = await crawler.observer.observe(expected_msg, "new", 1, None, [], "Step", None, create_route=True)
+        wrong_ref, _, _ = await crawler.observer.observe(wrong_msg, "new", 1, None, [], "Wrong", None, create_route=False)
         route_row = next(r for r in state.routes_all(BOT) if r["screen_id"] == e_ref.screen_id)
 
         # (a) non-empty path ending on wrong screen fails and marks route stale
@@ -178,7 +178,7 @@ def test_replay_path_verifies_target_handles_cancel_and_bumps_after_send(cfg, st
             async def send_start(self):
                 raise asyncio.CancelledError()
 
-        crawler.navigator = CancellingNav(root_msg, {})
+        crawler.context.navigator = CancellingNav(root_msg, {})
         try:
             await crawler.recovery.replay_path(e_ref.screen_id, [], None)
         except asyncio.CancelledError:
@@ -187,10 +187,10 @@ def test_replay_path_verifies_target_handles_cancel_and_bumps_after_send(cfg, st
         assert any(row["status"] == "interrupted" for row in replay_rows)
 
         # (c) press_button raising before send does not inflate actions or callbacks_pressed
-        crawler.navigator = nav
-        act_before = crawler._actions()
-        cb_before = crawler.metrics.callbacks_pressed
-        crawler._set_position(r_ref.screen_id, root_msg, 1)
+        crawler.context.navigator = nav
+        act_before = crawler.context.actions_count()
+        cb_before = crawler.context.metrics.callbacks_pressed
+        crawler.context.set_position(r_ref.screen_id, root_msg, 1)
         try:
             await crawler.recovery._replay_step(
                 0,
@@ -201,8 +201,8 @@ def test_replay_path_verifies_target_handles_cancel_and_bumps_after_send(cfg, st
             )
         except RuntimeError:
             pass
-        assert crawler._actions() == act_before
-        assert crawler.metrics.callbacks_pressed == cb_before
+        assert crawler.context.actions_count() == act_before
+        assert crawler.context.metrics.callbacks_pressed == cb_before
 
     asyncio.run(scenario())
 
@@ -213,14 +213,14 @@ def test_observer_updates_depth_min_and_requeues_screen_inside_max_depth(cfg, st
     crawler, _ = make_crawler(cfg, state, FakeNavigator(deep_msg, {}), BOT, tmp_path)
 
     async def scenario():
-        ref1, created1, _ = await crawler._observe(
+        ref1, created1, _ = await crawler.observer.observe(
             deep_msg, "new", 2, None, [], "deep_way", "fp_deep", create_route=True
         )
         assert created1 is True
         assert state.get_screen(BOT, ref1.screen_id)["depth_min"] == 2
         assert state.frontier_active_count(BOT) == 0
 
-        ref2, created2, _ = await crawler._observe(
+        ref2, created2, _ = await crawler.observer.observe(
             deep_msg, "new", 1, None, [], "short_way", "fp_short", create_route=True
         )
         assert created2 is False
@@ -236,15 +236,15 @@ def test_navigation_graph_get_outgoing_copy_and_confidence_threshold(cfg, state,
     dummy = FakeMessage(1, "Dummy")
     crawler, _ = make_crawler(cfg, state, FakeNavigator(dummy, {}), BOT, tmp_path)
 
-    e = crawler.graph.record_transition("s0", "act_go", "s1", success=True)
+    e = crawler.context.graph.record_transition("s0", "act_go", "s1", success=True)
     e.confidence = 0.5  # Below threshold 0.8, above legacy hardcoded 0.2
 
-    out = crawler.graph.get_outgoing("s0")
+    out = crawler.context.graph.get_outgoing("s0")
     assert len(out) == 1
     out.clear()
-    assert len(crawler.graph.get_outgoing("s0")) == 1
+    assert len(crawler.context.graph.get_outgoing("s0")) == 1
 
-    crawler._current_screen_id = "s0"
+    crawler.context.current_screen_id = "s0"
     assert crawler.recovery._find_local_return_path("s1") is None
 
 
@@ -259,15 +259,15 @@ def test_recovery_refuses_stale_candidate_and_answer_only_local_path_no_teleport
     nav.press_button = AsyncMock(return_value=PressOutcome(kind="answer_only", message=None))
     crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
     msg = MagicMock(id=1, raw_text="Root", message="Root")
-    crawler._set_position("s0", msg, 1)
+    crawler.context.set_position("s0", msg, 1)
 
     assert crawler.recovery._select_replay_button({"action": "Menu", "label": "Menu"}, []) is None
 
     async def scenario():
         edge = EdgeInfo(source_screen_id="s0", action_id="act_1", destination_screen_id="s1")
-        ok = await crawler._execute_local_path([edge])
+        ok = await crawler.action_runner.execute_local_path([edge])
         assert ok is False
-        assert crawler._current_screen_id == "s0"
+        assert crawler.context.current_screen_id == "s0"
 
     asyncio.run(scenario())
 
@@ -286,8 +286,8 @@ def test_maybe_answer_input_blocks_sensitive_screens(cfg, state, tmp_path):
     crawler = make_crawler_manual(cfg, state, nav, manual=manual, tmp_path=tmp_path, bot=BOT)
 
     async def scenario():
-        pw_ref, _, _ = await crawler._observe(pw_msg, "new", 1, None, [], "pw", None, create_route=True)
-        del_ref, _, _ = await crawler._observe(del_msg, "new", 1, None, [], "del", None, create_route=True)
+        pw_ref, _, _ = await crawler.observer.observe(pw_msg, "new", 1, None, [], "pw", None, create_route=True)
+        del_ref, _, _ = await crawler.observer.observe(del_msg, "new", 1, None, [], "del", None, create_route=True)
 
         await crawler.recovery.maybe_answer_input(pw_ref.screen_id, None)
         await crawler.recovery.maybe_answer_input(del_ref.screen_id, None)
@@ -337,9 +337,9 @@ def test_maybe_answer_input_marks_answered_on_delivered_timeout_and_skips_pre_se
     crawler = make_crawler_manual(cfg, state, nav, manual=manual, tmp_path=tmp_path, bot=BOT)
 
     async def scenario():
-        ask_ref, _, rowid = await crawler._observe(ask_msg, "new", 1, None, [], "ask", None, create_route=True)
+        ask_ref, _, rowid = await crawler.observer.observe(ask_msg, "new", 1, None, [], "ask", None, create_route=True)
         assert state.get_screen(BOT, ask_ref.screen_id)["requires_input"] == 1
-        crawler._set_position(ask_ref.screen_id, ask_msg, rowid)
+        crawler.context.set_position(ask_ref.screen_id, ask_msg, rowid)
 
         client.fail_send = True
         await crawler.recovery.maybe_answer_input(ask_ref.screen_id, None)
