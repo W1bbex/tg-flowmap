@@ -95,3 +95,14 @@ def test_navigation_executor_answer_only():
     assert result.success is True
     assert result.reason == "answer_only"
     assert result.outcome == mock_outcome
+
+
+def test_to_button_ref_handles_invalid_base64_callback():
+    executor = NavigationExecutor("@bot", None, NavigationGraph("@bot"), None)
+    btn = executor.to_button_ref(
+        {"row": 0, "col": 0, "label": "Broken", "button_type": "callback", "callback_b64": "!!!not-base64!!!"},
+        msg_id=10,
+    )
+    assert btn.callback_data is None
+    assert btn.label == "Broken"
+

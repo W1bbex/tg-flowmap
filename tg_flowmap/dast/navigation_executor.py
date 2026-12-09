@@ -135,8 +135,8 @@ class NavigationExecutor:
             try:
                 import base64
                 cb_data = base64.b64decode(d["callback_b64"])
-            except Exception:
-                pass
+            except (ValueError, TypeError):
+                cb_data = None
 
         raw_row = d.get("row")
         raw_col = d.get("col")
