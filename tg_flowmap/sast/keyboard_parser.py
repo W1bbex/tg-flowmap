@@ -3,19 +3,17 @@ from __future__ import annotations
 import ast
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.builder_utils import (
     BuilderAdjust,
     build_keyboard_from_builder,
-    collect_assigned_builder_call,
-    collect_builder_chain,
+    collect_stmt_builder_ops,
     extract_receiver_name,
     iter_scope_nodes,
     resolve_as_markup_call,
-    unwind_call_chain,
 )
 from tg_flowmap.sast.button_parser import (
     deduplicate_rows,
@@ -23,6 +21,10 @@ from tg_flowmap.sast.button_parser import (
     parse_helper_call,
 )
 from tg_flowmap.sast.evaluator import _ast_to_value
+from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file
+
+if TYPE_CHECKING:
+    from tg_flowmap.sast.keyboard_store import KeyboardStore
 
 _KEYBOARD_VAR_HINTS = ("markup", "keyboard", "buttons", "menu", "kb")
 
@@ -32,12 +34,28 @@ def _is_keyboard_var_name(name: str) -> bool:
     return any(k in name_lower for k in _KEYBOARD_VAR_HINTS)
 
 
-class KeyboardParserMixin:
-    """Mixin extracting, resolving, and specializing Telegram keyboards from AST."""
+def _lookup_in_kb_dict(
+    kb_dict: Dict[str, Keyboard] | None,
+    kb_ref: str,
+    aliases: Optional[Dict[str, str]] = None,
+) -> Optional[Keyboard]:
+    if not kb_dict:
+        return None
+    alias_name = aliases.get(kb_ref, "") if aliases else ""
+    return (
+        kb_dict.get(kb_ref)
+        or (kb_dict.get(alias_name) if alias_name else None)
+        or kb_dict.get(kb_ref.split(".")[-1])
+        or kb_dict.get(kb_ref.lstrip("_"))
+    )
 
-    @staticmethod
-    def _deduplicate_rows(rows: List[List[Button]]) -> List[List[Button]]:
-        return deduplicate_rows(rows)
+
+class KeyboardParser:
+    """Extracts, resolves, and specializes Telegram keyboards from AST."""
+
+    def __init__(self, state: AstParseState, keyboards: KeyboardStore) -> None:
+        self.state = state
+        self.keyboards = keyboards
 
     def _register_keyboard(
         self,
@@ -53,11 +71,11 @@ class KeyboardParserMixin:
         if class_name:
             qualified = f"{class_name}.{name}"
             file_dict[qualified] = kb
-            dict.__setitem__(self.keyboards, qualified, kb)
+            self.keyboards.set_direct(qualified, kb)
 
         self.state.keyboard_source_modules.setdefault(name, set()).add(file_str)
-        if not dict.__contains__(self.keyboards, name):
-            dict.__setitem__(self.keyboards, name, kb)
+        if not self.keyboards.has_direct(name):
+            self.keyboards.set_direct(name, kb)
 
     def _extract_assign_keyboard(
         self,
@@ -69,16 +87,16 @@ class KeyboardParserMixin:
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
                 if isinstance(target, ast.Name) and _is_keyboard_var_name(target.id):
-                    kb = self._parse_keyboard_expr(stmt.value, target.id, filepath, lineno, {})
+                    kb = self.parse_keyboard_expr(stmt.value, target.id, filepath, lineno, {})
                     if kb and kb.rows:
                         self._register_keyboard(filepath, target.id, kb, class_name=class_name)
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             if stmt.value and _is_keyboard_var_name(stmt.target.id):
-                kb = self._parse_keyboard_expr(stmt.value, stmt.target.id, filepath, lineno, {})
+                kb = self.parse_keyboard_expr(stmt.value, stmt.target.id, filepath, lineno, {})
                 if kb and kb.rows:
                     self._register_keyboard(filepath, stmt.target.id, kb, class_name=class_name)
 
-    def _extract_keyboards(self, tree: ast.AST, filepath: Path) -> None:
+    def extract_keyboards(self, tree: ast.AST, filepath: Path) -> None:
         """Finds functions, class methods, or module assignments constructing Telegram keyboards."""
         self.state.current_filepath = filepath
         file_str = str(filepath)
@@ -163,51 +181,17 @@ class KeyboardParserMixin:
         builder_adjust: Dict[str, BuilderAdjust] = {}
 
         for stmt in iter_scope_nodes(func_node):
-            if isinstance(stmt, ast.Assign):
-                target_names: List[str] = []
-                for target in stmt.targets:
-                    rec_name = extract_receiver_name(target)
-                    if not rec_name:
-                        continue
-                    local_vars.setdefault(rec_name, []).append(stmt.value)
-                    target_names.append(rec_name)
-                collect_assigned_builder_call(
-                    target_names=target_names,
-                    val_node=stmt.value,
-                    builders=builders,
-                    builder_types=builder_types,
-                    builder_adjust=builder_adjust,
-                    parse_button_fn=self._parse_button_element,
-                    local_vars=local_vars,
-                    active_constants=active_constants,
-                )
-            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-                rec_name = extract_receiver_name(stmt.target)
-                if rec_name:
-                    local_vars.setdefault(rec_name, []).append(stmt.value)
-                    collect_assigned_builder_call(
-                        target_names=[rec_name],
-                        val_node=stmt.value,
-                        builders=builders,
-                        builder_types=builder_types,
-                        builder_adjust=builder_adjust,
-                        parse_button_fn=self._parse_button_element,
-                        local_vars=local_vars,
-                        active_constants=active_constants,
-                    )
-            elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-                var_name, chain = unwind_call_chain(stmt.value)
-                if var_name:
-                    collect_builder_chain(
-                        var_name=var_name,
-                        chain=chain,
-                        builders=builders,
-                        builder_adjust=builder_adjust,
-                        parse_button_fn=self._parse_button_element,
-                        local_vars=local_vars,
-                        active_constants=active_constants,
-                        list_mutations=list_mutations,
-                    )
+            collect_stmt_builder_ops(
+                stmt,
+                builders=builders,
+                builder_types=builder_types,
+                builder_adjust=builder_adjust,
+                parse_button_fn=self.parse_button_element,
+                local_vars=local_vars,
+                active_constants=active_constants,
+                list_mutations=list_mutations,
+                evaluate_assigned=False,
+            )
 
         return list_mutations, builders, builder_types, builder_adjust
 
@@ -218,7 +202,7 @@ class KeyboardParserMixin:
         class_name: Optional[str] = None,
     ) -> Optional[Keyboard]:
         self.state.current_filepath = filepath
-        active_constants = self._get_constants_for_file(filepath)
+        active_constants = get_constants_for_file(self.state, filepath)
         kb_name = func_node.name
         local_vars: Dict[str, List[ast.AST]] = {}
 
@@ -259,7 +243,7 @@ class KeyboardParserMixin:
                     builders=builders,
                     builder_adjust=builder_adjust,
                     builder_types=builder_types,
-                    parse_button_fn=self._parse_button_element,
+                    parse_button_fn=self.parse_button_element,
                     local_vars=local_vars,
                     active_constants=active_constants,
                     kb_name=kb_name,
@@ -272,7 +256,7 @@ class KeyboardParserMixin:
                     branch_kbs.append(built_kb)
                     continue
 
-            kb = self._parse_keyboard_expr(stmt.value, kb_name, filepath, stmt.lineno, local_vars, list_mutations)
+            kb = self.parse_keyboard_expr(stmt.value, kb_name, filepath, stmt.lineno, local_vars, list_mutations)
             if kb and kb.rows:
                 branch_kbs.append(kb)
 
@@ -320,7 +304,7 @@ class KeyboardParserMixin:
                         rows.append(row)
         return rows
 
-    def _parse_keyboard_expr(
+    def parse_keyboard_expr(
         self,
         expr_node: ast.AST,
         name: str,
@@ -329,6 +313,7 @@ class KeyboardParserMixin:
         local_vars: Dict[str, List[ast.AST]],
         list_mutations: Optional[Dict[str, List[ast.AST]]] = None,
     ) -> Optional[Keyboard]:
+        """Parses a keyboard expression from AST (dict, list, or markup constructor call)."""
         muts = list_mutations or {}
         candidate_exprs = (
             local_vars[expr_node.id]
@@ -408,13 +393,13 @@ class KeyboardParserMixin:
         candidate: ast.ListComp,
         local_vars: Dict[str, List[ast.AST]],
     ) -> List[Button]:
-        elt_btn = self._parse_button_element(candidate.elt, local_vars)
+        elt_btn = self.parse_button_element(candidate.elt, local_vars)
         if not elt_btn:
             return []
         if candidate.generators:
             iter_obj = getattr(candidate.generators[0], "iter", None)
             if isinstance(iter_obj, ast.Name):
-                items_val = self._get_constants_for_file().get(iter_obj.id)
+                items_val = get_constants_for_file(self.state).get(iter_obj.id)
                 if isinstance(items_val, list):
                     return [
                         replace(elt_btn, text=str(item_str))
@@ -443,7 +428,7 @@ class KeyboardParserMixin:
                         self._parse_helper_call(s_elt)
                         if isinstance(s_elt, ast.Call)
                         else None
-                    ) or self._parse_button_element(s_elt, local_vars)
+                    ) or self.parse_button_element(s_elt, local_vars)
                     if btn:
                         buttons.append(btn)
         return buttons
@@ -465,11 +450,11 @@ class KeyboardParserMixin:
             elif isinstance(candidate, ast.List):
                 row.extend(self._extract_buttons_from_nodes(candidate.elts, local_vars))
             elif isinstance(candidate, ast.Call):
-                btn = self._parse_helper_call(candidate) or self._parse_button_element(candidate, local_vars)
+                btn = self._parse_helper_call(candidate) or self.parse_button_element(candidate, local_vars)
                 if btn:
                     row.append(btn)
             elif isinstance(candidate, ast.Dict):
-                btn = self._parse_button_element(candidate, local_vars)
+                btn = self.parse_button_element(candidate, local_vars)
                 if btn:
                     row.append(btn)
 
@@ -479,24 +464,122 @@ class KeyboardParserMixin:
         return row
 
     def _parse_helper_call(self, call_node: ast.Call) -> Optional[Button]:
-        return parse_helper_call(call_node, self._get_constants_for_file())
+        return parse_helper_call(call_node, get_constants_for_file(self.state))
 
-    def _parse_button_element(
+    def parse_button_element(
         self,
         elt_node: ast.AST,
         local_vars: Optional[Dict[str, Any]] = None,
     ) -> Optional[Button]:
+        """Parses a button AST node using current file framework hints and constants."""
         target = self.state.current_filepath
         framework = self.state.file_frameworks.get(str(target), "") if target is not None else ""
         return parse_button_element(
             elt_node=elt_node,
             local_vars=local_vars,
-            active_constants=self._get_constants_for_file(),
+            active_constants=get_constants_for_file(self.state),
             custom_emoji_ids=self.state.custom_emoji_ids,
             framework=framework,
         )
 
-    def _specialize_keyboard_call(
+    def get_keyboard(self, kb_ref: str, filepath: Optional[Path] = None) -> Optional[Keyboard]:
+        """Resolves a keyboard by reference name, respecting file/module scope and unambiguous fallbacks."""
+        if not kb_ref:
+            return None
+
+        is_ambiguous_mod_ref = False
+
+        # 1. Qualified module lookup: e.g. "admin.menu_kb" or "admin.handlers.menu_kb"
+        if "." in kb_ref:
+            parts = kb_ref.split(".")
+            for split_idx in range(len(parts) - 1, 1, -1):
+                prefix_parts = tuple(parts[:split_idx])
+                attr_part = ".".join(parts[split_idx:])
+                matched_files = [
+                    fk for fk in self.state.module_keyboards
+                    if Path(fk).with_suffix("").parts[-len(prefix_parts):] == prefix_parts
+                ]
+                if len(matched_files) == 1:
+                    kb = _lookup_in_kb_dict(self.state.module_keyboards.get(matched_files[0]), attr_part)
+                    if kb:
+                        return kb
+                elif len(matched_files) > 1:
+                    is_ambiguous_mod_ref = True
+
+            mod_part, name_part = kb_ref.split(".", 1)
+            stem_owners = self.state.stem_to_files.get(mod_part, set())
+            if len(stem_owners) == 1:
+                owner_file = next(iter(stem_owners))
+                kb = _lookup_in_kb_dict(
+                    self.state.module_keyboards.get(owner_file),
+                    name_part,
+                    self.state.module_keyboard_aliases.get(owner_file),
+                )
+                if kb:
+                    return kb
+            elif len(stem_owners) > 1:
+                is_ambiguous_mod_ref = True
+
+        # 2. Local file/module lookup (exact file path prioritized over unambiguous stem)
+        target = filepath or self.state.current_filepath
+        if target is not None and not is_ambiguous_mod_ref:
+            file_str = str(target)
+            file_aliases = self.state.module_keyboard_aliases.get(file_str, self.state.keyboard_aliases)
+            local_dict = self.state.module_keyboards.get(file_str)
+            kb = _lookup_in_kb_dict(local_dict, kb_ref, file_aliases)
+            if kb:
+                return kb
+            stem_owners = self.state.stem_to_files.get(target.stem, set())
+            if len(stem_owners) == 1:
+                owner_file = next(iter(stem_owners))
+                kb = _lookup_in_kb_dict(
+                    self.state.module_keyboards.get(owner_file),
+                    kb_ref,
+                    self.state.module_keyboard_aliases.get(owner_file, file_aliases),
+                )
+                if kb:
+                    return kb
+
+        # 3. Direct/unambiguous fallback in store storage
+        if is_ambiguous_mod_ref and not self.keyboards.has_direct(kb_ref):
+            return None
+        base_name = kb_ref.split(".")[-1]
+        is_multi_owner = (
+            len(self.state.keyboard_source_modules.get(kb_ref, set())) > 1
+            or (
+                not self.keyboards.has_direct(kb_ref)
+                and len(self.state.keyboard_source_modules.get(base_name, set())) > 1
+            )
+        )
+        if is_multi_owner and (target is not None or is_ambiguous_mod_ref):
+            return None
+        return (
+            self.keyboards.get_direct(kb_ref)
+            or self.keyboards.get_direct(self.state.keyboard_aliases.get(kb_ref, ""))
+            or self.keyboards.get_direct(base_name)
+            or self.keyboards.get_direct(kb_ref.lstrip("_"))
+        )
+
+    def resolve_keyboard_aliases(self) -> None:
+        """Resolves transitive keyboard alias chains (kb_a -> kb_b -> kb_c) to a fixed point."""
+        for file_str, mod_aliases in self.state.module_keyboard_aliases.items():
+            mod_dict = self.state.module_keyboards.setdefault(file_str, {})
+            changed = True
+            while changed:
+                changed = False
+                for alias, target in mod_aliases.items():
+                    if target in mod_dict and alias not in mod_dict:
+                        mod_dict[alias] = mod_dict[target]
+                        changed = True
+        changed = True
+        while changed:
+            changed = False
+            for alias, target in self.state.keyboard_aliases.items():
+                if target in self.keyboards and alias not in self.keyboards:
+                    self.keyboards[alias] = self.keyboards[target]
+                    changed = True
+
+    def specialize_keyboard_call(
         self,
         call_node: ast.Call,
         kb_name: str,
@@ -505,7 +588,7 @@ class KeyboardParserMixin:
     ) -> str:
         """Clones a parameterized keyboard when called with custom callback_data prefix strings."""
         target_file = filepath or self.state.current_filepath
-        active_constants = self._get_constants_for_file(target_file)
+        active_constants = get_constants_for_file(self.state, target_file)
         base_kb = self.get_keyboard(kb_name, target_file)
         if not base_kb:
             return kb_name

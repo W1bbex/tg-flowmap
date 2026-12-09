@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 import re
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -47,7 +48,7 @@ class GraphAnalyzer:
     def __init__(
         self,
         nodes: Dict[str, MessageNode],
-        keyboards: Dict[str, Keyboard],
+        keyboards: Mapping[str, Keyboard],
         screen_aliases: Optional[Dict[str, str]] = None,
         hub_return_nodes: Optional[Set[str]] = None,
         registered_commands: Optional[Set[str]] = None,

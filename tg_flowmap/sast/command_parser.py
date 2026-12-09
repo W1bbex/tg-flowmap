@@ -5,14 +5,18 @@ from pathlib import Path
 from typing import Optional
 
 from tg_flowmap.sast.evaluator import _ast_to_value
+from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file
 
 
-class CommandParserMixin:
-    """Mixin extracting bot command menus registered in set_my_commands / setMyCommands."""
+class CommandParser:
+    """Extracts bot command menus registered in set_my_commands / setMyCommands."""
 
-    def _extract_set_my_commands(self, tree: ast.AST, filepath: Path) -> None:
+    def __init__(self, state: AstParseState) -> None:
+        self.state = state
+
+    def extract_set_my_commands(self, tree: ast.AST, filepath: Path) -> None:
         """Extracts bot commands registered in set_my_commands / setMyCommands calls."""
-        active_constants = self._get_constants_for_file(filepath)
+        active_constants = get_constants_for_file(self.state, filepath)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -35,9 +39,9 @@ class CommandParserMixin:
             if commands_node is None:
                 continue
 
-            self._parse_commands_list(commands_node, tree, active_constants=active_constants)
+            self.parse_commands_list(commands_node, tree, active_constants=active_constants)
 
-    def _parse_commands_list(
+    def parse_commands_list(
         self,
         node: ast.AST,
         tree: Optional[ast.AST] = None,
@@ -45,7 +49,7 @@ class CommandParserMixin:
         active_constants: Optional[dict] = None,
     ) -> None:
         """Parses a list/tuple of BotCommand objects or variable reference."""
-        consts = active_constants if active_constants is not None else self._get_constants_for_file()
+        consts = active_constants if active_constants is not None else get_constants_for_file(self.state)
         if isinstance(node, (ast.List, ast.Tuple)):
             for elt in node.elts:
                 cmd_name = self._extract_single_bot_command(elt, active_constants=consts)
@@ -76,7 +80,7 @@ class CommandParserMixin:
                         targets = n.targets if isinstance(n, ast.Assign) else [n.target]
                         for t in targets:
                             if isinstance(t, ast.Name) and t.id == node.id and n.value:
-                                self._parse_commands_list(
+                                self.parse_commands_list(
                                     n.value, tree, visited_names=visited_names, active_constants=consts
                                 )
                                 return
@@ -85,7 +89,7 @@ class CommandParserMixin:
         self, elt: ast.AST, active_constants: Optional[dict] = None
     ) -> Optional[str]:
         """Extracts command name from BotCommand call, dict, tuple or constant."""
-        consts = active_constants if active_constants is not None else self._get_constants_for_file()
+        consts = active_constants if active_constants is not None else get_constants_for_file(self.state)
         if isinstance(elt, ast.Call):
             for kw in elt.keywords:
                 if kw.arg in ("command", "cmd"):

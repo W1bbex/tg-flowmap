@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from tg_flowmap.core.models import Button, Edge, Issue, Keyboard, MessageNode
@@ -155,7 +155,7 @@ def is_callback_in_project_keyboards(
 def lint_dangling_handlers(
     nodes: dict[str, MessageNode],
     edges: list[Edge],
-    keyboards: dict[str, Keyboard],
+    keyboards: Mapping[str, Keyboard],
 ) -> list[Issue]:
     called_targets = {e.to_node_id for e in edges}
     all_project_callbacks = {

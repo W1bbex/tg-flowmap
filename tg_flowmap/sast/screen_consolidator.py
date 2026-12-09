@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Set
 
+from tg_flowmap.sast.parse_state import AstParseState
+
 
 def _is_placeholder_text(text: str) -> bool:
     s = (text or "").strip()
@@ -18,10 +20,13 @@ def _texts_compatible(text_a: str, text_b: str) -> bool:
     return _norm_screen_text(text_a) == _norm_screen_text(text_b)
 
 
-class ScreenConsolidatorMixin:
-    """Mixin consolidating duplicate screen representations and hub return handlers."""
+class ScreenConsolidator:
+    """Consolidates duplicate screen representations and hub return handlers."""
 
-    def _consolidate_duplicate_screens(self) -> None:
+    def __init__(self, state: AstParseState) -> None:
+        self.state = state
+
+    def consolidate_duplicate_screens(self) -> None:
         """Merges duplicate screens (e.g. /led command with led_menu callback)
         and converts pseudo-screens that just return to hub (like console_close)
         into actions transitioning to the hub.

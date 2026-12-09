@@ -66,13 +66,3 @@ check_untyped_defs = true
 warn_unused_ignores = false
 exclude = ["tg_flowmap/launcher/templates/"]
 
-[[tool.mypy.overrides]]
-module = [
-    "tg_flowmap.sast.keyboard_parser",
-    "tg_flowmap.sast.dispatch_parser",
-    "tg_flowmap.sast.route_extractor",
-    "tg_flowmap.sast.command_parser",
-    "tg_flowmap.sast.screen_consolidator",
-]
-disable_error_code = ["attr-defined"]
-

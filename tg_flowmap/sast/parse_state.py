@@ -32,3 +32,22 @@ class AstParseState:
     skipped_files: List[Tuple[Path, str]] = field(default_factory=list)
     parsed_files: Set[Path] = field(default_factory=set)
     file_frameworks: Dict[str, str] = field(default_factory=dict)
+
+
+def get_constants_for_file(state: AstParseState, filepath: Optional[Path] = None) -> Dict[str, Any]:
+    """Returns constant dictionary scoped to the given file, falling back to unambiguous constants."""
+    target = filepath or state.current_filepath
+    res = dict(state.global_constants)
+    if target is not None:
+        file_str = str(target)
+        mod_consts = state.module_constants.get(file_str)
+        if mod_consts is None:
+            stem_owners = state.stem_to_files.get(target.stem, set())
+            if len(stem_owners) == 1:
+                mod_consts = state.module_constants.get(next(iter(stem_owners)))
+        if mod_consts:
+            for k, v in mod_consts.items():
+                if k in state.bootstrap_constant_keys and v is None:
+                    continue
+                res[k] = v
+    return res

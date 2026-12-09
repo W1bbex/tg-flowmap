@@ -102,6 +102,63 @@ def _call_framework_hint(func_node: ast.AST, file_framework: str) -> str:
     return file_framework
 
 
+def _build_button_from_fields(
+    fields: dict[str, Any],
+    raw_fields: dict[str, ast.AST],
+    text_val: Any,
+    cb_val: Any,
+    url_val: Any,
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+    custom_emoji_ids: set[str],
+    lineno: int | None,
+) -> Button:
+    icon_emoji = fields.get("icon_custom_emoji_id")
+    if icon_emoji:
+        custom_emoji_ids.add(str(icon_emoji))
+    style_val = fields.get("style")
+
+    text = str(text_val) if (text_val is not None and text_val != "") else "Button"
+    cb = str(cb_val) if (cb_val is not None and str(cb_val) != "") else None
+    url = str(url_val) if (url_val is not None and str(url_val) != "") else None
+    web_app_val = _extract_action_field_value(raw_fields.get("web_app"), fields.get("web_app"), local_vars, active_constants)
+    switch_inline_val = fields.get("switch_inline_query")
+    if switch_inline_val is None:
+        switch_inline_val = fields.get("switch_inline_query_current_chat")
+    switch_chosen_val = _extract_action_field_value(
+        raw_fields.get("switch_inline_query_chosen_chat"),
+        fields.get("switch_inline_query_chosen_chat"),
+        local_vars,
+        active_constants,
+    )
+    copy_text_val = _extract_action_field_value(
+        raw_fields.get("copy_text"), fields.get("copy_text"), local_vars, active_constants
+    )
+    login_url_val = _extract_action_field_value(
+        raw_fields.get("login_url"), fields.get("login_url"), local_vars, active_constants
+    )
+    callback_game_val = _extract_action_field_value(
+        raw_fields.get("callback_game"), fields.get("callback_game"), local_vars, active_constants
+    )
+    pay_val = bool(fields.get("pay")) if "pay" in fields else None
+
+    return Button(
+        text=text,
+        callback_data=cb,
+        url=url,
+        web_app=web_app_val,
+        switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
+        switch_inline_query_chosen_chat=switch_chosen_val,
+        copy_text=copy_text_val,
+        login_url=login_url_val,
+        callback_game=callback_game_val,
+        pay=pay_val,
+        icon_custom_emoji_id=str(icon_emoji) if icon_emoji is not None else None,
+        style=str(style_val) if style_val else None,
+        line_number=lineno,
+    )
+
+
 def parse_button_dict(
     elt_node: ast.Dict,
     local_vars: dict[str, Any],
@@ -119,46 +176,16 @@ def parse_button_dict(
             if val is None and key_name == "callback_data" and isinstance(v, ast.Call):
                 val = _extract_callback_factory_value(v, local_vars, active_constants)
             d[key_name] = val
-    d_text = d.get("text")
-    text = str(d_text) if (d_text is not None and d_text != "") else "Button"
-    cb_val = d.get("callback_data")
-    cb = str(cb_val) if (cb_val is not None and str(cb_val) != "") else None
-    url_val = d.get("url")
-    url = str(url_val) if (url_val is not None and str(url_val) != "") else None
-    icon_emoji = d.get("icon_custom_emoji_id")
-    if icon_emoji:
-        custom_emoji_ids.add(str(icon_emoji))
-    style = d.get("style")
-    web_app_val = _extract_action_field_value(raw_nodes.get("web_app"), d.get("web_app"), local_vars, active_constants)
-    switch_inline_val = d.get("switch_inline_query")
-    if switch_inline_val is None:
-        switch_inline_val = d.get("switch_inline_query_current_chat")
-    switch_chosen_val = _extract_action_field_value(
-        raw_nodes.get("switch_inline_query_chosen_chat"),
-        d.get("switch_inline_query_chosen_chat"),
-        local_vars,
-        active_constants,
-    )
-    copy_text_val = _extract_action_field_value(raw_nodes.get("copy_text"), d.get("copy_text"), local_vars, active_constants)
-    login_url_val = _extract_action_field_value(raw_nodes.get("login_url"), d.get("login_url"), local_vars, active_constants)
-    callback_game_val = _extract_action_field_value(
-        raw_nodes.get("callback_game"), d.get("callback_game"), local_vars, active_constants
-    )
-    pay_val = bool(d.get("pay")) if "pay" in d else None
-    return Button(
-        text=text,
-        callback_data=cb,
-        url=url,
-        web_app=web_app_val,
-        switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
-        switch_inline_query_chosen_chat=switch_chosen_val,
-        copy_text=copy_text_val,
-        login_url=login_url_val,
-        callback_game=callback_game_val,
-        pay=pay_val,
-        icon_custom_emoji_id=str(icon_emoji) if icon_emoji is not None else None,
-        style=str(style) if style else None,
-        line_number=getattr(elt_node, "lineno", None),
+    return _build_button_from_fields(
+        fields=d,
+        raw_fields=raw_nodes,
+        text_val=d.get("text"),
+        cb_val=d.get("callback_data"),
+        url_val=d.get("url"),
+        local_vars=local_vars,
+        active_constants=active_constants,
+        custom_emoji_ids=custom_emoji_ids,
+        lineno=getattr(elt_node, "lineno", None),
     )
 
 
@@ -242,49 +269,16 @@ def parse_button_call(
             elif second_factory is not None:
                 cb_val = second_factory
 
-    icon_emoji = kwargs.get("icon_custom_emoji_id")
-    if icon_emoji:
-        custom_emoji_ids.add(str(icon_emoji))
-    style_val = kwargs.get("style")
-
-    text = str(text_val) if (text_val is not None and text_val != "") else "Button"
-    cb = str(cb_val) if (cb_val is not None and str(cb_val) != "") else None
-    url = str(url_val) if (url_val is not None and str(url_val) != "") else None
-    web_app_val = _extract_action_field_value(raw_kwargs.get("web_app"), kwargs.get("web_app"), local_vars, active_constants)
-    switch_inline_val = kwargs.get("switch_inline_query")
-    if switch_inline_val is None:
-        switch_inline_val = kwargs.get("switch_inline_query_current_chat")
-    switch_chosen_val = _extract_action_field_value(
-        raw_kwargs.get("switch_inline_query_chosen_chat"),
-        kwargs.get("switch_inline_query_chosen_chat"),
-        local_vars,
-        active_constants,
-    )
-    copy_text_val = _extract_action_field_value(
-        raw_kwargs.get("copy_text"), kwargs.get("copy_text"), local_vars, active_constants
-    )
-    login_url_val = _extract_action_field_value(
-        raw_kwargs.get("login_url"), kwargs.get("login_url"), local_vars, active_constants
-    )
-    callback_game_val = _extract_action_field_value(
-        raw_kwargs.get("callback_game"), kwargs.get("callback_game"), local_vars, active_constants
-    )
-    pay_val = bool(kwargs.get("pay")) if "pay" in kwargs else None
-
-    return Button(
-        text=text,
-        callback_data=cb,
-        url=url,
-        web_app=web_app_val,
-        switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
-        switch_inline_query_chosen_chat=switch_chosen_val,
-        copy_text=copy_text_val,
-        login_url=login_url_val,
-        callback_game=callback_game_val,
-        pay=pay_val,
-        icon_custom_emoji_id=str(icon_emoji) if icon_emoji is not None else None,
-        style=str(style_val) if style_val else None,
-        line_number=getattr(elt_node, "lineno", None),
+    return _build_button_from_fields(
+        fields=kwargs,
+        raw_fields=raw_kwargs,
+        text_val=text_val,
+        cb_val=cb_val,
+        url_val=url_val,
+        local_vars=local_vars,
+        active_constants=active_constants,
+        custom_emoji_ids=custom_emoji_ids,
+        lineno=getattr(elt_node, "lineno", None),
     )
 
 

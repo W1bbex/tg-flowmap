@@ -10,21 +10,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from tg_flowmap.core.models import Keyboard, MessageNode
+from tg_flowmap.sast.command_parser import CommandParser
+from tg_flowmap.sast.dispatch_parser import DispatchParser
+from tg_flowmap.sast.evaluator import extract_module_constants
+from tg_flowmap.sast.keyboard_parser import KeyboardParser
+from tg_flowmap.sast.keyboard_store import KeyboardStore
+from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file
+from tg_flowmap.sast.route_extractor import RouteExtractor
+from tg_flowmap.sast.screen_consolidator import ScreenConsolidator
 
 logger = logging.getLogger(__name__)
-from tg_flowmap.sast.command_parser import CommandParserMixin
-from tg_flowmap.sast.dispatch_parser import DispatchParserMixin
-from tg_flowmap.sast.evaluator import extract_module_constants
-from tg_flowmap.sast.keyboard_parser import KeyboardParserMixin
-from tg_flowmap.sast.keyboard_store import KeyboardStore
-from tg_flowmap.sast.parse_state import AstParseState
-from tg_flowmap.sast.route_extractor import RouteExtractorMixin
-from tg_flowmap.sast.screen_consolidator import ScreenConsolidatorMixin
-
-__all__ = [
-    "AstParser",
-    "KeyboardStore",
-]
 
 
 def _read_python_source(filepath: Path) -> str:
@@ -33,22 +28,30 @@ def _read_python_source(filepath: Path) -> str:
         return fh.read()
 
 
-class AstParser(
-    KeyboardParserMixin,
-    ScreenConsolidatorMixin,
-    CommandParserMixin,
-    DispatchParserMixin,
-    RouteExtractorMixin,
-):
+class AstParser:
     """Facade orchestrating static AST analysis across keyboards, routes, dispatches and command menus."""
 
-    def __init__(self):
-        self.reset()
+    def __init__(self) -> None:
+        self.state = AstParseState()
+        self.keyboards: KeyboardStore = KeyboardStore(self.state)
+        self.keyboard_parser = KeyboardParser(self.state, self.keyboards)
+        self.keyboards.set_resolver(self.keyboard_parser.get_keyboard)
+        self.consolidator = ScreenConsolidator(self.state)
+        self.command_parser = CommandParser(self.state)
+        self.dispatch_parser = DispatchParser(self.state, self.keyboard_parser, self.keyboards)
+        self.route_extractor = RouteExtractor(self.state, self.dispatch_parser, self._add_node)
 
     def reset(self) -> None:
-        """Resets all parsed state containers before analysis."""
+        """Resets all parsed state containers while preserving composed service instances."""
         self.state = AstParseState()
-        self.keyboards: Dict[str, Keyboard] = KeyboardStore(self)
+        self.keyboards = KeyboardStore(self.state, self.keyboard_parser.get_keyboard)
+        self.keyboard_parser.state = self.state
+        self.keyboard_parser.keyboards = self.keyboards
+        self.consolidator.state = self.state
+        self.command_parser.state = self.state
+        self.dispatch_parser.state = self.state
+        self.dispatch_parser.keyboards = self.keyboards
+        self.route_extractor.state = self.state
 
     @property
     def nodes(self) -> Dict[str, MessageNode]:
@@ -170,6 +173,10 @@ class AstParser(
     def parsed_files(self, value: Set[Path]) -> None:
         self.state.parsed_files = value
 
+    def get_keyboard(self, kb_ref: str, filepath: Optional[Path] = None) -> Optional[Keyboard]:
+        """Resolves a keyboard by reference name, respecting file/module scope."""
+        return self.keyboard_parser.get_keyboard(kb_ref, filepath)
+
     @staticmethod
     def _detect_file_framework(tree: ast.AST) -> str:
         has_telebot = False
@@ -225,25 +232,6 @@ class AstParser(
                 except Exception as exc:
                     logger.warning("Failed to load %s: %s", candidate, exc)
 
-    def _resolve_keyboard_aliases(self) -> None:
-        """Resolves transitive keyboard alias chains (kb_a -> kb_b -> kb_c) to a fixed point."""
-        for file_str, mod_aliases in self.state.module_keyboard_aliases.items():
-            mod_dict = self.state.module_keyboards.setdefault(file_str, {})
-            changed = True
-            while changed:
-                changed = False
-                for alias, target in mod_aliases.items():
-                    if target in mod_dict and alias not in mod_dict:
-                        mod_dict[alias] = mod_dict[target]
-                        changed = True
-        changed = True
-        while changed:
-            changed = False
-            for alias, target in self.state.keyboard_aliases.items():
-                if target in self.keyboards and alias not in self.keyboards:
-                    self.keyboards[alias] = self.keyboards[target]
-                    changed = True
-
     def parse_dir(self, dirpath: Path, recursive: bool = True) -> None:
         """Parses all python files in a directory, ignoring heavy/system and test folders."""
         self.reset()
@@ -291,27 +279,27 @@ class AstParser(
         failed_pass1b: Set[Path] = set()
         for filepath, tree in parsed_trees:
             try:
-                self._extract_keyboards(tree, filepath)
-                self._extract_set_my_commands(tree, filepath)
+                self.keyboard_parser.extract_keyboards(tree, filepath)
+                self.command_parser.extract_set_my_commands(tree, filepath)
             except Exception as e:
                 failed_pass1b.add(filepath)
                 self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
 
         # Resolve keyboard aliases transitively (preferring file-local aliases before global fallbacks)
-        self._resolve_keyboard_aliases()
+        self.keyboard_parser.resolve_keyboard_aliases()
 
         # Pass 2: Extract message nodes and routes across all parsed files
         for filepath, tree in parsed_trees:
             if filepath in failed_pass1b:
                 continue
             try:
-                self._extract_handlers(tree, filepath)
+                self.route_extractor.extract_handlers(tree, filepath)
             except Exception as e:
                 self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
 
         skipped_paths = {filepath for filepath, _ in self.state.skipped_files}
         self.state.parsed_files.update(filepath for filepath, _ in parsed_trees if filepath not in skipped_paths)
-        self._consolidate_duplicate_screens()
+        self.consolidator.consolidate_duplicate_screens()
 
     def parse_file(self, filepath: Path, reset: bool = True) -> None:
         if reset:
@@ -334,11 +322,11 @@ class AstParser(
         try:
             self.state.file_frameworks[str(filepath)] = self._detect_file_framework(tree)
             self._extract_global_constants(tree, filepath)
-            self._extract_keyboards(tree, filepath)
-            self._extract_set_my_commands(tree, filepath)
-            self._resolve_keyboard_aliases()
-            self._extract_handlers(tree, filepath)
-            self._consolidate_duplicate_screens()
+            self.keyboard_parser.extract_keyboards(tree, filepath)
+            self.command_parser.extract_set_my_commands(tree, filepath)
+            self.keyboard_parser.resolve_keyboard_aliases()
+            self.route_extractor.extract_handlers(tree, filepath)
+            self.consolidator.consolidate_duplicate_screens()
         except Exception as e:
             self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
             return
@@ -365,117 +353,7 @@ class AstParser(
                 self.state.global_constants[k] = v
 
     def _get_constants_for_file(self, filepath: Optional[Path] = None) -> Dict[str, Any]:
-        """Returns constant dictionary scoped to the given file, falling back to unambiguous constants."""
-        target = filepath or self.state.current_filepath
-        res = dict(self.state.global_constants)
-        if target is not None:
-            file_str = str(target)
-            mod_consts = self.state.module_constants.get(file_str)
-            if mod_consts is None:
-                stem_owners = self.state.stem_to_files.get(target.stem, set())
-                if len(stem_owners) == 1:
-                    mod_consts = self.state.module_constants.get(next(iter(stem_owners)))
-            if mod_consts:
-                for k, v in mod_consts.items():
-                    if k in self.state.bootstrap_constant_keys and v is None:
-                        continue
-                    res[k] = v
-        return res
-
-    def _lookup_in_kb_dict(
-        self,
-        kb_dict: Dict[str, Keyboard] | None,
-        kb_ref: str,
-        aliases: Optional[Dict[str, str]] = None,
-    ) -> Optional[Keyboard]:
-        if not kb_dict:
-            return None
-        alias_name = aliases.get(kb_ref, "") if aliases else ""
-        return (
-            kb_dict.get(kb_ref)
-            or (kb_dict.get(alias_name) if alias_name else None)
-            or kb_dict.get(kb_ref.split(".")[-1])
-            or kb_dict.get(kb_ref.lstrip("_"))
-        )
-
-    def get_keyboard(self, kb_ref: str, filepath: Optional[Path] = None) -> Optional[Keyboard]:
-        """Resolves a keyboard by reference name, respecting file/module scope and unambiguous fallbacks."""
-        if not kb_ref:
-            return None
-
-        is_ambiguous_mod_ref = False
-
-        # 1. Qualified module lookup: e.g. "admin.menu_kb" or "admin.handlers.menu_kb"
-        if "." in kb_ref:
-            parts = kb_ref.split(".")
-            for split_idx in range(len(parts) - 1, 1, -1):
-                prefix_parts = tuple(parts[:split_idx])
-                attr_part = ".".join(parts[split_idx:])
-                matched_files = [
-                    fk for fk in self.state.module_keyboards
-                    if Path(fk).with_suffix("").parts[-len(prefix_parts):] == prefix_parts
-                ]
-                if len(matched_files) == 1:
-                    kb = self._lookup_in_kb_dict(self.state.module_keyboards.get(matched_files[0]), attr_part)
-                    if kb:
-                        return kb
-                elif len(matched_files) > 1:
-                    is_ambiguous_mod_ref = True
-
-            mod_part, name_part = kb_ref.split(".", 1)
-            stem_owners = self.state.stem_to_files.get(mod_part, set())
-            if len(stem_owners) == 1:
-                owner_file = next(iter(stem_owners))
-                kb = self._lookup_in_kb_dict(
-                    self.state.module_keyboards.get(owner_file),
-                    name_part,
-                    self.state.module_keyboard_aliases.get(owner_file),
-                )
-                if kb:
-                    return kb
-            elif len(stem_owners) > 1:
-                is_ambiguous_mod_ref = True
-
-        # 2. Local file/module lookup (exact file path prioritized over unambiguous stem)
-        target = filepath or self.state.current_filepath
-        if target is not None and not is_ambiguous_mod_ref:
-            file_str = str(target)
-            file_aliases = self.state.module_keyboard_aliases.get(file_str, self.state.keyboard_aliases)
-            local_dict = self.state.module_keyboards.get(file_str)
-            kb = self._lookup_in_kb_dict(local_dict, kb_ref, file_aliases)
-            if kb:
-                return kb
-            stem_owners = self.state.stem_to_files.get(target.stem, set())
-            if len(stem_owners) == 1:
-                owner_file = next(iter(stem_owners))
-                kb = self._lookup_in_kb_dict(
-                    self.state.module_keyboards.get(owner_file),
-                    kb_ref,
-                    self.state.module_keyboard_aliases.get(owner_file, file_aliases),
-                )
-                if kb:
-                    return kb
-
-        # 3. Direct/unambiguous fallback in dict storage
-        if is_ambiguous_mod_ref and not dict.__contains__(self.keyboards, kb_ref):
-            return None
-        base_name = kb_ref.split(".")[-1]
-        is_multi_owner = (
-            len(self.state.keyboard_source_modules.get(kb_ref, set())) > 1
-            or (
-                not dict.__contains__(self.keyboards, kb_ref)
-                and len(self.state.keyboard_source_modules.get(base_name, set())) > 1
-            )
-        )
-        if is_multi_owner and (target is not None or is_ambiguous_mod_ref):
-            return None
-        kb = (
-            dict.get(self.keyboards, kb_ref)
-            or dict.get(self.keyboards, self.state.keyboard_aliases.get(kb_ref, ""))
-            or dict.get(self.keyboards, base_name)
-            or dict.get(self.keyboards, kb_ref.lstrip("_"))
-        )
-        return kb
+        return get_constants_for_file(self.state, filepath)
 
     def _add_node(
         self,

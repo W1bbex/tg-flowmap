@@ -4,19 +4,22 @@ import ast
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.builder_utils import (
     BuilderAdjust,
-    collect_assigned_builder_call,
-    collect_builder_chain,
+    collect_stmt_builder_ops,
     extract_receiver_name,
     iter_scope_nodes,
     resolve_as_markup_call,
-    unwind_call_chain,
 )
 from tg_flowmap.sast.evaluator import _ast_to_value
+from tg_flowmap.sast.keyboard_parser import KeyboardParser
+from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file
+
+if TYPE_CHECKING:
+    from tg_flowmap.sast.keyboard_store import KeyboardStore
 
 _DISPATCH_CALL_HINTS = (
     "send_message",
@@ -124,8 +127,13 @@ def _is_toast_call(subnode: ast.Call, func_low: str) -> bool:
     return False
 
 
-class DispatchParserMixin:
-    """Mixin extracting response text, toasts, alerts, and keyboards dispatched from handlers."""
+class DispatchParser:
+    """Extracts response text, toasts, alerts, and keyboards dispatched from handlers."""
+
+    def __init__(self, state: AstParseState, keyboard_parser: KeyboardParser, keyboards: KeyboardStore) -> None:
+        self.state = state
+        self.keyboard_parser = keyboard_parser
+        self.keyboards = keyboards
 
     def _collect_dispatch_body_state(
         self,
@@ -137,59 +145,97 @@ class DispatchParserMixin:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             for sub in iter_scope_nodes(stmt):
-                if isinstance(sub, ast.Assign):
-                    targets = [
-                        name for t in sub.targets
-                        if isinstance(t, (ast.Name, ast.Attribute))
-                        for name in [extract_receiver_name(t)]
-                        if name
-                    ]
-                    val_node = sub.value
-                elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, (ast.Name, ast.Attribute)) and sub.value is not None:
-                    rec_name = extract_receiver_name(sub.target)
-                    targets = [rec_name] if rec_name else []
-                    val_node = sub.value
-                else:
-                    targets = []
-                    val_node = None
-
-                if targets and val_node is not None:
-                    val = _ast_to_value(val_node, state.local_body_vars, active_constants)
-                    for target_name in targets:
-                        state.local_body_nodes.setdefault(target_name, []).append(val_node)
-                        if val is not None:
-                            state.local_body_vars[target_name] = val
-                    collect_assigned_builder_call(
-                        target_names=targets,
-                        val_node=val_node,
-                        builders=state.builders,
-                        builder_types=state.builder_types,
-                        builder_adjust=state.builder_adjust,
-                        parse_button_fn=self._parse_button_element,
-                        local_vars=state.local_body_vars,
-                        active_constants=active_constants,
-                    )
-                elif isinstance(sub, ast.Expr) and isinstance(sub.value, ast.Call):
-                    var_name, chain = unwind_call_chain(sub.value)
-                    if var_name:
-                        collect_builder_chain(
-                            var_name=var_name,
-                            chain=chain,
-                            builders=state.builders,
-                            builder_adjust=state.builder_adjust,
-                            parse_button_fn=self._parse_button_element,
-                            local_vars=state.local_body_vars,
-                            active_constants=active_constants,
-                            list_mutations=state.list_mutations,
-                        )
+                collect_stmt_builder_ops(
+                    sub,
+                    builders=state.builders,
+                    builder_types=state.builder_types,
+                    builder_adjust=state.builder_adjust,
+                    parse_button_fn=self.keyboard_parser.parse_button_element,
+                    local_vars=state.local_body_vars,
+                    active_constants=active_constants,
+                    list_mutations=state.list_mutations,
+                    local_body_nodes=state.local_body_nodes,
+                    evaluate_assigned=True,
+                )
         return state
 
     def _is_known_keyboard(self, name: str, filepath: Path) -> bool:
         return (
-            self.get_keyboard(name, filepath) is not None
+            self.keyboard_parser.get_keyboard(name, filepath) is not None
             or any(k.endswith(f".{name}") for k in self.keyboards)
             or name.lstrip("_") in self.keyboards
         )
+
+    def _resolve_markup_call_node(
+        self,
+        call_val: ast.Call,
+        inline_prefix: str,
+        lineno: int,
+        filepath: Path,
+        state: _DispatchBodyState,
+        active_constants: dict[str, Any],
+        *,
+        allow_fallback_alias: bool,
+    ) -> tuple[Optional[str], Optional[Keyboard]]:
+        c_func = getattr(call_val.func, "attr", None) or getattr(call_val.func, "id", "") or ""
+        qual_func = extract_receiver_name(call_val.func) or c_func
+        lookup_name = str(
+            qual_func if (isinstance(qual_func, str) and self._is_known_keyboard(qual_func, filepath)) else c_func
+        )
+        inline_kb: Optional[Keyboard] = None
+        kb_name: Optional[str] = None
+
+        if c_func == "as_markup":
+            inline_kb = resolve_as_markup_call(
+                call_node=call_val,
+                builders=state.builders,
+                builder_adjust=state.builder_adjust,
+                builder_types=state.builder_types,
+                parse_button_fn=self.keyboard_parser.parse_button_element,
+                local_vars=state.local_body_vars,
+                active_constants=active_constants,
+                kb_name=_scoped_inline_kb_name("inline", filepath, lineno),
+                filepath=filepath,
+                lineno=lineno,
+            )
+            if not allow_fallback_alias:
+                return None, inline_kb
+
+        is_known = (
+            self._is_known_keyboard(lookup_name, filepath)
+            if allow_fallback_alias
+            else (
+                self.keyboard_parser.get_keyboard(lookup_name, filepath) is not None
+                or c_func.lstrip("_") in self.keyboards
+            )
+        )
+        if is_known:
+            kb_name = self.keyboard_parser.specialize_keyboard_call(
+                call_val, lookup_name, state.local_body_vars, filepath
+            )
+            if not allow_fallback_alias:
+                return kb_name, None
+        elif any(k in c_func.lower() for k in ("markup", "keyboard")):
+            parsed_inline = self.keyboard_parser.parse_keyboard_expr(
+                call_val,
+                _scoped_inline_kb_name(inline_prefix, filepath, lineno),
+                filepath,
+                lineno,
+                state.local_body_nodes,
+                state.list_mutations,
+            )
+            if parsed_inline:
+                inline_kb = inline_kb or parsed_inline
+            elif c_func != "as_markup":
+                kb_name = self.keyboard_parser.specialize_keyboard_call(
+                    call_val, lookup_name, state.local_body_vars, filepath
+                )
+        elif c_func != "as_markup":
+            kb_name = self.keyboard_parser.specialize_keyboard_call(
+                call_val, lookup_name, state.local_body_vars, filepath
+            )
+
+        return kb_name, inline_kb
 
     def _resolve_name_markup(
         self,
@@ -206,7 +252,7 @@ class DispatchParserMixin:
 
         for node_val in state.local_body_nodes[var_id]:
             if not isinstance(node_val, ast.Call):
-                parsed_inline = self._parse_keyboard_expr(
+                parsed_inline = self.keyboard_parser.parse_keyboard_expr(
                     node_val,
                     _scoped_inline_kb_name(var_id, filepath, lineno),
                     filepath,
@@ -218,43 +264,19 @@ class DispatchParserMixin:
                     inline_kb = parsed_inline
                 continue
 
-            c_func = getattr(node_val.func, "attr", None) or getattr(node_val.func, "id", "") or ""
-            qual_func = extract_receiver_name(node_val.func) or c_func
-            lookup_name = str(qual_func if (isinstance(qual_func, str) and self._is_known_keyboard(qual_func, filepath)) else c_func)
-            if c_func == "as_markup":
-                built = resolve_as_markup_call(
-                    call_node=node_val,
-                    builders=state.builders,
-                    builder_adjust=state.builder_adjust,
-                    builder_types=state.builder_types,
-                    parse_button_fn=self._parse_button_element,
-                    local_vars=state.local_body_vars,
-                    active_constants=active_constants,
-                    kb_name=_scoped_inline_kb_name("inline", filepath, lineno),
-                    filepath=filepath,
-                    lineno=lineno,
-                )
-                if built and not inline_kb:
-                    inline_kb = built
-
-            if self._is_known_keyboard(lookup_name, filepath):
-                if not kb_name:
-                    kb_name = self._specialize_keyboard_call(node_val, lookup_name, state.local_body_vars, filepath)
-            elif any(k in c_func.lower() for k in ("markup", "keyboard")):
-                parsed_inline = self._parse_keyboard_expr(
-                    node_val,
-                    _scoped_inline_kb_name(var_id, filepath, lineno),
-                    filepath,
-                    lineno,
-                    state.local_body_nodes,
-                    state.list_mutations,
-                )
-                if parsed_inline and not inline_kb:
-                    inline_kb = parsed_inline
-                elif not kb_name and c_func != "as_markup":
-                    kb_name = self._specialize_keyboard_call(node_val, lookup_name, state.local_body_vars, filepath)
-            elif not kb_name and c_func != "as_markup":
-                kb_name = self._specialize_keyboard_call(node_val, lookup_name, state.local_body_vars, filepath)
+            cand_kb, cand_inline = self._resolve_markup_call_node(
+                node_val,
+                var_id,
+                lineno,
+                filepath,
+                state,
+                active_constants,
+                allow_fallback_alias=True,
+            )
+            if cand_inline and not inline_kb:
+                inline_kb = cand_inline
+            if cand_kb and not kb_name:
+                kb_name = cand_kb
 
         return kb_name, inline_kb
 
@@ -266,39 +288,15 @@ class DispatchParserMixin:
         state: _DispatchBodyState,
         active_constants: dict[str, Any],
     ) -> tuple[Optional[str], Optional[Keyboard]]:
-        c_func = getattr(call_val.func, "attr", None) or getattr(call_val.func, "id", "") or ""
-        qual_func = extract_receiver_name(call_val.func) or c_func
-        lookup_name = str(qual_func if (isinstance(qual_func, str) and self._is_known_keyboard(qual_func, filepath)) else c_func)
-        if c_func == "as_markup":
-            inline_kb = resolve_as_markup_call(
-                call_node=call_val,
-                builders=state.builders,
-                builder_adjust=state.builder_adjust,
-                builder_types=state.builder_types,
-                parse_button_fn=self._parse_button_element,
-                local_vars=state.local_body_vars,
-                active_constants=active_constants,
-                kb_name=_scoped_inline_kb_name("inline", filepath, lineno),
-                filepath=filepath,
-                lineno=lineno,
-            )
-            return None, inline_kb
-
-        if self.get_keyboard(lookup_name, filepath) is not None or c_func.lstrip("_") in self.keyboards:
-            return self._specialize_keyboard_call(call_val, lookup_name, state.local_body_vars, filepath), None
-
-        if any(k in c_func.lower() for k in ("markup", "keyboard")):
-            parsed_inline = self._parse_keyboard_expr(
-                call_val,
-                _scoped_inline_kb_name("inline", filepath, lineno),
-                filepath,
-                lineno,
-                state.local_body_nodes,
-                state.list_mutations,
-            )
-            return None, parsed_inline
-
-        return self._specialize_keyboard_call(call_val, lookup_name, state.local_body_vars, filepath), None
+        return self._resolve_markup_call_node(
+            call_val,
+            "inline",
+            lineno,
+            filepath,
+            state,
+            active_constants,
+            allow_fallback_alias=False,
+        )
 
     def _resolve_reply_markup_kw(
         self,
@@ -309,7 +307,7 @@ class DispatchParserMixin:
         active_constants: dict[str, Any],
     ) -> tuple[Optional[str], Optional[Keyboard]]:
         if isinstance(markup_node, ast.Dict):
-            parsed = self._parse_keyboard_expr(
+            parsed = self.keyboard_parser.parse_keyboard_expr(
                 markup_node,
                 _scoped_inline_kb_name("inline", filepath, lineno),
                 filepath,
@@ -331,20 +329,21 @@ class DispatchParserMixin:
                 candidates.append(".".join(parts[-2:]))
             candidates.append(attr_name)
             for cand in candidates:
-                if self.get_keyboard(cand, filepath) is not None:
+                if self.keyboard_parser.get_keyboard(cand, filepath) is not None:
                     return cand, None
             return attr_name, None
         if isinstance(markup_node, ast.Call):
             return self._resolve_call_markup(markup_node, lineno, filepath, state, active_constants)
         return None, None
 
-    def _find_message_dispatch(
+    def find_message_dispatch(
         self,
         body: list[ast.stmt],
         filepath: Path,
     ) -> tuple[str, Optional[str], Optional[Keyboard]]:
+        """Extracts primary response text, keyboard ref, and inline keyboard from handler body."""
         self.state.current_filepath = filepath
-        active_constants = self._get_constants_for_file(filepath)
+        active_constants = get_constants_for_file(self.state, filepath)
         state = self._collect_dispatch_body_state(body, active_constants)
 
         fallback_toast: Optional[str] = None

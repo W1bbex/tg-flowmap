@@ -3,6 +3,7 @@ from pathlib import Path
 from tg_flowmap.launcher.actions import clean_input_path
 from tg_flowmap.sast.parser import AstParser
 from tg_flowmap.sast.analyzer import GraphAnalyzer
+from tg_flowmap.sast.button_parser import deduplicate_rows
 from tg_flowmap.core.models import Button, MessageNode
 
 
@@ -21,7 +22,7 @@ COMMANDS = COMMANDS
     tree = ast.parse(source)
     parser = AstParser()
     assign_node = tree.body[0].value
-    parser._parse_commands_list(assign_node, tree)
+    parser.command_parser.parse_commands_list(assign_node, tree)
     assert isinstance(parser.registered_menu_commands, set)
 
 
@@ -35,7 +36,7 @@ async def handle_profile(call):
     tree = ast.parse(source)
     func_node = tree.body[0]
     parser = AstParser()
-    parser._inspect_decorated_handler(func_node, Path("handlers.py"))
+    parser.route_extractor.inspect_decorated_handler(func_node, Path("handlers.py"))
 
     assert "cb:profile_view" in parser.nodes
     assert "cb:profile_edit" in parser.nodes
@@ -54,7 +55,7 @@ kb = InlineKeyboardMarkup(inline_keyboard=[
     tree = ast.parse(code)
     parser = AstParser()
     parser.parse_file(Path("fake_bot.py"))
-    parser._extract_keyboards(tree, Path("fake_bot.py"))
+    parser.keyboard_parser.extract_keyboards(tree, Path("fake_bot.py"))
 
     assert "kb" in parser.keyboards
     buttons = parser.keyboards["kb"].all_buttons()
@@ -190,7 +191,7 @@ async def handler(call):
 
 
 def test_keyboard_deduplicate_rows_preserves_cross_row_buttons():
-    """Verify _deduplicate_rows preserves duplicate buttons across different rows (e.g. Back button)."""
+    """Verify deduplicate_rows preserves duplicate buttons across different rows (e.g. Back button)."""
     btn_back1 = Button(text="Back", callback_data="back")
     btn_back2 = Button(text="Back", callback_data="back")
     btn_item = Button(text="Item", callback_data="item")
@@ -200,7 +201,7 @@ def test_keyboard_deduplicate_rows_preserves_cross_row_buttons():
         [btn_item],
         [btn_back2],
     ]
-    deduped = AstParser._deduplicate_rows(rows)
+    deduped = deduplicate_rows(rows)
     assert len(deduped) == 3
     assert deduped[0][0].text == "Back"
     assert deduped[1][0].text == "Item"
@@ -601,7 +602,7 @@ def test_parse_dir_missing_path_and_parse_file_phase_isolation(tmp_path: Path, m
 
     sample = tmp_path / "sample.py"
     sample.write_text("x = 1\n", encoding="utf-8")
-    monkeypatch.setattr(parser, "_extract_handlers", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(parser.route_extractor, "extract_handlers", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
     parser.parse_file(sample)
     assert any(p == sample and "RuntimeError: boom" in msg for p, msg in parser.skipped_files)
     assert sample not in parser.parsed_files

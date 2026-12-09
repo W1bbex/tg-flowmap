@@ -277,3 +277,73 @@ def resolve_as_markup_call(
         filepath=filepath,
         lineno=lineno,
     )
+
+
+def collect_stmt_builder_ops(
+    stmt: ast.AST,
+    *,
+    builders: dict[str, list[Button]],
+    builder_types: dict[str, str],
+    builder_adjust: dict[str, BuilderAdjust],
+    parse_button_fn: Callable[[ast.AST, dict[str, Any]], Button | None],
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+    list_mutations: dict[str, list[ast.AST]],
+    local_body_nodes: dict[str, list[ast.AST]] | None = None,
+    evaluate_assigned: bool = False,
+) -> None:
+    """Collects variable bindings and chained builder operations from a single statement."""
+    targets: list[str] = []
+    val_node: ast.AST | None = None
+
+    if isinstance(stmt, ast.Assign):
+        for t in stmt.targets:
+            rec_name = extract_receiver_name(t)
+            if rec_name:
+                targets.append(rec_name)
+        val_node = stmt.value
+    elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+        rec_name = extract_receiver_name(stmt.target)
+        if rec_name:
+            targets = [rec_name]
+        val_node = stmt.value
+    elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+        var_name, chain = unwind_call_chain(stmt.value)
+        if var_name:
+            collect_builder_chain(
+                var_name=var_name,
+                chain=chain,
+                builders=builders,
+                builder_adjust=builder_adjust,
+                parse_button_fn=parse_button_fn,
+                local_vars=local_vars,
+                active_constants=active_constants,
+                list_mutations=list_mutations,
+            )
+        return
+
+    if not (targets and val_node is not None):
+        return
+
+    if local_body_nodes is not None:
+        for target_name in targets:
+            local_body_nodes.setdefault(target_name, []).append(val_node)
+    if evaluate_assigned:
+        val = _ast_to_value(val_node, local_vars, active_constants)
+        if val is not None:
+            for target_name in targets:
+                local_vars[target_name] = val
+    else:
+        for target_name in targets:
+            local_vars.setdefault(target_name, []).append(val_node)
+
+    collect_assigned_builder_call(
+        target_names=targets,
+        val_node=val_node,
+        builders=builders,
+        builder_types=builder_types,
+        builder_adjust=builder_adjust,
+        parse_button_fn=parse_button_fn,
+        local_vars=local_vars,
+        active_constants=active_constants,
+    )

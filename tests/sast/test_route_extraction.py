@@ -221,7 +221,7 @@ def test_consolidate_preserves_source_keyboard():
     parser.nodes["cmd:/settings"] = MessageNode(id="cmd:/settings", title="Settings", text_template="Cfg", keyboard=kb)
     parser.nodes["cb:settings_menu"] = MessageNode(id="cb:settings_menu", title="Settings Menu", text_template="Menu", keyboard=None)
 
-    parser._consolidate_duplicate_screens()
+    parser.consolidator.consolidate_duplicate_screens()
 
     assert "cb:settings_menu" in parser.nodes
     assert parser.nodes["cb:settings_menu"].keyboard is not None
