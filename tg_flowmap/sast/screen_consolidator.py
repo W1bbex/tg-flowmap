@@ -46,12 +46,13 @@ class ScreenConsolidator:
                     if other_id == node_id or not other_id.startswith("cb:"):
                         continue
                     other_clean = other_id.split("cb:", 1)[-1]
-                    exact_name_matches = other_clean in (
+                    explicit_menu_matches = other_clean in (
                         f"{cmd_clean}_menu",
                         f"{cmd_clean}_open",
-                        cmd_clean,
                         f"open_{cmd_clean}",
                     )
+                    bare_name_matches = other_clean == cmd_clean
+                    exact_name_matches = explicit_menu_matches or bare_name_matches
                     prefix_matches = other_clean.startswith(f"{cmd_clean}_")
                     kb_matches = bool(other_node.keyboard and other_node.keyboard.name == node.keyboard.name)
                     if exact_name_matches and kb_matches and _texts_compatible(node.text_template, other_node.text_template):
@@ -66,9 +67,22 @@ class ScreenConsolidator:
                     ):
                         target_screen = other_node
                         break
-                    if exact_name_matches and not other_node.keyboard:
-                        target_screen = other_node
-                        break
+                    if (
+                        not other_node.keyboard
+                        and not other_node.is_alert
+                        and other_node.node_type != "popup"
+                    ):
+                        if explicit_menu_matches:
+                            target_screen = other_node
+                            break
+                        if (
+                            bare_name_matches
+                            and not _is_placeholder_text(node.text_template)
+                            and not _is_placeholder_text(other_node.text_template)
+                            and _norm_screen_text(node.text_template) == _norm_screen_text(other_node.text_template)
+                        ):
+                            target_screen = other_node
+                            break
 
                 if target_screen:
                     if not target_screen.keyboard and node.keyboard:

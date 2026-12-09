@@ -298,3 +298,31 @@ async def cb_profile_history(call):
     assert parser.nodes["cb:profile_history"].text_template == "История операций за месяц"
 
 
+def test_consolidate_does_not_merge_command_screen_with_same_name_toast_callback():
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+
+    parser = AstParser()
+    kb = Keyboard(name="status_kb", rows=[[Button(text="Обновить", callback_data="status")]])
+    parser.nodes["cmd:/status"] = MessageNode(
+        id="cmd:/status",
+        title="/status",
+        text_template="Текущее состояние системы",
+        keyboard=kb,
+        node_type="command",
+    )
+    parser.nodes["cb:status"] = MessageNode(
+        id="cb:status",
+        title="status",
+        text_template="Обновлено",
+        keyboard=None,
+        node_type="callback",
+    )
+
+    parser.consolidator.consolidate_duplicate_screens()
+
+    assert "cmd:/status" in parser.nodes
+    assert parser.nodes["cmd:/status"].keyboard is kb
+    assert "cb:status" in parser.nodes
+    assert parser.nodes["cb:status"].keyboard is None
+
+
