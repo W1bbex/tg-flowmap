@@ -388,3 +388,29 @@ def test_set_bot_status_running_clears_finished_at_index_and_emoji_dedup(tmp_pat
         assert "777001" in state.screen_premium_emojis("@st_bot")["s_emo"]
     finally:
         state.close()
+
+
+def test_button_db_id_matches_nullable_row_and_col(tmp_path):
+    state = State(tmp_path / "nullable_btn.db")
+    try:
+        state.register_bot("@btn_bot")
+        state._exec(
+            "INSERT INTO buttons (bot, screen_id, row, col, label, button_type) "
+            "VALUES ('@btn_bot', 's1', NULL, NULL, 'NullPos', 'callback')"
+        )
+        null_row = state._query_one(
+            "SELECT id FROM buttons WHERE bot='@btn_bot' AND label='NullPos'"
+        )
+        state._exec(
+            "INSERT INTO buttons (bot, screen_id, row, col, label, button_type) "
+            "VALUES ('@btn_bot', 's1', 0, 1, 'GridPos', 'callback')"
+        )
+        grid_row = state._query_one(
+            "SELECT id FROM buttons WHERE bot='@btn_bot' AND label='GridPos'"
+        )
+
+        assert null_row is not None and grid_row is not None
+        assert state.button_db_id("@btn_bot", "s1", None, None) == null_row["id"]
+        assert state.button_db_id("@btn_bot", "s1", 0, 1) == grid_row["id"]
+    finally:
+        state.close()

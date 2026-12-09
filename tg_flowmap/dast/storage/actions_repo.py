@@ -121,7 +121,7 @@ class ActionsRepository:
         col: int | None,
     ) -> int | None:
         btn_row = self._db.query_one(
-            "SELECT id FROM buttons WHERE bot=? AND screen_id=? AND row=? AND col=?",
+            "SELECT id FROM buttons WHERE bot=? AND screen_id=? AND row IS ? AND col IS ?",
             (bot, screen_id, row, col),
         )
         return btn_row["id"] if btn_row else None
