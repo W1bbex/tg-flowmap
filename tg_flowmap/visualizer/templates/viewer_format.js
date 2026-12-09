@@ -8,19 +8,6 @@ function escapeHtml(str) {
     .replace(/'/g, "&#039;");
 }
 
-const ICON_SYMBOLS = {
-  "power": "⚡", "screenshot": "📷", "sound": "🔊", "sound_mute": "🔇",
-  "screen": "🖥", "apps": "🎮", "game": "🎮", "gear": "⚙️", "cpu": "🧠",
-  "ram": "💾", "disk": "📁", "network": "🌐", "lock": "🔒", "light": "💡",
-  "music": "🎵", "telegram": "✈️", "chrome": "🌐", "terminal": "📟",
-  "pc": "💻", "user": "👤", "folder": "📁", "back": "↩", "refresh": "🔄",
-  "cross": "❌", "trash": "🗑", "pencil": "✏️", "search": "🔍", "play": "▶️",
-  "pause": "⏸️", "fwd10": "⏩", "back10": "⏪", "next": "⏭️", "prev": "⏮️",
-  "repeat": "🔁", "heart": "❤️", "headphones": "🎧", "dot": "·", "check": "✔️",
-  "clock": "🕒", "chart": "📊", "wifi": "📶", "battery": "🔋", "status_active": "🟢",
-  "status_inactive": "❌", "wave": "〰️"
-};
-
 function renderEmojiMarkup(dataUrl, altText) {
   const safeSrc = escapeHtml(dataUrl || "");
   if (safeSrc.startsWith("data:video/webm")) {
@@ -60,10 +47,9 @@ function formatMessageText(text) {
 }
 
 function getButtonColorClass(btn) {
-  if (btn.style) return `style-${btn.style.toLowerCase()}`;
-  const tLow = (btn.text || "").toLowerCase();
-  if (tLow.includes("питание") || tLow.includes("включить") || tLow.includes("разблокировать")) return "style-success";
-  if (tLow.includes("выключить") || tLow.includes("отмена") || tLow.includes("удалить")) return "style-danger";
-  if (tLow.includes("скриншот") || tLow.includes("программы") || tLow.includes("звук") || tLow.includes("настройки")) return "style-primary";
+  const s = btn && btn.style ? String(btn.style).trim().toLowerCase() : "";
+  if (s === "primary" || s === "success" || s === "danger") {
+    return `style-${s}`;
+  }
   return "";
 }

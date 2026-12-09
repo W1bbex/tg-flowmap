@@ -512,3 +512,118 @@ def test_xss_payload_escaped_in_html_output(tmp_path: Path):
         assert "&lt;img src=x onerror=alert(&quot;XSS&quot;)&gt;" in body_html
         assert 'href="javascript:' not in body_html
         assert '<a href="https://example.com" target="_blank" rel="noopener">ok</a>' in body_html
+
+
+def test_buttons_only_use_explicit_style_and_real_custom_emojis(tmp_path: Path):
+    bmap = BotMap(
+        nodes={
+            "cmd:/start": MessageNode(
+                id="cmd:/start",
+                title="Start",
+                keyboard=Keyboard(
+                    name="main_kb",
+                    rows=[
+                        [
+                            Button(text="Питание", callback_data="pwr"),
+                            Button(text="Скриншот", callback_data="shot"),
+                            Button(text="Param", callback_data="prm"),
+                            Button(text="Telegram", callback_data="tg", icon_custom_emoji_id="power"),
+                        ],
+                        [
+                            Button(
+                                text="Подтвердить",
+                                callback_data="ok",
+                                style="primary",
+                                icon_custom_emoji_id="5368324170671202286",
+                            ),
+                        ],
+                    ],
+                ),
+            ),
+        },
+        custom_emojis={"5368324170671202286": "data:image/png;base64,AA=="},
+    )
+
+    data = run_viewer_probe(
+        bmap,
+        tmp_path,
+        """
+        const card = nodeElements.get("cmd:/start");
+        const q = (txt) => card.querySelector(`[data-btn-text="${txt}"]`);
+        const pwr = q("Питание");
+        const shot = q("Скриншот");
+        const param = q("Param");
+        const tg = q("Telegram");
+        const ok = q("Подтвердить");
+        return {
+          pwrClass: pwr.className,
+          shotClass: shot.className,
+          paramHtml: param.innerHTML,
+          tgHtml: tg.innerHTML,
+          okClass: ok.className,
+          okHtml: ok.innerHTML,
+        };
+        """,
+    )
+
+    assert data["pwrClass"] == "tg-btn"
+    assert data["shotClass"] == "tg-btn"
+    assert data["paramHtml"] == "<span>Param</span>"
+    assert data["tgHtml"] == "<span>Telegram</span>"
+    assert "style-primary" in data["okClass"]
+    assert '<img class="tg-premium-emoji" src="data:image/png;base64,AA=="' in data["okHtml"]
+
+
+def test_utility_targets_do_not_hardcode_domain_callbacks(tmp_path: Path):
+    bmap = BotMap(
+        nodes={
+            "cmd:/start": MessageNode(
+                id="cmd:/start",
+                title="Start",
+                keyboard=Keyboard(
+                    name="menu_kb",
+                    rows=[
+                        [Button(text="Retry unlock", callback_data="flow_unlock_retry")],
+                        [Button(text="Close ws", callback_data="flow_workspace_cancel")],
+                        [Button(text="Noop", callback_data="noop")],
+                        [Button(text="S1", callback_data="s1")],
+                        [Button(text="S2", callback_data="s2")],
+                        [Button(text="S3", callback_data="s3")],
+                    ],
+                ),
+            ),
+            "cb:flow_unlock_retry": MessageNode(id="cb:flow_unlock_retry", title="Retry", node_type=""),
+            "cb:flow_workspace_cancel": MessageNode(id="cb:flow_workspace_cancel", title="CancelWS", node_type=""),
+            "cb:noop": MessageNode(id="cb:noop", title="Noop", node_type=""),
+            "cb:s1": MessageNode(id="cb:s1", title="S1"),
+            "cb:s2": MessageNode(id="cb:s2", title="S2"),
+            "cb:s3": MessageNode(id="cb:s3", title="S3"),
+            "cb:shared_cancel": MessageNode(id="cb:shared_cancel", title="SharedCancel", node_type=""),
+        },
+        edges=[
+            Edge(from_node_id="cmd:/start", to_node_id="cb:flow_unlock_retry", button_text="Retry unlock", callback_data="flow_unlock_retry"),
+            Edge(from_node_id="cmd:/start", to_node_id="cb:flow_workspace_cancel", button_text="Close ws", callback_data="flow_workspace_cancel"),
+            Edge(from_node_id="cmd:/start", to_node_id="cb:noop", button_text="Noop", callback_data="noop"),
+            Edge(from_node_id="cb:s1", to_node_id="cb:shared_cancel", button_text="Отмена", callback_data="shared_cancel"),
+            Edge(from_node_id="cb:s2", to_node_id="cb:shared_cancel", button_text="Cancel", callback_data="shared_cancel"),
+            Edge(from_node_id="cb:s3", to_node_id="cb:shared_cancel", button_text="Закрыть", callback_data="shared_cancel"),
+        ],
+    )
+
+    data = run_viewer_probe(
+        bmap,
+        tmp_path,
+        """
+        return {
+          unlockType: nodeElements.get("cb:flow_unlock_retry").dataset.nodeType,
+          wsType: nodeElements.get("cb:flow_workspace_cancel").dataset.nodeType,
+          noopType: nodeElements.get("cb:noop").dataset.nodeType,
+          sharedCancelType: nodeElements.get("cb:shared_cancel").dataset.nodeType,
+        };
+        """,
+    )
+
+    assert data["unlockType"] != "popup"
+    assert data["wsType"] != "popup"
+    assert data["noopType"] == "popup"
+    assert data["sharedCancelType"] == "popup"

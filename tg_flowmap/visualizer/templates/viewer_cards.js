@@ -155,13 +155,6 @@
             const customEmojiUrl = (rawData.custom_emojis && btn.icon_custom_emoji_id && rawData.custom_emojis[btn.icon_custom_emoji_id]);
             if (customEmojiUrl) {
               iconHtml = renderEmojiMarkup(customEmojiUrl, "icon");
-            } else if (btn.icon_custom_emoji_id && ICON_SYMBOLS[btn.icon_custom_emoji_id]) {
-              iconHtml = `<span>${ICON_SYMBOLS[btn.icon_custom_emoji_id]} </span>`;
-            } else {
-              const tLow = (btn.text || "").toLowerCase();
-              for (const [k, sym] of Object.entries(ICON_SYMBOLS)) {
-                if (tLow.includes(k)) { iconHtml = `<span>${sym} </span>`; break; }
-              }
             }
 
             btnEl.innerHTML = `<span>${iconHtml}${escapeHtml(btn.text)}</span>`;

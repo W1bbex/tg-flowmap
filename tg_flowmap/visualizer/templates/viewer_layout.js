@@ -11,10 +11,7 @@
     // UTILITY / SYSTEM TARGETS DEFINITION
     // ==========================================
     const UTILITY_TARGETS = new Set([
-      "cb:flow_unlock_retry",
-      "cb:flow_unlock_cancel",
-      "cb:noop",
-      "cb:flow_workspace_cancel"
+      "cb:noop"
     ]);
 
     // Automatically detect utility callback targets (pure retry/cancel/close handlers)
