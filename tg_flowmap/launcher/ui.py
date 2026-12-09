@@ -89,7 +89,7 @@ def setup_console_utf8() -> None:
         err_reconfigure = getattr(sys.stderr, "reconfigure", None)
         if callable(err_reconfigure):
             err_reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
+    except (AttributeError, OSError, ValueError):
         pass
 
 
@@ -172,5 +172,5 @@ def wait_for_exit() -> None:
         return
     try:
         input("\nНажмите Enter для завершения...")
-    except (KeyboardInterrupt, EOFError, Exception):
+    except (KeyboardInterrupt, EOFError, OSError):
         pass
