@@ -1,12 +1,110 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 from tg_flowmap.dast.models import ButtonRef, CallbackResult
 from tg_flowmap.dast.screen_identity import normalize_text, stable_action_id
 from tg_flowmap.dast.storage.db import Database, utcnow
 from tg_flowmap.dast.storage.screens_repo import upsert_emoji_in_tx
 from tg_flowmap.dast.tl_serial import clean
+
+
+def _style_params(b: ButtonRef) -> tuple[int, int, int, str | None, int]:
+    return (
+        int(b.style_bg_primary),
+        int(b.style_bg_success),
+        int(b.style_bg_danger),
+        b.style_icon_id,
+        int(b.requires_password),
+    )
+
+
+def _row_to_button_ref(r: sqlite3.Row) -> ButtonRef:
+    return ButtonRef(
+        row=r["row"],
+        col=r["col"],
+        label=r["label"] or "",
+        button_type=r["button_type"] or "other",
+        callback_data=bytes(r["callback_data"]) if r["callback_data"] else None,
+        url=r["url"],
+        custom_emoji_id=r["custom_emoji_id"],
+        message_id=r["message_id"],
+        blocked_reason=r["blocked_reason"],
+        db_id=r["id"],
+        button_fp=r["button_fp"],
+        style_bg_primary=bool(r["style_bg_primary"]),
+        style_bg_success=bool(r["style_bg_success"]),
+        style_bg_danger=bool(r["style_bg_danger"]),
+        style_icon_id=r["style_icon_id"],
+        requires_password=bool(r["style_requires_password"]),
+    )
+
+
+def _upsert_stable_action_in_tx(
+    conn: sqlite3.Connection,
+    bot: str,
+    screen_id: str,
+    b: ButtonRef,
+    ts: str,
+) -> str:
+    act_id = stable_action_id(
+        source_screen_id=screen_id,
+        row=b.row,
+        col=b.col,
+        label=b.label,
+        button_type=b.button_type,
+        style_icon_id=b.style_icon_id,
+        requires_password=b.requires_password,
+        url=b.url,
+    )
+    label_norm = normalize_text(b.label)
+    p_prim, p_succ, p_dang, icon_id, req_pw = _style_params(b)
+    conn.execute(
+        """
+        INSERT INTO stable_actions(
+            bot, action_id, source_screen_id, row, col, label, label_norm,
+            button_type, style_bg_primary, style_bg_success, style_bg_danger,
+            style_icon_id, style_requires_password, url, blocked_reason,
+            explored, created_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)
+        ON CONFLICT(bot, source_screen_id, row, col, label_norm, button_type)
+        DO UPDATE SET
+            url=excluded.url,
+            blocked_reason=excluded.blocked_reason,
+            style_icon_id=excluded.style_icon_id,
+            style_bg_primary=excluded.style_bg_primary,
+            style_bg_success=excluded.style_bg_success,
+            style_bg_danger=excluded.style_bg_danger,
+            style_requires_password=excluded.style_requires_password
+        """,
+        (
+            bot,
+            act_id,
+            screen_id,
+            b.row,
+            b.col,
+            b.label,
+            label_norm,
+            b.button_type,
+            p_prim,
+            p_succ,
+            p_dang,
+            icon_id,
+            req_pw,
+            b.url,
+            b.blocked_reason,
+            ts,
+        ),
+    )
+    existing_act = conn.execute(
+        "SELECT action_id FROM stable_actions "
+        "WHERE bot=? AND source_screen_id=? AND row=? AND col=? AND label_norm=? AND button_type=?",
+        (bot, screen_id, b.row, b.col, label_norm, b.button_type),
+    ).fetchone()
+    effective_act_id = existing_act["action_id"] if existing_act else act_id
+    b.button_fp = effective_act_id
+    return effective_act_id
 
 
 class ActionsRepository:
@@ -63,11 +161,7 @@ class ActionsRepository:
                         fp,
                         b.blocked_reason,
                         ts,
-                        int(b.style_bg_primary),
-                        int(b.style_bg_success),
-                        int(b.style_bg_danger),
-                        b.style_icon_id,
-                        int(b.requires_password),
+                        *_style_params(b),
                     ),
                 )
                 b.db_id = cur.lastrowid
@@ -79,27 +173,7 @@ class ActionsRepository:
             "SELECT * FROM buttons WHERE bot=? AND screen_id=? ORDER BY row, col",
             (bot, screen_id),
         )
-        return [
-            ButtonRef(
-                row=r["row"],
-                col=r["col"],
-                label=r["label"] or "",
-                button_type=r["button_type"] or "other",
-                callback_data=bytes(r["callback_data"]) if r["callback_data"] else None,
-                url=r["url"],
-                custom_emoji_id=r["custom_emoji_id"],
-                message_id=r["message_id"],
-                blocked_reason=r["blocked_reason"],
-                db_id=r["id"],
-                button_fp=r["button_fp"],
-                style_bg_primary=bool(r["style_bg_primary"]),
-                style_bg_success=bool(r["style_bg_success"]),
-                style_bg_danger=bool(r["style_bg_danger"]),
-                style_icon_id=r["style_icon_id"],
-                requires_password=bool(r["style_requires_password"]),
-            )
-            for r in rows
-        ]
+        return [_row_to_button_ref(r) for r in rows]
 
     def buttons_all(self, bot: str) -> list[dict]:
         return [
@@ -118,63 +192,7 @@ class ActionsRepository:
         ts = utcnow()
         with self._db.transaction() as conn:
             for b in buttons:
-                act_id = stable_action_id(
-                    source_screen_id=screen_id,
-                    row=b.row,
-                    col=b.col,
-                    label=b.label,
-                    button_type=b.button_type,
-                    style_icon_id=b.style_icon_id,
-                    requires_password=b.requires_password,
-                    url=b.url,
-                )
-                b.button_fp = act_id
-
-                conn.execute(
-                    """
-                    INSERT INTO stable_actions(
-                        bot, action_id, source_screen_id, row, col, label, label_norm,
-                        button_type, style_bg_primary, style_bg_success, style_bg_danger,
-                        style_icon_id, style_requires_password, url, blocked_reason,
-                        explored, created_at
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)
-                    ON CONFLICT(bot, source_screen_id, row, col, label_norm, button_type)
-                    DO UPDATE SET
-                        url=excluded.url,
-                        blocked_reason=excluded.blocked_reason,
-                        style_icon_id=excluded.style_icon_id,
-                        style_bg_primary=excluded.style_bg_primary,
-                        style_bg_success=excluded.style_bg_success,
-                        style_bg_danger=excluded.style_bg_danger,
-                        style_requires_password=excluded.style_requires_password
-                    """,
-                    (
-                        bot,
-                        act_id,
-                        screen_id,
-                        b.row,
-                        b.col,
-                        b.label,
-                        normalize_text(b.label),
-                        b.button_type,
-                        int(b.style_bg_primary),
-                        int(b.style_bg_success),
-                        int(b.style_bg_danger),
-                        b.style_icon_id,
-                        int(b.requires_password),
-                        b.url,
-                        b.blocked_reason,
-                        ts,
-                    ),
-                )
-                existing_act = conn.execute(
-                    "SELECT action_id FROM stable_actions "
-                    "WHERE bot=? AND source_screen_id=? AND row=? AND col=? AND label_norm=? AND button_type=?",
-                    (bot, screen_id, b.row, b.col, normalize_text(b.label), b.button_type),
-                ).fetchone()
-                effective_act_id = existing_act["action_id"] if existing_act else act_id
-                b.button_fp = effective_act_id
-
+                effective_act_id = _upsert_stable_action_in_tx(conn, bot, screen_id, b, ts)
                 cur = conn.execute(
                     """
                     INSERT INTO button_instances(
@@ -198,11 +216,7 @@ class ActionsRepository:
                         b.url,
                         b.custom_emoji_id,
                         b.blocked_reason,
-                        int(b.style_bg_primary),
-                        int(b.style_bg_success),
-                        int(b.style_bg_danger),
-                        b.style_icon_id,
-                        int(b.requires_password),
+                        *_style_params(b),
                         ts,
                     ),
                 )

@@ -283,10 +283,7 @@ class ScreensRepository:
         )
         if not rows:
             return None
-        r = dict(rows[0])
-        r["entities"] = [dict(e) for e in self._db.query("SELECT * FROM entities WHERE message_rowid=?", (r["id"],))]
-        r["media"] = [dict(m) for m in self._db.query("SELECT * FROM media WHERE message_rowid=?", (r["id"],))]
-        return r
+        return self._attach_entities_and_media([dict(rows[0])])[0]
 
     def screen_texts_map(self, bot: str) -> dict[str, str]:
         out: dict[str, str] = {}

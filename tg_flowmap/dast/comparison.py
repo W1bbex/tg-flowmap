@@ -88,19 +88,7 @@ def collect_bot_stats(cfg: Config, state: State, bot: str) -> dict:
     }
 
 
-def build_comparison_md(stats: list[dict]) -> str:
-    """Formats comparative heuristic Markdown report from aggregated per-bot stats."""
-    lines: list[str] = [
-        "# Сравнение ботов (эвристический анализ)",
-        "",
-        "> Выводы построены на ключевых словах, regex цен, статистике "
-        "переходов и заблокированным кнопкам — это эвристики, не гарантии.",
-        "",
-    ]
-    if not stats:
-        lines.append("Нет данных: сначала выполните обход.")
-        return "\n".join(lines)
-
+def _append_facts_section(lines: list[str], stats: list[dict]) -> None:
     lines.extend([
         "## Факты (собранные данные)",
         "",
@@ -113,6 +101,9 @@ def build_comparison_md(stats: list[dict]) -> str:
             f"| {s['product_screens']} | {s['photo_product_screens']} "
             f"| {s['max_depth']} | {s['timeouts_errors']} |"
         )
+
+
+def _append_efficiency_section(lines: list[str], stats: list[dict]) -> None:
     lines.extend([
         "",
         "## Эффективность Graph-First планировщика",
@@ -131,7 +122,9 @@ def build_comparison_md(stats: list[dict]) -> str:
         lines.append(f"| {s['bot']} | {act} | {st} | {rst} | {lr} | {av} | ~{sav} |")
     lines.append("")
 
-    section_counter: Counter = Counter()
+
+def _append_root_sections(lines: list[str], stats: list[dict]) -> Counter[str]:
+    section_counter: Counter[str] = Counter()
     for s in stats:
         bot_sections = {
             sec for label in s["root_sections"] if (sec := _classify_section(label))
@@ -146,7 +139,10 @@ def build_comparison_md(stats: list[dict]) -> str:
     else:
         lines.append("- Разделы не распознаны по словарю (см. отчёты по ботам)")
     lines.append("")
+    return section_counter
 
+
+def _append_structure_and_cards(lines: list[str], stats: list[dict]) -> None:
     lines.extend(["## Типовая структура каталога (эвристика по глубине)", ""])
     for s in stats:
         edit = s["result_counts"].get("edit", 0)
@@ -162,6 +158,9 @@ def build_comparison_md(stats: list[dict]) -> str:
     for s in stats:
         prices = ", ".join(s["price_examples"][:6]) if s["price_examples"] else "не найдены"
         lines.append(f"- **{s['bot']}**: примеры цен: {prices}; экранов с «нет в наличии»: {s['no_stock_hits']}")
+
+
+def _append_checkout_and_results(lines: list[str], stats: list[dict]) -> None:
     lines.extend([
         "",
         "## Зона checkout",
@@ -193,6 +192,13 @@ def build_comparison_md(stats: list[dict]) -> str:
             f"answer_only (callback без смены экрана)={rc.get('answer_only', 0)}, "
             f"timeout={rc.get('timeout', 0)}, error={rc.get('error', 0)}"
         )
+
+
+def _append_observations_and_recommendations(
+    lines: list[str],
+    stats: list[dict],
+    section_counter: Counter[str],
+) -> None:
     lines.extend(["", "## Наблюдения (эвристики)", ""])
     ranked = sorted(stats, key=lambda s: (-s["screens"], s["timeouts_errors"]))
     if ranked:
@@ -234,6 +240,27 @@ def build_comparison_md(stats: list[dict]) -> str:
     lines.append("4. Кнопка «Назад» на каждом экране каталога; возврат в главное меню не глубже 2 нажатий.")
     lines.append("5. Отсутствие товара показывать прямо в карточке («нет в наличии» + скрыть кнопку покупки), не отдельным тупиком.")
     lines.extend(["", "_Сформировано автоматически; проверьте выводы по report.md каждого бота._"])
+
+
+def build_comparison_md(stats: list[dict]) -> str:
+    """Formats comparative heuristic Markdown report from aggregated per-bot stats."""
+    lines: list[str] = [
+        "# Сравнение ботов (эвристический анализ)",
+        "",
+        "> Выводы построены на ключевых словах, regex цен, статистике "
+        "переходов и заблокированным кнопкам — это эвристики, не гарантии.",
+        "",
+    ]
+    if not stats:
+        lines.append("Нет данных: сначала выполните обход.")
+        return "\n".join(lines)
+
+    _append_facts_section(lines, stats)
+    _append_efficiency_section(lines, stats)
+    section_counter = _append_root_sections(lines, stats)
+    _append_structure_and_cards(lines, stats)
+    _append_checkout_and_results(lines, stats)
+    _append_observations_and_recommendations(lines, stats, section_counter)
     return "\n".join(lines)
 
 
