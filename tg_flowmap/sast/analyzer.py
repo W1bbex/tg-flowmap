@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from tg_flowmap.core.models import BotMap, Button, Edge, Issue, Keyboard, MessageNode
+from tg_flowmap.sast.decorator_filters import match_callback_regex
 from tg_flowmap.sast.linter import (
     ROOT_NODE_IDS,
     compute_map_stats,
@@ -216,40 +217,40 @@ class GraphAnalyzer:
                 or any(cb_low.endswith(s) for s in ("_close", "_cancel", "_back", "_exit", "_no"))
                 or "cancel" in cb_low
             )
-            target_node_id, status = self._resolve_target(cb)
-            if (
-                is_back
-                and base_node_id not in ("cb:menu", "cmd:/start", "cb:start")
-                and target_node_id is not None
-                and target_node_id in self.nodes
-            ):
-                has_back_button = True
-            self.edges.append(
-                Edge(
-                    from_node_id=node_id,
-                    to_node_id=target_node_id,
-                    button_text=btn.text,
-                    callback_data=cb,
-                    is_back=is_back,
-                    status=status,
-                )
-            )
-            if status == "dead_end":
-                btn_source = (
-                    node.keyboard.source_file
-                    if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
-                    else node.source_file
-                )
-                self.issues.append(
-                    Issue(
-                        severity="error",
-                        issue_type="dead_end",
-                        message=f"Кнопка '{btn.text}' ведёт на коллбек '{cb}', для которого нет обработчика в коде!",
-                        node_id=node_id,
-                        source_file=btn_source,
-                        line_number=btn.line_number or node.line_number,
+            for target_node_id, status in self._resolve_targets(cb):
+                if (
+                    is_back
+                    and base_node_id not in ("cb:menu", "cmd:/start", "cb:start")
+                    and target_node_id is not None
+                    and target_node_id in self.nodes
+                ):
+                    has_back_button = True
+                self.edges.append(
+                    Edge(
+                        from_node_id=node_id,
+                        to_node_id=target_node_id,
+                        button_text=btn.text,
+                        callback_data=cb,
+                        is_back=is_back,
+                        status=status,
                     )
                 )
+                if status == "dead_end":
+                    btn_source = (
+                        node.keyboard.source_file
+                        if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
+                        else node.source_file
+                    )
+                    self.issues.append(
+                        Issue(
+                            severity="error",
+                            issue_type="dead_end",
+                            message=f"Кнопка '{btn.text}' ведёт на коллбек '{cb}', для которого нет обработчика в коде!",
+                            node_id=node_id,
+                            source_file=btn_source,
+                            line_number=btn.line_number or node.line_number,
+                        )
+                    )
 
         is_root_kb = False
         if getattr(node.keyboard, "name", None):
@@ -316,33 +317,45 @@ class GraphAnalyzer:
             stats=stats,
         )
 
-    def _resolve_target(self, cb: str) -> Tuple[str, str]:
+    def _resolve_targets(self, cb: str) -> List[Tuple[str, str]]:
         cb = str(cb) if cb is not None else ""
         exact_id = f"cb:{cb}"
         if exact_id in self.nodes:
-            return exact_id, "ok"
+            return [(exact_id, "ok")]
 
-        wildcard_target = None
+        wildcard_targets: List[str] = []
+        regex_targets: List[str] = []
         for node_id, node in self.nodes.items():
             is_callback = node_id.startswith("cb:")
             aliases = node.callback_aliases
             if aliases is None:
                 aliases = node.aliases if is_callback else []
             if cb in aliases:
-                return node_id, "ok"
+                return [(node_id, "ok")]
 
             patterns = (node_id[3:], *aliases) if is_callback else aliases
-            if wildcard_target is None and any(
+            if any(
                 len(pattern) > 1
                 and pattern.endswith("*")
                 and cb.startswith(pattern[:-1])
                 for pattern in patterns
             ):
-                wildcard_target = node_id
-        if wildcard_target is not None:
-            return wildcard_target, "dynamic"
+                wildcard_targets.append(node_id)
+            elif any(
+                pattern.startswith("re:")
+                and match_callback_regex(cb, pattern[3:])
+                for pattern in patterns
+            ):
+                regex_targets.append(node_id)
+        if wildcard_targets:
+            return [(nid, "dynamic") for nid in wildcard_targets]
+        if regex_targets:
+            return [(nid, "dynamic") for nid in regex_targets]
 
         if "$" in cb:
-            return f"dynamic:{cb}", "dynamic"
+            return [(f"dynamic:{cb}", "dynamic")]
 
-        return f"unresolved:{cb}", "dead_end"
+        return [(f"unresolved:{cb}", "dead_end")]
+
+    def _resolve_target(self, cb: str) -> Tuple[str, str]:
+        return self._resolve_targets(cb)[0]

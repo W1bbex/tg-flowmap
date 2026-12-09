@@ -8,6 +8,36 @@ from typing import Any, List, Optional, Sequence, Tuple
 from tg_flowmap.sast.evaluator import _ast_to_value
 
 _CALLBACK_VAR_NAMES = ("data", "call_data", "callback_data", "cb_data", "query_data")
+_DYNAMIC_CB_PLACEHOLDER_RE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*|\*")
+
+
+def match_callback_regex(cb: str, raw_regex: str) -> bool:
+    """Matches concrete or dynamic `$var`/`*` callback patterns against a callback regex."""
+    if not cb or not raw_regex or len(raw_regex) > 256:
+        return False
+    try:
+        compiled = re.compile(raw_regex)
+    except re.error:
+        return False
+    if "$" not in cb and "*" not in cb:
+        return compiled.search(cb) is not None
+    if not _DYNAMIC_CB_PLACEHOLDER_RE.sub("", cb).strip(":_-"):
+        return False
+    matches = list(_DYNAMIC_CB_PLACEHOLDER_RE.finditer(cb))
+    samples = ("1", "abc", "2026-01-01")
+    if len(matches) == 2:
+        m1, m2 = matches
+        for v1 in samples:
+            for v2 in samples:
+                candidate = cb[:m1.start()] + v1 + cb[m1.end():m2.start()] + v2 + cb[m2.end():]
+                if compiled.search(candidate) is not None:
+                    return True
+        return False
+    for sample in ("1", "123", "abc", "2026-01-01", "x_1"):
+        candidate = _DYNAMIC_CB_PLACEHOLDER_RE.sub(sample, cb)
+        if compiled.search(candidate) is not None:
+            return True
+    return False
 _TEXT_VAR_NAMES = (
     "text",
     "lower_text",
@@ -197,6 +227,12 @@ def _intersect_callback_specs(
                 elif pb.startswith(pa):
                     common_aliases = tuple(a for a in spec_b.extra_aliases if a.startswith(pa) or a in spec_a.extra_aliases)
                     cand = CallbackRouteSpec(pat_b, common_aliases)
+            elif pat_a.startswith("re:") and not pat_b.startswith("re:"):
+                if match_callback_regex(pat_b, pat_a[3:]):
+                    cand = CallbackRouteSpec(pat_b, spec_b.extra_aliases)
+            elif pat_b.startswith("re:") and not pat_a.startswith("re:"):
+                if match_callback_regex(pat_a, pat_b[3:]):
+                    cand = CallbackRouteSpec(pat_a, spec_a.extra_aliases)
             elif pat_a.endswith("*") and len(pat_a) > 1:
                 if pat_b.startswith(pat_a[:-1]) or pat_b in spec_a.extra_aliases:
                     cand = CallbackRouteSpec(pat_b, ())
@@ -329,6 +365,16 @@ def _eval_callback_filter_expr(expr: ast.AST, active_constants: dict[str, Any]) 
             if attr == "in_" and expr.args and classify_operand_source(expr.func.value) == "callback":
                 specs = [CallbackRouteSpec(item) for item in _iter_eval_strings(expr.args[0], active_constants)]
                 return _dedupe_callback_specs(specs) if specs else None
+            if attr == "regexp" and classify_operand_source(expr.func.value) == "callback":
+                pattern_nodes = list(expr.args[:1])
+                if not pattern_nodes:
+                    pattern_nodes = [kw.value for kw in expr.keywords if kw.arg == "pattern"]
+                specs = [
+                    CallbackRouteSpec(f"re:{item}")
+                    for p_node in pattern_nodes
+                    for item in _iter_eval_strings(p_node, active_constants)
+                ]
+                return _dedupe_callback_specs(specs) if specs else None
             if attr == "filter":
                 return _eval_callback_factory_filter(expr, active_constants)
 
@@ -372,6 +418,8 @@ def _extract_callback_decorator_routes(dec_str: str) -> List[str]:
         routes.append(m.group(1))
     for m in re.finditer(r'F\.data\.startswith\(\s*["\']([^"\']+)["\']', dec_str):
         routes.append(f"{m.group(1)}*")
+    for m in re.finditer(r'F\.data\.regexp\(\s*r?["\']([^"\']+)["\']', dec_str):
+        routes.append(f"re:{m.group(1)}")
     for m in re.finditer(r'F\.data\.in_\(\s*[\[\(\{]([^\]\)\}]+)[\]\)\}]\s*\)', dec_str):
         for item in re.finditer(r'["\']([\w:-]+)["\']', m.group(1)):
             routes.append(item.group(1))

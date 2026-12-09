@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from tg_flowmap.core.models import Button, Edge, Issue, Keyboard, MessageNode
+from tg_flowmap.sast.decorator_filters import match_callback_regex
 
 ROOT_NODE_IDS = ("cb:menu", "cmd:/start", "cb:start", "cmd:/menu")
 _SPA_ACTION_TOKENS = (
@@ -114,6 +115,8 @@ def _callback_matches_target(pcb: str, target: str) -> bool:
         return False
     if pcb == target:
         return True
+    if target.startswith("re:"):
+        return match_callback_regex(pcb, target[3:])
     target_prefix = target[:-1] if target.endswith("*") and len(target) > 1 else None
     if target_prefix is not None and pcb.startswith(target_prefix):
         return True

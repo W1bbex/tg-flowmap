@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from tg_flowmap.cli import run_analysis
 
@@ -208,4 +209,51 @@ def test_duplicate_root_node_does_not_emit_missing_back() -> None:
     bot_map = GraphAnalyzer(nodes, {"main_kb": kb}).build_map()
     missing_back_ids = {i.node_id for i in bot_map.issues if i.issue_type == "missing_back"}
     assert "cmd:/start#2" not in missing_back_ids
+
+
+def test_f_data_regexp_matches_fstring_callbacks_without_dead_end(tmp_path: Path) -> None:
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+    from tg_flowmap.sast.parser import AstParser
+
+    bot_file = tmp_path / "regexp_bot.py"
+    bot_file.write_text(
+        '''
+from aiogram import Router, F
+from aiogram.filters import Command
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+router = Router()
+
+def bookings_kb(bid: int, menu_target: str):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Отменить запись", callback_data=f"client_cancel:{bid}")],
+        [InlineKeyboardButton(text="Отменить сегодня", callback_data=f"admin_cancel:{bid}:today")],
+    ])
+
+@router.message(Command("start"))
+async def start_cmd(message):
+    await message.answer("Записи", reply_markup=bookings_kb(1, "start"))
+
+@router.callback_query(F.data.regexp(r"^client_cancel:\\d+$"))
+async def on_client_cancel(call):
+    await call.answer("Отменено")
+
+@router.callback_query(F.data.regexp(r"^admin_cancel:\\d+:today$"))
+async def on_admin_cancel(call):
+    await call.answer("Удалено")
+''',
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+
+    dead_ends = [i for i in bmap.issues if i.issue_type == "dead_end"]
+    dangling = [i for i in bmap.issues if i.issue_type == "dangling_handler"]
+    assert dead_ends == []
+    assert dangling == []
+    edges_from_start = [(e.to_node_id, e.status) for e in bmap.edges if e.from_node_id == "cmd:/start"]
+    assert ("cb:re:^client_cancel:\\d+$", "dynamic") in edges_from_start
+    assert ("cb:re:^admin_cancel:\\d+:today$", "dynamic") in edges_from_start
 
