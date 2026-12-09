@@ -448,3 +448,67 @@ def test_viewer_css_defines_dimmed_edge_and_wrapping_header(tmp_path: Path):
     header_rule = base_css.split("header {", 1)[1].split("}", 1)[0]
     assert "flex-wrap: wrap" in header_rule
     assert "min-height: 48px" in header_rule
+
+
+def test_html_visualizer_escapes_html_script_breakout(tmp_path: Path):
+    node = MessageNode(id="cmd:/start", title="<!-- <script>alert(1)</script> & test")
+    bmap = BotMap(nodes={"cmd:/start": node})
+    out = tmp_path / "map.html"
+    HtmlVisualizer(bmap).render(out)
+    html_text = out.read_text(encoding="utf-8")
+    assert "\\u003cscript\\u003e" in html_text
+    assert "\\u0026" in html_text
+
+
+def test_html_script_tag_escaping(tmp_path: Path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    nodes = {
+        "cb:test": MessageNode(
+            id="cb:test",
+            title="XSS Test </script><script>alert(1)</script>",
+            text_template="Dangerous content: </script><!-- test -->",
+        )
+    }
+    bot_map = GraphAnalyzer(nodes, {}).build_map()
+    out_html = tmp_path / "script_escape.html"
+    HtmlVisualizer(bot_map).render(out_html)
+    content = out_html.read_text(encoding="utf-8")
+    assert "\\u003c/script\\u003e" in content
+    assert "Dangerous content: </script>" not in content
+
+
+def test_xss_payload_escaped_in_html_output(tmp_path: Path):
+    nodes = {
+        "cmd:/xss": MessageNode(
+            id="cmd:/xss",
+            title="<script>alert(1)</script>",
+            text_template='<img src=x onerror=alert("XSS")> <a href="javascript:alert(2)">bad</a> <a href="https://example.com">ok</a>',
+        )
+    }
+    bot_map = BotMap(nodes=nodes, edges=[], issues=[], stats={})
+    p = tmp_path / "map.html"
+    HtmlVisualizer(bot_map).render(p)
+    content = p.read_text(encoding="utf-8")
+    assert "<script>alert(1)</script>" not in content
+    assert '<img src=x onerror=alert("XSS")>' not in content
+
+    node_bin = shutil.which("node")
+    if node_bin is not None:
+        cfg_file = tmp_path / "cfg.json"
+        cfg_file.write_text(
+            json.dumps({"probe": 'return { bodyHtml: nodeElements.get("cmd:/xss").innerHTML };'}),
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node_bin, str(HARNESS_PATH), str(p), str(cfg_file)],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        assert proc.returncode == 0, proc.stderr
+        body_html = json.loads(proc.stdout)["bodyHtml"]
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body_html
+        assert "&lt;img src=x onerror=alert(&quot;XSS&quot;)&gt;" in body_html
+        assert 'href="javascript:' not in body_html
+        assert '<a href="https://example.com" target="_blank" rel="noopener">ok</a>' in body_html

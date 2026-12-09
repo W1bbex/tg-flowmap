@@ -211,3 +211,59 @@ def test_evaluator_subscript_dict_and_list():
     result_list = evaluate_ast_node(tree_list.body[0].value, local_vars=local_vars_list)
     assert result_list == "forward"
 
+
+def test_evaluator_int_and_float_return_none_on_invalid_literal():
+    assert evaluate_ast_node(ast.parse('int("abc")').body[0].value, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('float("xyz")').body[0].value, {}, {}) is None
+
+
+def test_ast_evaluator_preserves_regular_lists_and_numbers():
+    list_expr = ast.parse("[1, 2, 3]", mode="eval").body
+    assert evaluate_ast_node(list_expr, {}) == [1, 2, 3]
+
+    int_expr = ast.parse("int('42')", mode="eval").body
+    num_res = evaluate_ast_node(int_expr, {})
+    assert num_res == 42
+    assert isinstance(num_res, int)
+
+
+def test_evaluator_bounds_string_multiplication_and_concatenation():
+    from tg_flowmap.sast.evaluator import MAX_EVAL_STRING_LENGTH
+
+    assert evaluate_ast_node(ast.parse('"ab" * 3', mode="eval").body, {}, {}) == "ababab"
+    assert evaluate_ast_node(ast.parse('3 * "ab"', mode="eval").body, {}, {}) == "ababab"
+    assert evaluate_ast_node(ast.parse('"ab" * 0', mode="eval").body, {}, {}) == ""
+    assert evaluate_ast_node(ast.parse('"a" * 10**9', mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('10**9 * "a"', mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('"x" * True', mode="eval").body, {}, {}) is None
+
+    big_literal = ast.Constant("x" * (MAX_EVAL_STRING_LENGTH // 2 + 1))
+    add_node = ast.BinOp(left=big_literal, op=ast.Add(), right=big_literal)
+    assert evaluate_ast_node(add_node, {}, {}) is None
+
+
+def test_evaluator_bounds_fstring_format_spec_and_total_length():
+    assert evaluate_ast_node(ast.parse('f"{42:04d}"', mode="eval").body, {}, {}) == "0042"
+    assert evaluate_ast_node(ast.parse('f"{1:1000000}"', mode="eval").body, {}, {}) is None
+
+    combined_fstr = ast.parse('f"{\'a\' * 3000}{\'b\' * 3000}"', mode="eval").body
+    assert evaluate_ast_node(combined_fstr, {}, {}) is None
+
+
+def test_evaluator_handles_oversized_int_str_conversion_safely():
+    import sys
+
+    huge = 10**5000
+    dict_node = ast.Dict(keys=[ast.Constant(huge)], values=[ast.Constant("v")])
+    res_dict = evaluate_ast_node(dict_node, {}, {})
+    if hasattr(sys, "set_int_max_str_digits"):
+        assert res_dict == {}
+    else:
+        assert isinstance(res_dict, dict)
+
+    sub_node = ast.Subscript(value=ast.Dict(keys=[ast.Constant("k")], values=[ast.Constant("v")]), slice=ast.Constant(huge))
+    assert evaluate_ast_node(sub_node, {}, {}) is None
+
+    fstr_node = ast.JoinedStr(values=[ast.Constant(huge)])
+    assert evaluate_ast_node(fstr_node, {}, {}) is None
+

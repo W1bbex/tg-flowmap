@@ -357,3 +357,66 @@ def test_build_sast_markdown_report_renders_buttons_and_issues(tmp_path: Path):
     assert "[DEAD_END]" in md
 
 
+def test_sast_output_stem_prevents_silent_cross_project_overwrite(tmp_path: Path):
+    import sys
+    from unittest.mock import patch
+    import pytest
+    from tg_flowmap.cli import main as cli_main
+
+    proj_a = tmp_path / "project_a"
+    proj_b = tmp_path / "project_b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    bot_a = proj_a / "bot.py"
+    bot_b = proj_b / "bot.py"
+    bot_a.write_text('@dp.message(Command("start"))\nasync def a(m): await m.answer("AlphaBot")\n', encoding="utf-8")
+    bot_b.write_text('@dp.message(Command("start"))\nasync def b(m): await m.answer("BetaBot")\n', encoding="utf-8")
+
+    out_dir = tmp_path / "reports"
+    with patch.object(sys, "argv", ["tg-flowmap", "sast", str(bot_a), "-o", str(out_dir)]):
+        with pytest.raises(SystemExit) as exc_a:
+            cli_main()
+        assert exc_a.value.code == 0
+
+    with patch.object(sys, "argv", ["tg-flowmap", "sast", str(bot_b), "-o", str(out_dir)]):
+        with pytest.raises(SystemExit) as exc_b:
+            cli_main()
+        assert exc_b.value.code == 0
+
+    assert (out_dir / "bot_report.md").is_file()
+    assert (out_dir / "project_b_bot_report.md").is_file()
+    assert "AlphaBot" in (out_dir / "bot_data.json").read_text(encoding="utf-8")
+    assert "BetaBot" in (out_dir / "project_b_bot_data.json").read_text(encoding="utf-8")
+
+    bot_a.write_text('@dp.message(Command("start"))\nasync def a(m): await m.answer("AlphaUpdated")\n', encoding="utf-8")
+    with patch.object(sys, "argv", ["tg-flowmap", "sast", str(bot_a), "-o", str(out_dir)]):
+        with pytest.raises(SystemExit) as exc_a2:
+            cli_main()
+        assert exc_a2.value.code == 0
+
+    assert "AlphaUpdated" in (out_dir / "bot_data.json").read_text(encoding="utf-8")
+    assert len(list(out_dir.glob("*_report.md"))) == 2
+
+
+def test_strict_mode_fails_on_any_error_severity(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+
+    bot_file = tmp_path / "strict_bad_bot.py"
+    bot_file.write_text(
+        '''
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+def bad_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Too Long", callback_data="a" * 70)]
+    ])
+
+@dp.message(Command("start"))
+async def start_cmd(message):
+    await message.answer("Hello", reply_markup=bad_kb())
+''',
+        encoding="utf-8",
+    )
+    assert run_analysis(bot_file, strict=True) == 1
+
+
