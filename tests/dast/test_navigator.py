@@ -261,3 +261,90 @@ def test_navigator_press_button_covers_blocked_callback_reply_unsupported_and_er
     finally:
         writer.close()
         state.close()
+
+
+def _make_navigator_with_blocked_button(cfg, state, tmp_path):
+    from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
+    from tg_flowmap.dast.ratelimit import FloodGate
+    from tg_flowmap.dast.navigator import Navigator
+
+    writer = TimelineWriter(tmp_path / "nav_guard.jsonl")
+    logger = ActionLogger(state, writer)
+
+    class PerBot:
+        async def wait(self):
+            return None
+
+    class Glob:
+        async def acquire(self):
+            return None
+
+    class Router(EventRouter):
+        async def wait_result(self, timeout, stabilization):
+            return None, []
+
+    class Client:
+        async def send_message(self, *a, **k):
+            raise AssertionError("blocked button must not be pressed")
+
+    nav = Navigator(Client(), "@fake_bot", "chat", Router(), cfg, state, logger, PerBot(), Glob(), FloodGate())
+    return nav, writer
+
+
+def test_navigator_refuses_blocked_button(cfg, state, tmp_path):
+    blocked = ButtonRef(
+        row=0, col=0, label="Buy", button_type="callback", callback_data=b"buy", blocked_reason="danger_word:buy"
+    )
+
+    async def scenario():
+        nav, writer = _make_navigator_with_blocked_button(cfg, state, tmp_path)
+        outcome = await nav.press_button(blocked, 1)
+        writer.close()
+        return outcome
+
+    outcome = asyncio.run(scenario())
+    assert outcome.kind == "error"
+    assert "blocked" in (outcome.error or "")
+
+
+def test_navigator_refuses_requires_password_button(cfg, state, tmp_path):
+    btn = ButtonRef(row=0, col=0, label="Confirm", button_type="callback", callback_data=b"x", requires_password=True)
+
+    async def scenario():
+        nav, writer = _make_navigator_with_blocked_button(cfg, state, tmp_path)
+        outcome = await nav.press_button(btn, 1)
+        writer.close()
+        return outcome
+
+    outcome = asyncio.run(scenario())
+    assert outcome.kind == "error"
+    assert "requires_password" in (outcome.error or "")
+
+
+def test_event_router_wait_result_multiple_extras_contract():
+    """EventRouter.wait_result() returns extras as `(kind, msg)` tuples."""
+    from conftest import FakeMessage
+
+    async def scenario():
+        router = EventRouter()
+        m1 = FakeMessage(101, "Primary", out=False)
+        m2 = FakeMessage(102, "Extra 1", out=False)
+        m3 = FakeMessage(103, "Extra 2 edited", out=False)
+
+        router.feed("new", m1)
+        router.feed("new", m2)
+        router.feed("edit", m3)
+
+        return await router.wait_result(timeout=1.0, stabilization=0.05)
+
+    primary, extras = asyncio.run(scenario())
+    assert primary is not None
+    assert primary[0] == "new" and primary[1].id == 101
+    assert len(extras) == 2
+    assert extras[0][0] == "new" and extras[0][1].id == 102
+    assert extras[1][0] == "edit" and extras[1][1].id == 103
+    for item in extras:
+        assert isinstance(item, tuple)
+        assert len(item) == 2
+        assert isinstance(item[0], str)
+        assert hasattr(item[1], "id")

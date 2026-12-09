@@ -162,3 +162,58 @@ def test_failed_migration_rolls_back_schema_and_can_retry(legacy_db, monkeypatch
 
     _initialize_db(legacy_db)
     _assert_migrated(legacy_db)
+
+
+def test_idempotent_migration_adds_style_columns(tmp_path):
+    """Verifies legacy DB migration adds button style columns idempotently."""
+    from tg_flowmap.dast.state import State
+
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "CREATE TABLE buttons(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT, "
+        "screen_id TEXT, message_rowid INTEGER, message_id INTEGER, row INTEGER, "
+        "col INTEGER, label TEXT, button_type TEXT, callback_data BLOB, "
+        "callback_b64 TEXT, callback_hex TEXT, url TEXT, custom_emoji_id TEXT, "
+        "button_fp TEXT, blocked_reason TEXT, created_at TEXT)"
+    )
+    conn.execute("INSERT INTO buttons(bot, screen_id, label, button_type) VALUES('b','s','Old button','callback')")
+    conn.commit()
+    conn.close()
+
+    state = State(db)
+    try:
+        row = state._query_one("SELECT * FROM buttons WHERE label='Old button'")
+        assert row["label"] == "Old button"
+        assert row["style_bg_primary"] == 0
+        assert row["style_requires_password"] == 0
+        state.close()
+        state2 = State(db)
+        try:
+            row2 = state2._query_one("SELECT * FROM buttons WHERE label='Old button'")
+            assert row2["label"] == "Old button"
+        finally:
+            state2.close()
+    finally:
+        try:
+            state.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def test_idempotent_migration_preserves_old_data(tmp_path):
+    """Migrating a minimal legacy database preserves existing bot rows."""
+    from tg_flowmap.dast.state import State
+
+    db_file = tmp_path / "old_schema.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute("CREATE TABLE bots (username TEXT PRIMARY KEY, status TEXT)")
+    conn.execute("INSERT INTO bots VALUES ('@legacy_bot', 'done')")
+    conn.commit()
+    conn.close()
+
+    state = State(db_file)
+    assert state.bot_info("@legacy_bot")["status"] == "done"
+    state._migrate()
+    assert state.bot_info("@legacy_bot")["status"] == "done"
+    state.close()

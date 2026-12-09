@@ -85,37 +85,6 @@ def test_crawler_fail_closed_on_low_confidence_button(tmp_path: Path):
     asyncio.run(_run())
 
 
-def test_safety_filter_blocks_inflected_danger_words_and_preserves_word_boundaries():
-    cfg = Config()
-    sf = SafetyFilter(cfg)
-
-    for label in (
-        "Оплатите заказ",
-        "Купите доступ",
-        "Подтвердите",
-        "Удалите",
-        "Вывести средства",
-        "Перевести",
-        "Confirmed",
-        "Withdraw",
-    ):
-        ok, reason = sf.button_verdict(label, "callback", "Обычный экран")
-        assert ok is False, f"Expected {label!r} to be blocked"
-        assert reason and reason.startswith("danger_word:")
-
-    for safe_label in ("Urban", "Preset"):
-        ok, reason = sf.button_verdict(safe_label, "callback", "Обычный экран")
-        assert ok is True, f"Expected {safe_label!r} to remain allowed, got {reason}"
-
-
-def test_safety_filter_blocks_destructive_emoji_on_nonsensitive_screen():
-    sf = SafetyFilter(Config())
-    for emoji in ("🗑", "🗑️", "❌", "🚫"):
-        ok, reason = sf.button_verdict(emoji, "callback", "Главное меню")
-        assert ok is False
-        assert reason == "destructive_emoji_button"
-
-
 def test_explore_and_recovery_respect_live_safety_filter(tmp_path: Path):
     from tg_flowmap.dast.navigator import PressOutcome
 
@@ -215,130 +184,6 @@ def test_record_press_does_not_mark_timeout_as_explored(tmp_path: Path):
         state.close()
 
 
-def test_comparison_deduplicates_root_sections_per_bot():
-    from tg_flowmap.dast.comparison import build_comparison_md
-
-    stats = [
-        {
-            "bot": "@shop",
-            "screens": 3,
-            "buttons": 5,
-            "blocked_buttons": 0,
-            "product_screens": 1,
-            "photo_product_screens": 0,
-            "max_depth": 2,
-            "timeouts_errors": 0,
-            "transitions": 2,
-            "metrics": {},
-            "root_sections": ["Каталог 1", "Каталог 2"],
-            "result_counts": {"edit": 1, "new": 1},
-            "price_examples": [],
-            "no_stock_hits": 0,
-            "blocked_reasons": {},
-            "checkout_zone_screens": [],
-        }
-    ]
-    md = build_comparison_md(stats)
-    assert "**Каталог/товары** — у 1 из 1 ботов" in md
-    assert "у 2 из 1 ботов" not in md
-
-
-def test_upsert_screen_updates_depth_min_to_shorter_depth(tmp_path: Path):
-    state = State(tmp_path / "depth.db")
-    try:
-        _, created = state.upsert_screen("@bot", "s1", "fp_same", 4, "Catalog")
-        assert created is True
-        assert state.get_screen("@bot", "s1")["depth_min"] == 4
-
-        _, created2 = state.upsert_screen("@bot", "s1_dup", "fp_same", 1, "Catalog")
-        assert created2 is False
-        assert state.get_screen("@bot", "s1")["depth_min"] == 1
-
-        state.upsert_screen("@bot", "s1_dup2", "fp_same", 3, "Catalog")
-        assert state.get_screen("@bot", "s1")["depth_min"] == 1
-    finally:
-        state.close()
-
-
-def test_format_bot_report_escapes_triple_backticks_in_tree():
-    from tg_flowmap.dast.report_formatters import format_report_markdown
-
-    md = format_report_markdown(
-        bot="@tree",
-        screens=[
-            {"id": 1, "screen_id": "s0", "depth_min": 0, "requires_input": False},
-            {"id": 2, "screen_id": "s1", "depth_min": 1, "requires_input": False},
-        ],
-        transitions=[
-            {
-                "from_screen": "s0",
-                "to_screen": "s1",
-                "action": "code ```block```",
-                "action_type": "callback",
-                "result_type": "edit",
-            }
-        ],
-        routes=[],
-        buttons=[],
-        texts={"s0": "Root", "s1": "Next"},
-        metrics={},
-        actions_total=1,
-        starts_total=1,
-        premium_by_screen={},
-        versions_by_screen={},
-        media_by_screen={},
-        price_re=Config().compiled_price(),
-    )
-    assert "````" in md
-
-
-def test_db_busy_timeout_matches_connection_timeout(tmp_path: Path):
-    from tg_flowmap.dast.storage.db import Database
-
-    db = Database(tmp_path / "pragmas.db")
-    try:
-        busy = db.conn.execute("PRAGMA busy_timeout").fetchone()[0]
-        assert busy == 10000
-    finally:
-        db.close()
-
-
-def test_latest_messages_details_map_matches_screen_texts_map_ordering(tmp_path: Path):
-    from tg_flowmap.dast.reports import build_graph
-
-    state = State(tmp_path / "latest_order.db")
-    try:
-        state.register_bot("@order_bot")
-        state.upsert_screen("@order_bot", "s1", "fp_s1", 0, "hello")
-        state._exec(
-            "INSERT INTO messages (id, bot, chat_id, message_id, version, event_type, captured_at, screen_id, raw_text) "
-            "VALUES (1, '@order_bot', 100, 20, 1, 'new', '2026-01-01T00:00:00Z', 's1', 'Older capture higher msg_id')"
-        )
-        state._exec(
-            "INSERT INTO entities (message_rowid, type, offset, length) VALUES (1, 'url', 0, 5)"
-        )
-        state._exec(
-            "INSERT INTO messages (id, bot, chat_id, message_id, version, event_type, captured_at, screen_id, raw_text) "
-            "VALUES (2, '@order_bot', 100, 10, 1, 'new', '2026-01-01T00:00:05Z', 's1', 'Latest capture lower msg_id')"
-        )
-        state._exec(
-            "INSERT INTO entities (message_rowid, type, offset, length) VALUES (2, 'bold', 0, 6)"
-        )
-
-        texts = state.screen_texts_map("@order_bot")
-        details = state.latest_messages_details_map("@order_bot")
-        assert texts["s1"] == "Latest capture lower msg_id"
-        assert details["s1"]["raw_text"] == "Latest capture lower msg_id"
-        assert [e["type"] for e in details["s1"]["entities"]] == ["bold"]
-
-        graph = build_graph(state, "@order_bot")
-        node = graph["nodes"][0]
-        assert node["text"] == "Latest capture lower msg_id"
-        assert [e["type"] for e in node["entities"]] == ["bold"]
-    finally:
-        state.close()
-
-
 def test_press_reply_keyboard_false_skips_reply_buttons_without_burning_budget(tmp_path: Path):
     from conftest import FakeMessage, FakeNavigator, make_crawler
     from telethon.tl.types import KeyboardButton, KeyboardButtonRow, ReplyKeyboardMarkup
@@ -381,35 +226,6 @@ def test_stale_route_does_not_poison_screen_with_active_route(tmp_path: Path):
 
         state.mark_route_stale("@r_bot", "r_active")
         assert "s1" not in state.unexplored_actions_all("@r_bot")
-    finally:
-        state.close()
-
-
-def test_set_bot_status_running_clears_finished_at_index_and_emoji_dedup(tmp_path: Path):
-    state = State(tmp_path / "status_emoji.db")
-    try:
-        state.register_bot("@st_bot")
-        state.set_bot_status("@st_bot", "done")
-        assert state.bot_info("@st_bot")["finished_at"] is not None
-
-        state.set_bot_status("@st_bot", "running")
-        assert state.bot_info("@st_bot")["finished_at"] is None
-
-        idx = state._query_one(
-            "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_messages_bot_screen'"
-        )
-        assert idx is not None
-
-        state._exec(
-            "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at, screen_id) "
-            "VALUES (1, '@st_bot', 1, 10, 'new', '2026-01-01T00:00:00Z', 's_emo')"
-        )
-        btn = ButtonRef(row=0, col=0, label="VIP", button_type="callback", callback_data=b"v", custom_emoji_id="777001", message_id=10)
-        state.insert_button_instances("@st_bot", "s_emo", 1, [btn])
-        state.insert_button_instances("@st_bot", "s_emo", 1, [btn])
-
-        assert len(state.emoji_occurrences_all("@st_bot")) == 1
-        assert "777001" in state.screen_premium_emojis("@st_bot")["s_emo"]
     finally:
         state.close()
 

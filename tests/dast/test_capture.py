@@ -204,3 +204,11 @@ def test_utf16_offset_negative_index():
     offset_pos = utf16_offset_of_char(text, len(text) - 1)
     assert offset_neg == offset_pos
     assert offset_neg == 5
+
+
+def test_expandable_blockquote_collapsed_true():
+    """Verifies expandable quote maps to `<blockquote expandable>` when `collapsed=True`."""
+    collapsed = MessageEntityBlockquote(offset=0, length=5, collapsed=True)
+    plain = MessageEntityBlockquote(offset=0, length=5, collapsed=False)
+    assert render_html("quote", [collapsed]) == "<blockquote expandable>quote</blockquote>"
+    assert render_html("quote", [plain]) == "<blockquote>quote</blockquote>"

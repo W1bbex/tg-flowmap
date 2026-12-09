@@ -5,18 +5,10 @@ locality planning, визуальных карт и миграций.
 from __future__ import annotations
 
 import asyncio
-import json
 import random
-import shutil
-import sqlite3
-import subprocess
-from pathlib import Path
 
 from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler, make_message_capture
 
-from tg_flowmap.dast.config import Config
-from tg_flowmap.dast.logging_setup import setup_logging
-from tg_flowmap.dast.map_render import generate_maps
 from tg_flowmap.dast.models import ButtonRef, PressOutcome
 from tg_flowmap.dast.navigation_graph import NavigationGraph
 from tg_flowmap.dast.route_planner import RoutePlanner
@@ -385,124 +377,6 @@ def test_ctrl_c_pause_and_clean_stop(cfg, state, tmp_path):
     asyncio.run(scenario())
 
 
-# 15. Ошибка одного crawler не останавливает другой
-def test_scheduler_completes_other_bot_after_crawler_failure(cfg, monkeypatch):
-    """The real scheduler catches one child's error and waits for the other child."""
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock, MagicMock
-    from tg_flowmap.dast import scheduler
-
-    client = MagicMock()
-    client.disconnect = AsyncMock()
-    monkeypatch.setattr(scheduler, "create_client", AsyncMock(return_value=client))
-    monkeypatch.setattr(scheduler, "ensure_authorized", AsyncMock(return_value=True))
-    monkeypatch.setattr(scheduler, "_resolve_entity", AsyncMock(side_effect=[
-        SimpleNamespace(id=111), SimpleNamespace(id=222),
-    ]))
-    monkeypatch.setattr(scheduler, "setup_logging", lambda **_: None)
-    attempted = []
-    cfg.max_parallel_bots = 2
-
-    async def run_child(crawler, resume=False):
-        attempted.append(crawler.context.bot)
-        if crawler.context.bot == "@bot_err":
-            raise RuntimeError("simulated crawler failure")
-        await asyncio.sleep(0)
-        crawler.context.state.set_bot_status(crawler.context.bot, "done")
-        return "done"
-
-    monkeypatch.setattr(scheduler.BotCrawler, "run", run_child)
-    result = asyncio.run(scheduler.run_scan(cfg, ["@bot_err", "@bot_ok"]))
-
-    assert result == {"@bot_err": "error", "@bot_ok": "done"}
-    assert sorted(attempted) == ["@bot_err", "@bot_ok"]
-    client.disconnect.assert_awaited_once()
-    saved = State(cfg.db_path)
-    try:
-        assert saved.bot_info("@bot_err")["status"] == "error"
-        assert saved.bot_info("@bot_ok")["status"] == "done"
-    finally:
-        saved.close()
-
-
-# 16. Telethon log records reach the file and rotate after the size limit.
-def test_telethon_logging_rotation_to_file(tmp_path):
-    """Real log records rotate into exactly two backups after the size limit."""
-    import logging
-
-    log_dir = tmp_path / "logs"
-    root = logging.getLogger()
-    telethon = logging.getLogger("telethon")
-    original = {logger: (list(logger.handlers), logger.level, logger.propagate) for logger in (root, telethon)}
-    added_handlers = set()
-    try:
-        setup_logging(log_dir=log_dir, max_mb=0.001, backup_count=2)
-        for logger, (handlers, _, _) in original.items():
-            added_handlers.update(set(logger.handlers) - set(handlers))
-        for number in range(30):
-            telethon.info("event-%02d %s", number, "x" * 200)
-        telethon.info("latest-record-marker")
-        for handler in added_handlers:
-            handler.flush()
-        assert {path.name for path in log_dir.iterdir()} == {
-            "telethon.log", "telethon.log.1", "telethon.log.2",
-        }
-        assert "latest-record-marker" in (log_dir / "telethon.log").read_text(encoding="utf-8")
-        assert "event-" in (log_dir / "telethon.log.1").read_text(encoding="utf-8")
-        assert "event-" in (log_dir / "telethon.log.2").read_text(encoding="utf-8")
-    finally:
-        for logger, (handlers, level, propagate) in original.items():
-            for handler in set(logger.handlers) - set(handlers):
-                logger.removeHandler(handler)
-                added_handlers.add(handler)
-            logger.setLevel(level)
-            logger.propagate = propagate
-        for handler in added_handlers:
-            handler.close()
-
-
-# 17. Diagram: map.html, map.svg, map.mmd генерируются
-def test_maps_generated_offline_valid(cfg, state, tmp_path):
-    """Генерация map.html, map.svg, map.mmd без CDN и с поддержкой экранирования."""
-    state.register_bot(BOT)
-    state.upsert_screen(BOT, "s_1", "fp_1", 0, "Screen <script>alert(1)</script>", False)
-    state.upsert_screen(BOT, "s_2", "fp_2", 1, "Category Screen", True)
-    state.upsert_graph_edge(BOT, {
-        "source_screen_id": "s_1", "action_id": "act_cat",
-        "destination_screen_id": "s_2", "confidence": 1.0, "is_stable": 1
-    })
-
-    maps = generate_maps(state, BOT, tmp_path)
-    html_content = maps["html"].read_text(encoding="utf-8")
-    svg_content = maps["svg"].read_text(encoding="utf-8")
-    mmd_content = maps["mmd"].read_text(encoding="utf-8")
-
-    assert "<script>alert(1)</script>" not in html_content  # XSS экранирован
-    assert "s_1" in html_content and "s_2" in html_content
-    assert "<svg" in svg_content
-    assert "graph TD" in mmd_content
-
-
-# 18. Идемпотентная миграция базы данных
-def test_idempotent_migration_preserves_old_data(tmp_path):
-    """Миграция существующей БД корректно создаёт новые таблицы без потери старых записей."""
-    db_file = tmp_path / "old_schema.db"
-    conn = sqlite3.connect(str(db_file))
-    conn.execute("CREATE TABLE bots (username TEXT PRIMARY KEY, status TEXT)")
-    conn.execute("INSERT INTO bots VALUES ('@legacy_bot', 'done')")
-    conn.commit()
-    conn.close()
-
-    # Инициализация через State запускает миграцию
-    state = State(db_file)
-    assert state.bot_info("@legacy_bot")["status"] == "done"
-
-    # Повторный запуск миграции не вызывает ошибок
-    state._migrate()
-    assert state.bot_info("@legacy_bot")["status"] == "done"
-    state.close()
-
-
 # 19. Safety: Planner никогда не предлагает опасную кнопку
 def test_safety_blocked_button_never_selected_by_planner(cfg, state):
     """Заблокированная кнопка (Buy/Pay) не попадает в список действий для планировщика."""
@@ -675,57 +549,6 @@ def test_transient_action_timeout_retried_and_succeeds(cfg, state, tmp_path):
     asyncio.run(scenario())
 
 
-# 24. XSS экранирование в map.html для опасных меток
-def test_map_html_xss_escaping_for_injected_labels(cfg, state, tmp_path):
-    """Метки кнопок и тексты с XSS кодом (<img src=x onerror=alert(1)>) безопасно экранируются в map.html."""
-    state.register_bot(BOT)
-    xss_text = "Screen with <img src=x onerror=alert(1)>"
-    xss_label = "<svg/onload=alert(2)>"
-    state.upsert_screen(BOT, "s_xss", "fp_xss", 0, xss_text, False)
-
-    rowid = state.insert_message(
-        make_message_capture(BOT, raw_text=xss_text),
-        "s_xss",
-    )
-
-    btn = ButtonRef(0, 0, xss_label, "callback", callback_data=b"xss")
-    state.insert_button_instances(BOT, "s_xss", rowid, [btn])
-    state.insert_buttons(BOT, "s_xss", rowid, [btn], ["fp_btn_xss"])
-
-    maps = generate_maps(state, BOT, tmp_path)
-    html_content = maps["html"].read_text(encoding="utf-8")
-
-    # Проверяем, что в HTML нет прямых неэкранированных тегов инъекции
-    assert "<img src=x onerror=alert(1)>" not in html_content
-    assert "<svg/onload=alert(2)>" not in html_content
-
-    node_bin = shutil.which("node")
-    if node_bin is not None:
-        harness = Path(__file__).resolve().parents[1] / "visualizer" / "viewer_harness.cjs"
-        harness_cfg = tmp_path / "dast_xss_cfg.json"
-        harness_cfg.write_text(
-            json.dumps(
-                {
-                    "dast": True,
-                    "probe": 'return { inspectorHtml: document.getElementById("inspector").innerHTML };',
-                }
-            ),
-            encoding="utf-8",
-        )
-        proc = subprocess.run(
-            [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
-            capture_output=True,
-            encoding="utf-8",
-            timeout=10,
-        )
-        assert proc.returncode == 0, proc.stderr
-        inspector_html = json.loads(proc.stdout)["inspectorHtml"]
-        assert "&lt;img src=x onerror=alert(1)&gt;" in inspector_html
-        assert "&lt;svg/onload=alert(2)&gt;" in inspector_html
-        assert "<img src=x" not in inspector_html
-        assert "<svg/onload" not in inspector_html
-
-
 # 25. Подключение frontier_strategy (graph_only, bfs, dfs)
 def test_frontier_strategy_graph_only_and_bfs_dfs(cfg, state):
     """Проверка влияния frontier_strategy на выбор целей в RoutePlanner."""
@@ -758,25 +581,6 @@ def test_frontier_strategy_graph_only_and_bfs_dfs(cfg, state):
         known_routes=routes,
     )
     assert plan_dfs.target_screen_id == "s_deep"
-
-
-# 26. Мягкая миграция и нормализация контракта Config
-def test_config_contract_and_soft_migration():
-    """Проверка нормализации и миграции старых/невалидных значений в Config."""
-    # navigation_mode: replay -> legacy, frontier_first -> graph, invalid -> graph
-    assert Config(navigation_mode="replay").navigation_mode == "legacy"
-    assert Config(navigation_mode="legacy").navigation_mode == "legacy"
-    assert Config(navigation_mode="frontier_first").navigation_mode == "graph"
-    assert Config(navigation_mode="graph").navigation_mode == "graph"
-    assert Config(navigation_mode="UNKNOWN_MODE").navigation_mode == "graph"
-
-    # frontier_strategy: locality -> graph_locality, graph_only/bfs/dfs -> сохраняются, invalid -> graph_locality
-    assert Config(frontier_strategy="locality").frontier_strategy == "graph_locality"
-    assert Config(frontier_strategy="graph_locality").frontier_strategy == "graph_locality"
-    assert Config(frontier_strategy="graph_only").frontier_strategy == "graph_only"
-    assert Config(frontier_strategy="bfs").frontier_strategy == "bfs"
-    assert Config(frontier_strategy="dfs").frontier_strategy == "dfs"
-    assert Config(frontier_strategy="UNKNOWN_STRAT").frontier_strategy == "graph_locality"
 
 
 # 27. Повторное планирование целевого экрана при неудачном recovery и исключение по лимиту

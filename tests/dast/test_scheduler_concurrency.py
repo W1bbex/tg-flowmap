@@ -72,3 +72,95 @@ def test_progress_monitor_runs_off_loop_and_teardown_drains_before_close(tmp_pat
 
     asyncio.run(scenario())
     assert close_order == ["collect_done", "state_close"]
+
+
+def test_scheduler_dedupes_same_bot():
+    from tg_flowmap.dast.scheduler import _dedupe_bots
+
+    assert _dedupe_bots(["@a", "a", "@b", ""]) == ["@a", "@b"]
+    assert _dedupe_bots([]) == []
+    assert _dedupe_bots(["@A"]) == ["@a"]
+
+
+def test_run_scan_no_duplicate_crawlers(cfg, state, tmp_path):
+    from tg_flowmap.dast.scheduler import _dedupe_bots
+
+    bots = ["@shop", "shop", "@SHOP"]
+    deduped = _dedupe_bots(bots)
+    assert len(deduped) == 1
+
+
+def test_scheduler_feed_incoming_skips_outgoing():
+    from tg_flowmap.dast.navigator import EventRouter
+    from conftest import FakeMessage
+
+    async def scenario():
+        router = EventRouter()
+        our_start = FakeMessage(1, "/start", out=True)
+        our_reply = FakeMessage(2, "Мой ответ", out=True)
+        bot_reply = FakeMessage(3, "Ответ бота", out=False)
+        scheduler._feed_incoming(router, "new", our_start)
+        scheduler._feed_incoming(router, "new", our_reply)
+        scheduler._feed_incoming(router, "edit", our_reply)
+        scheduler._feed_incoming(router, "new", bot_reply)
+        return await router.wait_result(timeout=1, stabilization=0.02)
+
+    primary, extras = asyncio.run(scenario())
+    assert primary is not None
+    assert primary[1].id == 3 and primary[1].out is False
+    assert extras == []
+
+
+def test_scheduler_telethon_handler_is_async():
+    import inspect
+    from tg_flowmap.dast.navigator import EventRouter
+    from conftest import FakeMessage
+
+    async def scenario():
+        router = EventRouter()
+        handler = scheduler._make_event_handler(router, "edit")
+        assert inspect.iscoroutinefunction(handler)
+        msg = FakeMessage(4, "Edited", out=False)
+        await handler(type("Event", (), {"message": msg})())
+        return await router.wait_result(timeout=1, stabilization=0.02)
+
+    primary, extras = asyncio.run(scenario())
+    assert primary is not None and primary[0] == "edit"
+    assert primary[1].id == 4
+    assert extras == []
+
+
+def test_scheduler_completes_other_bot_after_crawler_failure(cfg, monkeypatch):
+    """The real scheduler catches one child's error and waits for the other child."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    client = MagicMock()
+    client.disconnect = AsyncMock()
+    monkeypatch.setattr(scheduler, "create_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(scheduler, "ensure_authorized", AsyncMock(return_value=True))
+    monkeypatch.setattr(scheduler, "_resolve_entity", AsyncMock(side_effect=[SimpleNamespace(id=111), SimpleNamespace(id=222)]))
+    monkeypatch.setattr(scheduler, "setup_logging", lambda **_: None)
+    attempted = []
+    cfg.max_parallel_bots = 2
+
+    async def run_child(crawler, resume=False):
+        attempted.append(crawler.context.bot)
+        if crawler.context.bot == "@bot_err":
+            raise RuntimeError("simulated crawler failure")
+        await asyncio.sleep(0)
+        crawler.context.state.set_bot_status(crawler.context.bot, "done")
+        return "done"
+
+    monkeypatch.setattr(scheduler.BotCrawler, "run", run_child)
+    result = asyncio.run(scheduler.run_scan(cfg, ["@bot_err", "@bot_ok"]))
+
+    assert result == {"@bot_err": "error", "@bot_ok": "done"}
+    assert sorted(attempted) == ["@bot_err", "@bot_ok"]
+    client.disconnect.assert_awaited_once()
+    saved = State(cfg.db_path)
+    try:
+        assert saved.bot_info("@bot_err")["status"] == "error"
+        assert saved.bot_info("@bot_ok")["status"] == "done"
+    finally:
+        saved.close()

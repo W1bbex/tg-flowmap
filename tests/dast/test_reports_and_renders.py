@@ -1,0 +1,541 @@
+"""Tests for DAST Markdown/HTML/Mermaid reports, graphs, previews, and comparison builders."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from telethon.tl.types import MessageEntityTextUrl
+
+from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+from tg_flowmap.dast.comparison import build_comparison_md, generate_comparison
+from tg_flowmap.dast.config import Config
+from tg_flowmap.dast.html_render import _safe_href, render_html
+from tg_flowmap.dast.map_render import (
+    _render_map_html,
+    _render_map_mmd,
+    build_map_payload,
+    generate_maps,
+)
+from tg_flowmap.dast.report_formatters import format_report_markdown
+from tg_flowmap.dast.reports import build_graph, generate_reports, render_tree, write_previews
+from tg_flowmap.dast.state import State
+
+BOT = "@fake_bot"
+
+
+def _run_scan_with_dangerous_label(cfg, state, tmp_path):
+    menu = FakeMessage(
+        1,
+        "Main menu",
+        reply_markup=inline_markup([[("Catalog", b"cat")], [("Buy <b>item</b> & pay", b"buy")]]),
+    )
+    catalog = FakeMessage(1, "Catalog", reply_markup=inline_markup([[("Back", b"back")]]))
+    transitions = {
+        b"cat": {"kind": "edit", "msg": catalog},
+        b"back": {"kind": "edit", "msg": menu},
+        b"buy": {"kind": "timeout"},
+    }
+    nav = FakeNavigator(menu, transitions)
+    crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
+    asyncio.run(crawler.run())
+
+
+def test_preview_escapes_labels_and_text(cfg, state, tmp_path):
+    """Пользовательский контент в HTML-preview экранируется (без инъекций)."""
+    _run_scan_with_dangerous_label(cfg, state, tmp_path)
+    bot_dir = tmp_path / "preview_out"
+    write_previews(cfg, state, BOT, bot_dir)
+    files = list((bot_dir / "screenshots_or_previews").glob("*.html"))
+    assert files
+    joined = "\n".join(f.read_text(encoding="utf-8") for f in files)
+    assert "<b>item</b>" not in joined
+    assert "&lt;b&gt;item&lt;/b&gt;" in joined
+
+
+def test_graph_exports_routes_separately(cfg, state, tmp_path):
+    """graph.json: routes отдельно от transition edges."""
+    menu = FakeMessage(1, "Main menu", reply_markup=inline_markup([[("Catalog", b"cat")]]))
+    catalog = FakeMessage(1, "Catalog", reply_markup=None)
+    transitions = {b"cat": {"kind": "edit", "msg": catalog}}
+    nav = FakeNavigator(menu, transitions)
+    crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
+    asyncio.run(crawler.run())
+
+    graph = build_graph(state, BOT)
+    assert set(graph.keys()) >= {"nodes", "edges", "routes"}
+    assert isinstance(graph["routes"], list) and graph["routes"]
+    route = graph["routes"][0]
+    assert {"route_id", "screen_id", "depth", "status", "path"} <= set(route)
+    assert all("from" not in r and "to" not in r for r in graph["routes"])
+
+
+def test_render_tree_shows_all_roots_and_isolated():
+    screens = [
+        {"screen_id": "s_menu1", "depth_min": 0},
+        {"screen_id": "s_menu2", "depth_min": 0},
+        {"screen_id": "s_child", "depth_min": 1},
+        {"screen_id": "s_orphan", "depth_min": 2},
+    ]
+    transitions = [
+        {"from_screen": "s_menu1", "to_screen": "s_child", "action": "Go", "action_type": "callback", "result_type": "edit"},
+    ]
+    tree = render_tree(screens, transitions)
+    assert "Root 1" in tree and "Root 2" in tree
+    assert "s_menu2" in tree
+    assert "Несвязанные экраны" in tree and "s_orphan" in tree
+
+
+def test_report_has_facts_vs_recommendations_sections(cfg, state, tmp_path):
+    _run_scan_with_dangerous_label(cfg, state, tmp_path)
+    comp = generate_comparison(cfg, state, [BOT])
+    text = comp.read_text(encoding="utf-8")
+    assert "Факты (собранные данные)" in text
+    assert "Рекомендации" in text
+    assert "НЕ подтверждена" in text or "иерархия уровней" in text
+
+
+def test_map_render_escapes_brackets_in_node_title():
+    """Verifies Mermaid map generation replaces brackets in node titles."""
+    nodes = [{"id": "s1", "text_norm": "[1] Выберите опцию"}]
+    edges = [{"source": "s1", "target": "s2", "label": "[Далее]"}]
+    mmd = _render_map_mmd("test_bot", nodes, edges)
+    assert 's1["s1<br/>(1) Выберите опцию"]' in mmd
+    assert '|"(Далее)"|' in mmd
+
+
+def test_mermaid_escaping_and_markdown_fence_hardening():
+    mmd = _render_map_mmd(
+        "@bot\nevil",
+        [{"id": "s0", "text_norm": "a\\b <tag>"}],
+        [{"source": "s0", "target": "s1", "label": "   ", "result_type": "edit"}],
+    )
+    assert "\nevil" not in mmd.splitlines()[1]
+    assert "(tag)" in mmd
+    assert '-->|"go"|' in mmd
+
+    md_report = format_report_markdown(
+        bot="@test",
+        screens=[{"id": 1, "screen_id": "s0", "depth_min": 0, "requires_input": False}],
+        transitions=[],
+        routes=[],
+        buttons=[],
+        texts={"s0": "Code:\n```\nprint(1)\n```"},
+        metrics={},
+        actions_total=0,
+        starts_total=1,
+        premium_by_screen={},
+        versions_by_screen={},
+        media_by_screen={},
+        price_re=Config().compiled_price(),
+    )
+    assert "````" in md_report
+
+
+def test_safe_href_implicit_https_and_javascript_block():
+    assert _safe_href("t.me/my_bot", allow_implicit_https=True) == "https://t.me/my_bot"
+    assert _safe_href("javascript:alert(1)", allow_implicit_https=True) == "#"
+
+
+def test_render_map_html_single_pass_placeholder_replacement():
+    rendered = _render_map_html(
+        "@bot___ESCAPED_DATA__",
+        [{"id": "s0", "label": "Start"}],
+        [],
+    )
+    assert "<title>Карта экранов бота @bot___ESCAPED_DATA__</title>" in rendered
+
+
+def test_markdown_report_escapes_pipe_in_blocked_reason():
+    md_report = format_report_markdown(
+        bot="@test",
+        screens=[{"id": 1, "screen_id": "s0", "depth_min": 0, "requires_input": False}],
+        transitions=[],
+        routes=[],
+        buttons=[
+            {
+                "screen_id": "s0",
+                "row": 0,
+                "col": 0,
+                "label": "Pay|Buy",
+                "button_type": "callback",
+                "callback_hex": "706179",
+                "blocked_reason": "blocked_pattern:pay|buy",
+                "style_bg_primary": 0,
+                "style_bg_success": 0,
+                "style_bg_danger": 0,
+                "style_icon_id": None,
+                "style_requires_password": 0,
+            }
+        ],
+        texts={"s0": "Main"},
+        metrics={},
+        actions_total=0,
+        starts_total=1,
+        premium_by_screen={},
+        versions_by_screen={},
+        media_by_screen={},
+        price_re=Config().compiled_price(),
+    )
+    assert "BLOCKED: blocked_pattern:pay\\|buy" in md_report
+
+
+def test_dast_map_template_renders_valid_html(tmp_path):
+    import tg_flowmap.dast.map_render as map_render
+
+    template_file = Path(map_render.__file__).resolve().parent / "templates" / "dast_map.html"
+    assert template_file.is_file()
+
+    state = State(tmp_path / "map_tpl.db")
+    try:
+        state.register_bot("@xss</script>bot", chat_id=1)
+        state.upsert_screen("@xss</script>bot", "scr_home", "fp_home", depth=0, text_norm="Welcome <script>")
+        outputs = generate_maps(state, "@xss</script>bot", tmp_path / "maps_out")
+        rendered = outputs["html"].read_text(encoding="utf-8")
+        assert "__BOT_TITLE__" not in rendered
+        assert "__BOT_HEADING__" not in rendered
+        assert "__ESCAPED_DATA__" not in rendered
+        assert "@xss&lt;/script&gt;bot" in rendered
+        assert "\\u003cscript\\u003e" in rendered
+    finally:
+        state.close()
+
+
+def test_map_payload_omits_bloated_messages(tmp_path):
+    state = State(tmp_path / "map_zero.db")
+    try:
+        state.register_bot("@m_bot")
+        state.upsert_screen("@m_bot", "s0", "fp0", 0, "Root")
+        state._exec(
+            "INSERT INTO messages (id, bot, chat_id, message_id, event_type, captured_at, screen_id, raw_text) "
+            "VALUES (1, '@m_bot', 1, 1, 'new', '2026-01-01T00:00:00Z', 's0', 'Root full text')"
+        )
+        nodes, _ = build_map_payload(state, "@m_bot")
+        assert len(nodes) == 1
+        assert nodes[0]["messages_count"] == 1
+        assert "messages" not in nodes[0]
+    finally:
+        state.close()
+
+
+def test_comparison_omits_zero_edit_note():
+    md = build_comparison_md([
+        {
+            "bot": "@zero_bot",
+            "screens": 1,
+            "buttons": 0,
+            "blocked_buttons": 0,
+            "routes": 1,
+            "dead_ends": 0,
+            "missing_back": 0,
+            "product_screens": 0,
+            "photo_product_screens": 0,
+            "max_depth": 0,
+            "timeouts_errors": 0,
+            "transitions": 0,
+            "metrics": {},
+            "root_sections": [],
+            "result_counts": {"edit": 0, "new": 0},
+            "price_examples": [],
+            "no_stock_hits": 0,
+            "blocked_reasons": {},
+            "checkout_zone_screens": [],
+        }
+    ])
+    assert "переключение экранов через `edit_message`" not in md
+
+
+def test_mermaid_syntax_recovery_edges():
+    """Ensures Mermaid generation doesn't produce invalid double-pipe syntax."""
+    nodes = [{"id": "s1", "text_norm": "Screen 1"}, {"id": "s2", "text_norm": "Screen 2"}]
+    edges = [{"source": "s1", "target": "s2", "label": "back", "result_type": "recovery"}]
+    mmd = _render_map_mmd("@test_bot", nodes, edges)
+    assert "|recovery||" not in mmd
+    assert '-.->|"recovery: back"|' in mmd
+
+
+def test_html_render_blocks_javascript_urls():
+    """Ensures html_render replaces javascript: with safe fallback href."""
+    ent = MessageEntityTextUrl(offset=0, length=4, url="javascript:alert(1)")
+    html_out = render_html("link", [ent])
+    assert 'href="javascript:' not in html_out
+    assert 'href="#"' in html_out
+
+
+def test_error_log_preserves_single_line_fields(cfg, state):
+    state.register_bot("@fake_bot")
+    state.errors_add("@fake_bot", "capture", "first\nsecond\tfield", "context\r\nnext")
+    generate_reports(cfg, state, "@fake_bot")
+    lines = (cfg.output_dir / "fake_bot" / "errors.log").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    fields = lines[0].split("\t")
+    assert len(fields) == 4
+    assert fields[2] == "first\\nsecond field"
+    assert fields[3] == "context \\nnext"
+
+
+def test_button_style_roundtrip_telethon_to_report():
+    import inspect
+    import pytest
+
+    try:
+        from telethon.tl.types import (
+            KeyboardButtonCallback,
+            KeyboardButtonRow,
+            KeyboardButtonStyle,
+            ReplyInlineMarkup,
+        )
+        has_style = "style" in inspect.signature(KeyboardButtonCallback.__init__).parameters
+    except ImportError:
+        has_style = False
+
+    if not has_style:
+        pytest.skip("Requires Telethon >= 1.44 with KeyboardButtonStyle support")
+
+    from tg_flowmap.dast.capture import extract_buttons
+
+    markup = ReplyInlineMarkup(rows=[
+        KeyboardButtonRow(buttons=[
+            KeyboardButtonCallback(
+                text="Pay safely",
+                data=b"\x01\x02",
+                style=KeyboardButtonStyle(bg_primary=True, bg_success=True, bg_danger=False, icon=987654321),
+            ),
+            KeyboardButtonCallback(text="Confirm", data=b"\x03", requires_password=True),
+        ]),
+    ])
+    buttons = extract_buttons(markup, message_id=10)
+    b1, b2 = buttons
+    assert b1.style_bg_primary and b1.style_bg_success and not b1.style_bg_danger
+    assert b1.style_icon_id == "987654321"
+    assert not b1.requires_password
+    assert b2.requires_password
+
+
+def test_button_style_sqlite_and_graph_roundtrip(cfg, state, tmp_path):
+    import inspect
+    import pytest
+
+    try:
+        from telethon.tl.types import (
+            KeyboardButtonCallback,
+            KeyboardButtonRow,
+            KeyboardButtonStyle,
+            ReplyInlineMarkup,
+        )
+        has_style = "style" in inspect.signature(KeyboardButtonCallback.__init__).parameters
+    except ImportError:
+        has_style = False
+
+    if not has_style:
+        pytest.skip("Requires Telethon >= 1.44 with KeyboardButtonStyle support")
+
+    from tg_flowmap.dast.capture import extract_buttons
+    from tg_flowmap.dast.safety import SafetyFilter
+
+    markup = ReplyInlineMarkup(rows=[
+        KeyboardButtonRow(buttons=[
+            KeyboardButtonCallback(
+                text="Pay safely",
+                data=b"\x01\x02",
+                style=KeyboardButtonStyle(bg_primary=True, bg_success=True, icon=555),
+            ),
+        ]),
+    ])
+    buttons = extract_buttons(markup, message_id=10)
+    SafetyFilter(cfg).classify_buttons(buttons, "Каталог")
+    state.upsert_screen("@style_bot", "s_style", "fp_style", 0, "каталог")
+    state.insert_buttons("@style_bot", "s_style", 1, buttons, ["fpbtn1" for _ in buttons])
+
+    restored = state.buttons_for_screen("@style_bot", "s_style")
+    b = restored[0]
+    assert b.style_bg_primary and b.style_bg_success and not b.style_bg_danger
+    assert b.style_icon_id == "555"
+    assert b.button_fp == "fpbtn1"
+
+    graph = build_graph(state, "@style_bot")
+    btn_json = graph["nodes"][0]["buttons"][0]
+    assert btn_json["style"]["bg_primary"] is True
+    assert btn_json["style"]["bg_success"] is True
+    assert btn_json["style"]["icon_document_id"] == "555"
+
+
+def test_manual_answer_masked_in_reports(cfg, state, tmp_path):
+    """Secret manual answer values are masked in Markdown reports and exported graph."""
+    from tg_flowmap.dast.crawler import BotCrawler
+    from tg_flowmap.dast.crawler_helpers import mask_secret
+    from tg_flowmap.dast.reports import build_report_md
+    from tg_flowmap.dast.safety import SafetyFilter
+    from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
+
+    menu = FakeMessage(1, "Main menu", reply_markup=inline_markup([[("Ask", b"ask")]]))
+    input_screen = FakeMessage(1, "Введите код:", reply_markup=None)
+    result_screen = FakeMessage(2, "Result", reply_markup=inline_markup([[("Back", b"back")]]))
+    transitions = {
+        b"ask": {"kind": "edit", "msg": input_screen},
+        b"back": {"kind": "edit", "msg": menu},
+    }
+    nav = FakeNavigator(menu, transitions)
+    nav.text_msg = result_screen
+    secret = "SUPER-SECRET-ANSWER-42"
+    manual = {BOT: {"screens": [{"match": "Введите код:", "match_type": "exact", "answer": secret}]}}
+    writer = TimelineWriter(tmp_path / "m2.jsonl")
+    try:
+        logger = ActionLogger(state, writer)
+        crawler = BotCrawler(cfg, state, logger, SafetyFilter(cfg), nav, manual, BOT, media_dir=tmp_path / "media")
+        asyncio.run(crawler.run())
+    finally:
+        writer.close()
+
+    report = build_report_md(cfg, state, BOT)
+    assert secret not in report
+    assert mask_secret(secret) in report or "скрыто" in report
+    graph = build_graph(state, BOT)
+    graph_str = str(graph)
+    assert secret not in graph_str
+    assert "[hidden]" in graph_str
+
+
+def test_comparison_deduplicates_root_sections_per_bot():
+    stats = [
+        {
+            "bot": "@shop",
+            "screens": 3,
+            "buttons": 5,
+            "blocked_buttons": 0,
+            "product_screens": 1,
+            "photo_product_screens": 0,
+            "max_depth": 2,
+            "timeouts_errors": 0,
+            "transitions": 2,
+            "metrics": {},
+            "root_sections": ["Каталог 1", "Каталог 2"],
+            "result_counts": {"edit": 1, "new": 1},
+            "price_examples": [],
+            "no_stock_hits": 0,
+            "blocked_reasons": {},
+            "checkout_zone_screens": [],
+        }
+    ]
+    md = build_comparison_md(stats)
+    assert "**Каталог/товары** — у 1 из 1 ботов" in md
+    assert "у 2 из 1 ботов" not in md
+
+
+def test_format_bot_report_escapes_triple_backticks_in_tree():
+    md = format_report_markdown(
+        bot="@tree",
+        screens=[
+            {"id": 1, "screen_id": "s0", "depth_min": 0, "requires_input": False},
+            {"id": 2, "screen_id": "s1", "depth_min": 1, "requires_input": False},
+        ],
+        transitions=[
+            {
+                "from_screen": "s0",
+                "to_screen": "s1",
+                "action": "code ```block```",
+                "action_type": "callback",
+                "result_type": "edit",
+            }
+        ],
+        routes=[],
+        buttons=[],
+        texts={"s0": "Root", "s1": "Next"},
+        metrics={},
+        actions_total=1,
+        starts_total=1,
+        premium_by_screen={},
+        versions_by_screen={},
+        media_by_screen={},
+        price_re=Config().compiled_price(),
+    )
+    assert "````" in md
+
+
+def test_maps_generated_offline_valid(cfg, state, tmp_path):
+    """Generates map.html, map.svg, map.mmd offline with escaping."""
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "s_1", "fp_1", 0, "Screen <script>alert(1)</script>", False)
+    state.upsert_screen(BOT, "s_2", "fp_2", 1, "Category Screen", True)
+    state.upsert_graph_edge(
+        BOT,
+        {"source_screen_id": "s_1", "action_id": "act_cat", "destination_screen_id": "s_2", "confidence": 1.0, "is_stable": 1},
+    )
+
+    maps = generate_maps(state, BOT, tmp_path)
+    html_content = maps["html"].read_text(encoding="utf-8")
+    svg_content = maps["svg"].read_text(encoding="utf-8")
+    mmd_content = maps["mmd"].read_text(encoding="utf-8")
+
+    assert "<script>alert(1)</script>" not in html_content
+    assert "s_1" in html_content and "s_2" in html_content
+    assert "<svg" in svg_content
+    assert "graph TD" in mmd_content
+
+
+def test_map_html_xss_escaping_for_injected_labels(cfg, state, tmp_path):
+    """Escapes dangerous HTML fragments in screen texts and button labels inside map.html."""
+    import json
+    import shutil
+    import subprocess
+    from conftest import make_message_capture
+    from tg_flowmap.dast.models import ButtonRef
+
+    state.register_bot(BOT)
+    xss_text = "Screen with <img src=x onerror=alert(1)>"
+    xss_label = "<svg/onload=alert(2)>"
+    state.upsert_screen(BOT, "s_xss", "fp_xss", 0, xss_text, False)
+
+    rowid = state.insert_message(make_message_capture(BOT, raw_text=xss_text), "s_xss")
+    btn = ButtonRef(0, 0, xss_label, "callback", callback_data=b"xss")
+    state.insert_button_instances(BOT, "s_xss", rowid, [btn])
+    state.insert_buttons(BOT, "s_xss", rowid, [btn], ["fp_btn_xss"])
+
+    maps = generate_maps(state, BOT, tmp_path)
+    html_content = maps["html"].read_text(encoding="utf-8")
+    assert "<img src=x onerror=alert(1)>" not in html_content
+    assert "<svg/onload=alert(2)>" not in html_content
+
+    node_bin = shutil.which("node")
+    if node_bin is not None:
+        harness = Path(__file__).resolve().parents[1] / "visualizer" / "viewer_harness.cjs"
+        harness_cfg = tmp_path / "dast_xss_cfg.json"
+        harness_cfg.write_text(
+            json.dumps({"dast": True, "probe": 'return { inspectorHtml: document.getElementById("inspector").innerHTML };'}),
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        assert proc.returncode == 0, proc.stderr
+        inspector_html = json.loads(proc.stdout)["inspectorHtml"]
+        assert "&lt;img src=x onerror=alert(1)&gt;" in inspector_html
+        assert "&lt;svg/onload=alert(2)&gt;" in inspector_html
+        assert "<img src=x" not in inspector_html
+        assert "<svg/onload" not in inspector_html
+
+
+def test_map_render_handles_null_confidence(tmp_path: Path):
+    state = State(tmp_path / "test.db")
+    bot = "@testbot"
+    state.register_bot(bot)
+    state.upsert_screen(bot, "s_1", "fp_1", 0, "Home", False)
+    state.upsert_screen(bot, "s_2", "fp_2", 1, "Catalog", False)
+    state.upsert_graph_edge(
+        bot,
+        {
+            "source_screen_id": "s_1",
+            "action_id": "act_null",
+            "destination_screen_id": "s_2",
+            "confidence": None,
+            "is_stable": None,
+            "observations_count": None,
+        },
+    )
+    maps = generate_maps(state, bot, tmp_path / "out")
+    html_content = maps["html"].read_text(encoding="utf-8")
+    assert "s_1" in html_content
+    state.close()

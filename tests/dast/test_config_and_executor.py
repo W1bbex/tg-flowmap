@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tg_flowmap.dast.config import Config, load_config
+import pytest
+
+from tg_flowmap.dast.config import Config, load_config, load_manual_answers
 from tg_flowmap.dast.navigation_executor import NavigationExecutor
 from tg_flowmap.dast.navigation_graph import NavigationGraph
 from tg_flowmap.dast.safety import SafetyFilter
@@ -105,4 +107,127 @@ def test_to_button_ref_handles_invalid_base64_callback():
     )
     assert btn.callback_data is None
     assert btn.label == "Broken"
+
+
+def test_config_bots_dedupe_and_validation(tmp_path):
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({
+        "api_id": 1, "api_hash": "h",
+        "bots": ["@alpha", "alpha", "", "@Beta", None],
+    }), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_config(cfg_file)
+
+    cfg_file.write_text(json.dumps({
+        "api_id": 1, "api_hash": "h",
+        "bots": ["@alpha", "alpha", "", "beta", "@Gamma"],
+    }), encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.bots == ["@alpha", "@beta", "@gamma"]
+
+
+def test_config_bots_wrong_type_rejected(tmp_path):
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps({"api_id": 1, "api_hash": "h", "bots": "@single_string"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        load_config(cfg_file)
+
+
+def test_manual_answers_loaded_from_config_root(tmp_path):
+    (tmp_path / "manual_answers.json").write_text(json.dumps({"@b": {"screens": []}}), encoding="utf-8")
+    data = load_manual_answers(tmp_path / "manual_answers.json")
+    assert "@b" in data
+
+
+def test_dast_config_to_dict_json_serializable(tmp_path: Path) -> None:
+    """Verifies that custom_output_dir Path serializes cleanly in to_dict() and save()."""
+    cfg = Config(root=tmp_path, custom_output_dir=tmp_path / "custom")
+    d = cfg.to_dict()
+    assert isinstance(d["custom_output_dir"], str)
+    dumped = json.dumps(d)
+    assert "custom" in dumped
+
+    save_file = tmp_path / "cfg.json"
+    cfg.save(save_file)
+    assert save_file.exists()
+
+
+def test_setup_logging_is_idempotent(tmp_path: Path):
+    import logging
+    from tg_flowmap.dast.logging_setup import setup_logging
+
+    log_dir = tmp_path / "logs"
+    root_log = logging.getLogger()
+    tl_log = logging.getLogger("telethon")
+    original = {log: (list(log.handlers), log.level, log.propagate) for log in (root_log, tl_log)}
+    added_handlers = set()
+    before_count = len(tl_log.handlers)
+    try:
+        setup_logging(log_dir=log_dir)
+        setup_logging(log_dir=log_dir)
+        assert len(tl_log.handlers) == before_count + 1
+        for log, (handlers, _, _) in original.items():
+            added_handlers.update(set(log.handlers) - set(handlers))
+    finally:
+        for log, (handlers, level, propagate) in original.items():
+            for h in set(log.handlers) - set(handlers):
+                log.removeHandler(h)
+                added_handlers.add(h)
+            log.setLevel(level)
+            log.propagate = propagate
+        for h in added_handlers:
+            h.close()
+
+
+def test_telethon_logging_rotation_to_file(tmp_path):
+    """Real log records rotate into two backups after reaching the size limit."""
+    import logging
+    from tg_flowmap.dast.logging_setup import setup_logging
+
+    log_dir = tmp_path / "logs"
+    root = logging.getLogger()
+    telethon = logging.getLogger("telethon")
+    original = {logger: (list(logger.handlers), logger.level, logger.propagate) for logger in (root, telethon)}
+    added_handlers = set()
+    try:
+        setup_logging(log_dir=log_dir, max_mb=0.001, backup_count=2)
+        for logger, (handlers, _, _) in original.items():
+            added_handlers.update(set(logger.handlers) - set(handlers))
+        for number in range(30):
+            telethon.info("event-%02d %s", number, "x" * 200)
+        telethon.info("latest-record-marker")
+        for handler in added_handlers:
+            handler.flush()
+        assert {path.name for path in log_dir.iterdir()} == {"telethon.log", "telethon.log.1", "telethon.log.2"}
+        assert "latest-record-marker" in (log_dir / "telethon.log").read_text(encoding="utf-8")
+        assert "event-" in (log_dir / "telethon.log.1").read_text(encoding="utf-8")
+        assert "event-" in (log_dir / "telethon.log.2").read_text(encoding="utf-8")
+    finally:
+        for logger, (handlers, level, propagate) in original.items():
+            for handler in set(logger.handlers) - set(handlers):
+                logger.removeHandler(handler)
+                added_handlers.add(handler)
+            logger.setLevel(level)
+            logger.propagate = propagate
+        for handler in added_handlers:
+            handler.close()
+
+
+def test_config_contract_and_soft_migration():
+    """Verifies normalization and soft migration of legacy/invalid Config values."""
+    assert Config(navigation_mode="replay").navigation_mode == "legacy"
+    assert Config(navigation_mode="legacy").navigation_mode == "legacy"
+    assert Config(navigation_mode="frontier_first").navigation_mode == "graph"
+    assert Config(navigation_mode="graph").navigation_mode == "graph"
+    assert Config(navigation_mode="UNKNOWN_MODE").navigation_mode == "graph"
+
+    assert Config(frontier_strategy="locality").frontier_strategy == "graph_locality"
+    assert Config(frontier_strategy="graph_locality").frontier_strategy == "graph_locality"
+    assert Config(frontier_strategy="graph_only").frontier_strategy == "graph_only"
+    assert Config(frontier_strategy="bfs").frontier_strategy == "bfs"
+    assert Config(frontier_strategy="dfs").frontier_strategy == "dfs"
+    assert Config(frontier_strategy="UNKNOWN_STRAT").frontier_strategy == "graph_locality"
 

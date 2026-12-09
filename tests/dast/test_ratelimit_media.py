@@ -159,3 +159,198 @@ def test_navigator_download_media_uses_limiters_and_pauses_floodgate(tmp_path: P
     finally:
         writer.close()
         state.close()
+
+
+def test_media_size_guard_skips_download(tmp_path):
+    """Oversized documents are skipped without invoking client.download_media."""
+    from tg_flowmap.dast.media import download_media
+    from conftest import FakeMessage
+
+    class ExplodingClient:
+        async def download_media(self, *a, **k):
+            raise AssertionError("oversized media must not be downloaded")
+
+    class Doc:
+        size = 10 * 1024 * 1024
+        id = 1
+        mime_type = "image/png"
+
+    msg = FakeMessage(30, "cap", document=Doc())
+    result = asyncio.run(download_media(ExplodingClient(), msg, tmp_path, max_size_bytes=1024))
+    assert result is None
+
+
+def test_media_single_download_and_web_preview_metadata(tmp_path):
+    from tg_flowmap.dast.media import download_media
+    from conftest import FakeMessage
+
+    downloads = []
+
+    class OkClient:
+        async def download_media(self, msg, file=None):
+            Path(file).write_bytes(b"image data")
+            downloads.append(file)
+            return file
+
+    class Doc:
+        size = 100
+        id = 42
+        mime_type = "image/png"
+
+    class Web:
+        id = 999
+
+    msg = FakeMessage(31, "caption with link", document=Doc())
+    msg.web_preview = Web()
+
+    p = asyncio.run(download_media(OkClient(), msg, tmp_path))
+    assert p is not None
+    assert downloads == [p]
+    assert p.endswith(".png")
+
+    class BrokenClient:
+        async def download_media(self, msg, file=None):
+            Path(file).write_bytes(b"partial-corrupted")
+            raise RuntimeError("network fail")
+
+    msg_broken = FakeMessage(32, "broken", document=Doc())
+    p_broken = asyncio.run(download_media(BrokenClient(), msg_broken, tmp_path))
+    assert p_broken is None
+    assert not any("msg32" in f.name for f in Path(tmp_path).iterdir())
+
+
+def test_crawler_observes_single_media_download_and_stores_db(cfg, state, tmp_path):
+    from tg_flowmap.dast.models import PressOutcome
+    from conftest import FakeMessage, make_crawler
+
+    download_calls = []
+
+    class MockNav:
+        async def send_start(self):
+            return PressOutcome(kind="new", message=msg_start)
+
+        async def download_media(self, msg, media_dir):
+            download_calls.append(msg.id)
+            target = tmp_path / f"msg{msg.id}.png"
+            target.write_bytes(b"png data")
+            return str(target)
+
+    class Doc:
+        size = 50
+        id = 77
+        mime_type = "image/png"
+
+    class Web:
+        id = 88
+
+    msg_start = FakeMessage(40, "Menu with media", document=Doc())
+    msg_start.web_preview = Web()
+
+    crawler, _ = make_crawler(cfg, state, MockNav(), "@media_bot", tmp_path)
+    status = asyncio.run(crawler.run())
+    assert status == "done"
+    assert download_calls == [40]
+
+    media_rows = state._query("SELECT kind, file_path FROM media WHERE bot=? ORDER BY id", ("@media_bot",))
+    assert len(media_rows) == 2
+    doc_row = [r for r in media_rows if r["kind"] != "web_preview"][0]
+    web_row = [r for r in media_rows if r["kind"] == "web_preview"][0]
+    assert doc_row["file_path"] is not None and "msg40.png" in doc_row["file_path"]
+    assert web_row["file_path"] is None
+
+
+def test_media_file_name_scheme():
+    from tg_flowmap.dast.media import media_file_name
+    from conftest import FakeMessage
+
+    class Doc:
+        mime_type = "image/png"
+        id = 12345
+
+    msg = FakeMessage(9, "")
+    name = media_file_name(msg, "photo", "12345", doc=Doc())
+    assert name.startswith("msg9_photo_") and "12345" in name and name.endswith(".png")
+
+
+def test_floodgate_race_task_b_does_not_send_during_pause():
+    import time
+    from tg_flowmap.dast.ratelimit import FloodGate
+
+    async def scenario():
+        gate = FloodGate()
+        passed_global = asyncio.Event()
+        go_to_gate = asyncio.Event()
+        limiter_hits = []
+
+        async def bot_b_request():
+            await asyncio.sleep(0)
+            limiter_hits.append(time.monotonic())
+            passed_global.set()
+            await go_to_gate.wait()
+            await gate.wait_open()
+            return time.monotonic()
+
+        task_b = asyncio.create_task(bot_b_request())
+        await passed_global.wait()
+        await gate.pause(0.2)
+        paused_at = time.monotonic()
+        go_to_gate.set()
+        sent_at = await task_b
+        return sent_at, paused_at, limiter_hits
+
+    sent_at, paused_at, limiter_hits = asyncio.run(scenario())
+    assert limiter_hits
+    assert sent_at >= paused_at + 0.15
+
+
+def test_get_entity_goes_through_limiter_and_gate():
+    import time
+    from tg_flowmap.dast import scheduler
+    from tg_flowmap.dast.ratelimit import FloodGate
+
+    calls = []
+
+    class FakeClient:
+        async def get_entity(self, bot):
+            calls.append(("get_entity", bot))
+            return type("E", (), {"id": 123})()
+
+    async def scenario():
+        gate = FloodGate()
+        await gate.pause(0.15)
+        limiter_acquired = []
+
+        class L:
+            async def acquire(self):
+                limiter_acquired.append(1)
+
+        t0 = time.monotonic()
+        ent = await scheduler._resolve_entity(FakeClient(), "@ratelimit_bot", L(), gate)
+        return ent, time.monotonic() - t0, limiter_acquired, calls
+
+    ent, dt, limiter_acquired, calls = asyncio.run(scenario())
+    assert ent.id == 123
+    assert limiter_acquired
+    assert dt >= 0.12
+    assert calls == [("get_entity", "@ratelimit_bot")]
+
+
+def test_global_limiter_ticket_leaky_bucket():
+    """Verifies that GlobalLimiter calculates intervals without holding lock during sleep."""
+    from tg_flowmap.dast.ratelimit import GlobalLimiter
+
+    limiter = GlobalLimiter(min_interval=0.05)
+
+    async def _worker():
+        t0 = asyncio.get_event_loop().time()
+        await limiter.acquire()
+        t1 = asyncio.get_event_loop().time()
+        return t1 - t0
+
+    async def _main():
+        return await asyncio.gather(_worker(), _worker(), _worker())
+
+    delays = asyncio.run(_main())
+    assert len(delays) == 3
+    assert delays[0] < 0.04
+    assert delays[1] >= 0.04

@@ -350,4 +350,75 @@ def test_safety_blocks_proceed_buttons_on_price_and_quantity_screen():
     assert pag_reason is None
 
 
+def test_requires_password_button_blocked_by_safety():
+    from pathlib import Path
+
+    s = SafetyFilter(Config(root=Path(".")))
+    ok, reason = s.button_verdict("Confirm", "callback", "Нейтральный экран", requires_password=True)
+    assert not ok and reason == "requires_password"
+
+
+def test_allowlist_does_not_bypass_hard_blocks():
+    from pathlib import Path
+
+    s = SafetyFilter(
+        Config(root=Path("."), allowed_button_labels=["Continue", "Далее", "Войти", "Купить 1 аккаунт"])
+    )
+    ok, reason = s.button_verdict("Continue", "callback", "Оплата заказа. К оплате: 100$")
+    assert not ok and reason == "checkout_screen"
+    ok, reason = s.button_verdict(
+        "Далее",
+        "callback",
+        "Переведите USDT на TRC20 кошелёк TQn9Y2khDD95J42FQtQTdwVVRvBoo4Vb7x",
+    )
+    assert not ok and reason == "payment_screen"
+    ok, reason = s.button_verdict("Войти", "callback", "Введите пароль")
+    assert not ok and reason == "password_required"
+    ok, reason = s.button_verdict("Continue", "callback", requires_password=True, screen_text="Нейтральный экран")
+    assert not ok and reason == "requires_password"
+    ok, _ = s.button_verdict("Купить 1 аккаунт", "callback", "Каталог")
+    assert ok
+
+
+def test_input_screen_with_only_cancel_back_button():
+    from pathlib import Path
+
+    s = SafetyFilter(Config(root=Path(".")))
+    assert s.screen_requires_input("Введите код подтверждения:", False, [])
+    assert s.screen_requires_input("Отправьте ваш email для продолжения", False, ["❌ Отмена", "⬅ Назад"])
+    assert not s.screen_requires_input("Отправьте ваш email", False, ["Каталог", "Профиль"])
+    assert not s.screen_requires_input("Главное меню", False, ["Каталог"])
+
+
+def test_safety_filter_blocks_inflected_danger_words_and_preserves_word_boundaries():
+    cfg = Config()
+    sf = SafetyFilter(cfg)
+
+    for label in (
+        "Оплатите заказ",
+        "Купите доступ",
+        "Подтвердите",
+        "Удалите",
+        "Вывести средства",
+        "Перевести",
+        "Confirmed",
+        "Withdraw",
+    ):
+        ok, reason = sf.button_verdict(label, "callback", "Обычный экран")
+        assert ok is False, f"Expected {label!r} to be blocked"
+        assert reason and reason.startswith("danger_word:")
+
+    for safe_label in ("Urban", "Preset"):
+        ok, reason = sf.button_verdict(safe_label, "callback", "Обычный экран")
+        assert ok is True, f"Expected {safe_label!r} to remain allowed, got {reason}"
+
+
+def test_safety_filter_blocks_destructive_emoji_on_nonsensitive_screen():
+    sf = SafetyFilter(Config())
+    for emoji in ("🗑", "🗑️", "❌", "🚫"):
+        ok, reason = sf.button_verdict(emoji, "callback", "Главное меню")
+        assert ok is False
+        assert reason == "destructive_emoji_button"
+
+
 
