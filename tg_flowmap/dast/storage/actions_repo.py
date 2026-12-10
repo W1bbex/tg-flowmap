@@ -283,6 +283,32 @@ class ActionsRepository:
                 out[bid] = {"to_screen": r["to_screen"], "result_type": r["result_type"]}
         return out
 
+    def transitions_by_button_and_action_id(self, bot: str) -> dict[tuple[int, str], dict]:
+        rows = self._db.query(
+            "SELECT button_rowid, action_id, to_screen, result_type FROM transitions "
+            "WHERE bot=? AND button_rowid IS NOT NULL AND action_id IS NOT NULL AND action_id != '' ORDER BY id DESC",
+            (bot,),
+        )
+        out: dict[tuple[int, str], dict] = {}
+        for r in rows:
+            key = (int(r["button_rowid"]), str(r["action_id"]))
+            if key not in out:
+                out[key] = {"to_screen": r["to_screen"], "result_type": r["result_type"]}
+        return out
+
+    def transitions_unkeyed_by_button_rowid(self, bot: str) -> dict[int, dict]:
+        rows = self._db.query(
+            "SELECT button_rowid, to_screen, result_type FROM transitions "
+            "WHERE bot=? AND button_rowid IS NOT NULL AND (action_id IS NULL OR action_id = '') ORDER BY id DESC",
+            (bot,),
+        )
+        out: dict[int, dict] = {}
+        for r in rows:
+            bid = r["button_rowid"]
+            if bid not in out:
+                out[bid] = {"to_screen": r["to_screen"], "result_type": r["result_type"]}
+        return out
+
     def unexplored_actions_all(self, bot: str, include_reply: bool = True) -> dict[str, list[dict]]:
         type_clause = "button_type IN ('callback', 'reply')" if include_reply else "button_type = 'callback'"
         rows = self._db.query(
@@ -372,11 +398,12 @@ class ActionsRepository:
         route_id: str | None,
         from_message_rowid: int | None,
         to_message_rowid: int | None,
+        action_id: str | None = None,
     ) -> int:
         cur = self._db.exec(
-            "INSERT OR REPLACE INTO transitions(bot, from_screen, to_screen, action, "
+            "INSERT INTO transitions(bot, from_screen, to_screen, action, "
             "action_type, result_type, button_rowid, route_id, from_message_rowid, "
-            "to_message_rowid, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "to_message_rowid, action_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 bot,
                 from_screen,
@@ -388,6 +415,7 @@ class ActionsRepository:
                 route_id,
                 from_message_rowid,
                 to_message_rowid,
+                action_id or None,
                 utcnow(),
             ),
         )

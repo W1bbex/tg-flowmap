@@ -93,6 +93,7 @@ class ActionRunner:
         )
 
         b_db_id = ctx.state.button_db_id(ctx.bot, screen_id, act.get("row"), act.get("col"))
+        press_action_id = str(getattr(exec_res.outcome, "action_id", None) or "")
         ctx.state.add_transition(
             ctx.bot,
             screen_id,
@@ -104,10 +105,11 @@ class ActionRunner:
             None,
             from_rowid,
             exec_res.nav_rowid,
+            action_id=press_action_id or None,
         )
         if exec_res.outcome and exec_res.outcome.callback is not None and b_db_id is not None:
             ctx.state.add_callback(
-                ctx.bot, b_db_id, str(getattr(exec_res.outcome, "action_id", None) or ""), exec_res.outcome.callback
+                ctx.bot, b_db_id, press_action_id, exec_res.outcome.callback
             )
 
         route_item: dict | None = None
@@ -433,6 +435,7 @@ class ActionRunner:
         ctx = self.ctx
         route_id = item.get("route_id")
         self._record_button_metric(b.button_type)
+        press_action_id = str(getattr(outcome, "action_id", None) or "")
         ctx.state.add_transition(
             ctx.bot,
             item["screen_id"],
@@ -444,10 +447,11 @@ class ActionRunner:
             route_id,
             from_rowid,
             to_rowid,
+            action_id=press_action_id or None,
         )
         if outcome.callback is not None and b.db_id is not None:
             ctx.state.add_callback(
-                ctx.bot, b.db_id, str(getattr(outcome, "action_id", None) or ""), outcome.callback
+                ctx.bot, b.db_id, press_action_id, outcome.callback
             )
 
         dst_screen = to_screen_id or (item["screen_id"] if outcome.kind == "answer_only" else None)

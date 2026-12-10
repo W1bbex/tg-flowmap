@@ -97,17 +97,22 @@ def build_graph(state: State, bot: str) -> dict:
             "requires_input": bool(s["requires_input"]),
             "depth": s["depth_min"],
         })
-    edges = [
-        {
+    edges: list[dict] = []
+    seen_edges: set[tuple[Any, ...]] = set()
+    for t in state.transitions_all(bot):
+        if not t["from_screen"]:
+            continue
+        edge_key = (t["from_screen"], t["to_screen"], t["action"], t["action_type"], t["result_type"])
+        if edge_key in seen_edges:
+            continue
+        seen_edges.add(edge_key)
+        edges.append({
             "from": t["from_screen"],
             "to": t["to_screen"],
             "action": t["action"],
             "action_type": t["action_type"],
             "result_type": t["result_type"],
-        }
-        for t in state.transitions_all(bot)
-        if t["from_screen"]
-    ]
+        })
     info = state.bot_info(bot) or {}
     crawl_status = str(info.get("status") or "unknown")
     frontier_remaining = state.frontier_active_count(bot)
@@ -153,7 +158,8 @@ def build_graph(state: State, bot: str) -> dict:
 
 
 def build_callbacks_json(state: State, bot: str) -> list[dict]:
-    trans_by_btn = state.transitions_by_button_rowid(bot)
+    trans_by_btn_action = state.transitions_by_button_and_action_id(bot)
+    trans_unkeyed_by_btn = state.transitions_unkeyed_by_button_rowid(bot)
     out = []
     for c in state.callbacks_all(bot):
         row = {
@@ -175,7 +181,11 @@ def build_callbacks_json(state: State, bot: str) -> list[dict]:
                 row["raw"] = json.loads(c["raw_json"])
             except json.JSONDecodeError:
                 row["raw"] = None
-        t = trans_by_btn.get(c["button_rowid"])
+        aid = str(c.get("action_id") or "").strip()
+        btn_rowid = c.get("button_rowid")
+        t = trans_by_btn_action.get((int(btn_rowid), aid)) if (btn_rowid is not None and aid) else None
+        if t is None and btn_rowid is not None:
+            t = trans_unkeyed_by_btn.get(int(btn_rowid))
         if t:
             row["next_screen"] = t["to_screen"]
             row["result"] = t["result_type"]

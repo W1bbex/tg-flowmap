@@ -539,3 +539,32 @@ def test_map_render_handles_null_confidence(tmp_path: Path):
     html_content = maps["html"].read_text(encoding="utf-8")
     assert "s_1" in html_content
     state.close()
+
+
+def test_callbacks_json_links_each_press_transition_by_action_id(tmp_path: Path):
+    from tg_flowmap.dast.models import ButtonRef, CallbackResult
+    from tg_flowmap.dast.reports import build_callbacks_json
+
+    state = State(tmp_path / "cb_action_links.db")
+    try:
+        state.register_bot(BOT)
+        state.upsert_screen(BOT, "s0", "fp0", 0, "Root")
+        state.upsert_screen(BOT, "s_first", "fp1", 1, "First")
+        state.upsert_screen(BOT, "s_second", "fp2", 1, "Second")
+        btn = ButtonRef(row=0, col=0, label="Toggle", button_type="callback", callback_data=b"tog", message_id=1)
+        btn_id = state.insert_buttons(BOT, "s0", 1, [btn], ["fp_tog"])[0]
+
+        state.add_callback(BOT, btn_id, "press_1", CallbackResult(message="One", duration_ms=10))
+        state.add_transition(BOT, "s0", "s_first", "Toggle", "callback", "edit", btn_id, None, 1, 2, action_id="press_1")
+
+        state.add_callback(BOT, btn_id, "press_2", CallbackResult(message="Two", duration_ms=12))
+        state.add_transition(BOT, "s0", "s_second", "Toggle", "callback", "new", btn_id, None, 1, 3, action_id="press_2")
+
+        exported = build_callbacks_json(state, BOT)
+        by_aid = {row["action_id"]: row for row in exported}
+        assert by_aid["press_1"]["next_screen"] == "s_first"
+        assert by_aid["press_1"]["result"] == "edit"
+        assert by_aid["press_2"]["next_screen"] == "s_second"
+        assert by_aid["press_2"]["result"] == "new"
+    finally:
+        state.close()

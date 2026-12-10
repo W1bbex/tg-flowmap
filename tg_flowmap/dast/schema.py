@@ -82,8 +82,8 @@ CREATE TABLE IF NOT EXISTS transitions(
   action TEXT, action_type TEXT, result_type TEXT,
   button_rowid INTEGER, route_id TEXT,
   from_message_rowid INTEGER, to_message_rowid INTEGER,
-  created_at TEXT,
-  UNIQUE(bot, from_screen, button_rowid)
+  action_id TEXT,
+  created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS routes(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -209,6 +209,7 @@ CREATE INDEX IF NOT EXISTS idx_screens_bot ON screens(bot);
 CREATE INDEX IF NOT EXISTS idx_messages_bot_screen ON messages(bot, screen_id);
 CREATE INDEX IF NOT EXISTS idx_buttons_screen ON buttons(bot, screen_id);
 CREATE INDEX IF NOT EXISTS idx_trans_from ON transitions(bot, from_screen);
+CREATE INDEX IF NOT EXISTS idx_trans_action_id ON transitions(bot, action_id);
 CREATE INDEX IF NOT EXISTS idx_frontier_status ON frontier(bot, status);
 CREATE INDEX IF NOT EXISTS idx_timeline_bot ON timeline(bot, ts);
 CREATE INDEX IF NOT EXISTS idx_timeline_action_id ON timeline(action_id);
@@ -233,5 +234,8 @@ _MIGRATION_COLUMNS: dict[str, dict[str, str]] = {
     },
     "entities": {
         "collapsed": "INTEGER DEFAULT 0",
+    },
+    "transitions": {
+        "action_id": "TEXT",
     },
 }

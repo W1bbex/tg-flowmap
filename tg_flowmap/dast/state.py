@@ -163,6 +163,12 @@ class State:
     def transitions_by_button_rowid(self, bot: str) -> dict[int, dict]:
         return self.actions.transitions_by_button_rowid(bot)
 
+    def transitions_by_button_and_action_id(self, bot: str) -> dict[tuple[int, str], dict]:
+        return self.actions.transitions_by_button_and_action_id(bot)
+
+    def transitions_unkeyed_by_button_rowid(self, bot: str) -> dict[int, dict]:
+        return self.actions.transitions_unkeyed_by_button_rowid(bot)
+
     def unexplored_actions_all(self, bot: str, include_reply: bool = True) -> dict[str, list[dict]]:
         return self.actions.unexplored_actions_all(bot, include_reply=include_reply)
 
@@ -190,10 +196,11 @@ class State:
         route_id: str | None,
         from_message_rowid: int | None,
         to_message_rowid: int | None,
+        action_id: str | None = None,
     ) -> int:
         return self.actions.add_transition(
             bot, from_screen, to_screen, action, action_type, result_type,
-            button_rowid, route_id, from_message_rowid, to_message_rowid,
+            button_rowid, route_id, from_message_rowid, to_message_rowid, action_id=action_id,
         )
 
     def transitions_all(self, bot: str) -> list[dict]:
