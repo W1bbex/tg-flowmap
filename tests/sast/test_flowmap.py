@@ -447,3 +447,17 @@ def test_empty_directory_reports_no_sources_in_markdown_json_and_stdout(tmp_path
     assert any(i["issue_type"] == "no_sources" for i in data["issues"])
 
 
+def test_sast_and_compare_reject_non_python_single_file(tmp_path: Path, capsys):
+    from tg_flowmap.cli import run_analysis
+    from tg_flowmap.compare_loader import load_target_data
+
+    notes = tmp_path / "notes.txt"
+    notes.write_text("", encoding="utf-8")
+
+    rc = run_analysis(notes, strict=True)
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "Неподдерживаемый тип файла" in captured.err
+    assert load_target_data(str(notes), tmp_path / "out") is None
+
+

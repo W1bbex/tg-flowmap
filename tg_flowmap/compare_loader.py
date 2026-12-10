@@ -19,6 +19,9 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
     """Загружает метрики и список экранов из исходников бота или из DAST `graph.json`."""
     p = Path(target)
     if p.exists():
+        if p.is_file() and p.suffix.lower() != ".py":
+            logger.error("Неподдерживаемый тип файла %s: для SAST-анализа требуется .py.", p)
+            return None
         parser = AstParser()
         if p.is_file():
             parser.parse_file(p)

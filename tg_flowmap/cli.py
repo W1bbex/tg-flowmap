@@ -159,6 +159,13 @@ def run_analysis(
         print(f"[ERROR] Целевой путь не существует: {target_path}", file=sys.stderr)
         return 1
 
+    if parser is None and target_path.is_file() and target_path.suffix.lower() != ".py":
+        print(
+            f"[ERROR] Неподдерживаемый тип файла: {target_path.name} (ожидается .py или каталог).",
+            file=sys.stderr,
+        )
+        return 1
+
     if parser is None:
         parser = AstParser()
         if target_path.is_file():
