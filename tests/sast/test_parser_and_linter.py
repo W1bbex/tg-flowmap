@@ -626,3 +626,42 @@ def test_connect_hub_returns_does_not_duplicate_existing_menu_edge():
         e for e in bmap.edges if e.from_node_id == "cb:settings_close" and e.to_node_id == "cb:menu"
     ]
     assert len(edges_to_menu) == 1
+
+
+def test_parse_dir_sorts_walk_order_for_deterministic_collision_ids(tmp_path: Path, monkeypatch):
+    import os
+
+    (tmp_path / "a_handlers.py").write_text(
+        '''
+from aiogram import F, Router
+
+router = Router()
+
+@router.callback_query(F.data == "open_menu")
+async def open_menu_a(call):
+    await call.message.edit_text("Menu A")
+''',
+        encoding="utf-8",
+    )
+    (tmp_path / "b_handlers.py").write_text(
+        '''
+from aiogram import F, Router
+
+router = Router()
+
+@router.callback_query(F.data == "open_menu")
+async def open_menu_b(call):
+    await call.message.edit_text("Menu B")
+''',
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        os,
+        "walk",
+        lambda _root: [(str(tmp_path), [], ["b_handlers.py", "a_handlers.py"])],
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    assert parser.nodes["cb:open_menu"].text_template == "Menu A"
+    assert parser.nodes["cb:open_menu#2"].text_template == "Menu B"

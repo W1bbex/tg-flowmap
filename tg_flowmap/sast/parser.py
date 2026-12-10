@@ -264,13 +264,14 @@ class AstParser:
 
         py_files: List[Path] = []
         for root, dirs, files in os.walk(dirpath):
-            dirs[:] = [d for d in dirs if d not in ignored_dirs and not d.startswith(".")]
+            dirs[:] = sorted(d for d in dirs if d not in ignored_dirs and not d.startswith("."))
             if not recursive:
                 dirs.clear()
-            for file in files:
+            for file in sorted(files):
                 # Exclude tests and mocks from production bot mapping
                 if file.endswith(".py") and not file.startswith("test_") and not file.endswith("_test.py"):
                     py_files.append(Path(root) / file)
+        py_files.sort()
 
         # Pass 1: Parse AST and collect module-level constants and keyboards
         parsed_trees: List[Tuple[Path, ast.AST]] = []
