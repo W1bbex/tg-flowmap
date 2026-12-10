@@ -202,14 +202,19 @@ class BotComparator:
                 rem = crawl_meta.get("frontier_remaining")
                 depth_limited = crawl_meta.get("depth_limited_actions")
                 limit_reason = crawl_meta.get("limit_reason")
+                run_started = crawl_meta.get("run_started")
                 if complete is False:
                     notes: list[str] = []
+                    if run_started is False:
+                        notes.append("новый обход не запускался")
                     if type(rem) is int and rem > 0:
                         notes.append(f"осталось в очереди: {rem}")
                     if type(depth_limited) is int and depth_limited > 0:
                         notes.append(f"ограничено по глубине (max_depth), пропущено действий: {depth_limited}")
                     elif limit_reason == "max_depth":
                         notes.append("ограничено по глубине (max_depth)")
+                    elif limit_reason in ("max_actions_per_bot", "max_restarts_per_bot"):
+                        notes.append(f"сработал лимит ({limit_reason})")
                     extra = f", {', '.join(notes)}" if notes else ""
                     warnings.append(f"> Неполный DAST-снимок {name} — статус обхода: {status}{extra}.")
                 elif complete is None:

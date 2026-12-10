@@ -94,7 +94,11 @@ class BotCrawler:
     def _prepare_run_state(self, resume: bool) -> bool:
         """Синхронно подготавливает состояние бота к запуску/возобновлению обхода."""
         ctx = self.context
+        ctx.run_started = False
+        ctx.run_actions = 0
         ctx.state.set_bot_status(ctx.bot, "running")
+        ctx.state.progress_set(ctx.bot, "run_started", "0")
+        ctx.state.progress_set(ctx.bot, "run_actions", "0")
         ctx.state.progress_set(ctx.bot, "depth_limited_actions", "0")
         ctx.state.progress_set(ctx.bot, "limit_reason", "")
         if resume:
@@ -146,13 +150,13 @@ class BotCrawler:
             )
             status = (
                 "limit_reached"
-                if (reason == "max_restarts_per_bot reached" or has_pending)
+                if (reason == "max_restarts_per_bot reached" or has_pending or not ctx.run_started)
                 else "done"
             )
             limit_reason = (
-                "max_actions_per_bot"
-                if reason == "max_actions_per_bot reached"
-                else "max_restarts_per_bot"
+                ("max_actions_per_bot" if reason == "max_actions_per_bot reached" else "max_restarts_per_bot")
+                if status == "limit_reached"
+                else ("max_depth" if depth_limited > 0 else "")
             )
             ctx.state.progress_set(ctx.bot, "limit_reason", limit_reason)
             ctx.state.set_bot_status(ctx.bot, status)
@@ -206,6 +210,7 @@ class BotCrawler:
 
     def _record_start_bump(self) -> None:
         ctx = self.context
+        ctx.mark_run_started()
         ctx.bump_action()
         ctx.metrics.start_count += 1
         ctx.state.metric_incr(ctx.bot, "start_count", 1)
@@ -355,6 +360,8 @@ class BotCrawler:
             actions_done = await asyncio.to_thread(ctx.actions_count)
             if actions_done >= ctx.cfg.max_actions_per_bot:
                 raise AbortScan("max_actions_per_bot reached")
+            if not ctx.run_started:
+                await asyncio.to_thread(ctx.mark_run_started)
 
             legacy_item = await asyncio.to_thread(ctx.state.pop_frontier, ctx.bot)
             if legacy_item is not None:

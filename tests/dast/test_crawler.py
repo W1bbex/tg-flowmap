@@ -448,3 +448,49 @@ def test_dast_services_operate_via_explicit_crawler_context(cfg, state, tmp_path
     assert crawler.context.current_msg_rowid == 77
     crawler.stop()
     assert crawler.context.stopped is True
+
+
+def test_repeat_run_with_exhausted_budget_does_not_mark_old_graph_complete(cfg, state, tmp_path):
+    from tg_flowmap.core.comparator import BotComparator
+    from tg_flowmap.dast.reports import build_graph
+    from conftest import make_crawler as mk
+
+    cfg.max_actions_per_bot = 2
+    menu = FakeMessage(1, "Menu", reply_markup=inline_markup([[("Only", b"only")]]))
+    sub = FakeMessage(2, "Sub", reply_markup=None)
+    nav = FakeNavigator(menu, {b"only": {"kind": "edit", "msg": sub}})
+
+    crawler1, writer1 = mk(cfg, state, nav, BOT, tmp_path)
+    try:
+        assert asyncio.run(crawler1.run()) == "done"
+        graph1 = build_graph(state, BOT)
+        assert graph1["crawl_meta"]["complete"] is True
+        assert graph1["crawl_meta"]["run_started"] is True
+        assert graph1["crawl_meta"]["run_actions"] == 2
+    finally:
+        writer1.close()
+
+    nav.presses.clear()
+    crawler2, writer2 = mk(cfg, state, nav, BOT, tmp_path)
+    try:
+        status2 = asyncio.run(crawler2.run(resume=False))
+        assert status2 == "limit_reached"
+        assert nav.presses == []
+        graph2 = build_graph(state, BOT)
+        meta2 = graph2["crawl_meta"]
+        assert meta2["status"] == "limit_reached"
+        assert meta2["complete"] is False
+        assert meta2["run_started"] is False
+        assert meta2["run_actions"] == 0
+        assert meta2["limit_reason"] == "max_actions_per_bot"
+
+        comp_md = BotComparator(
+            BOT,
+            graph2,
+            "@other",
+            {"nodes": [], "edges": [], "crawl_meta": {"status": "done", "complete": True, "frontier_remaining": 0}},
+        ).build_comparison_markdown()
+        assert f"Неполный DAST-снимок {BOT}" in comp_md
+        assert "новый обход не запускался" in comp_md
+    finally:
+        writer2.close()

@@ -39,6 +39,8 @@ class CrawlerContext:
     action_retries: dict[str, int] = field(default_factory=dict)
     stopped: bool = False
     exhausted_unexplored: bool = False
+    run_started: bool = False
+    run_actions: int = 0
     current_screen_id: str | None = None
     current_msg: Any = None
     current_msg_rowid: int | None = None
@@ -55,9 +57,16 @@ class CrawlerContext:
     async def ensure_action_budget_async(self) -> None:
         await asyncio.to_thread(self.ensure_action_budget)
 
+    def mark_run_started(self) -> None:
+        if not self.run_started:
+            self.run_started = True
+            self.state.progress_set(self.bot, "run_started", "1")
+
     def bump_action(self) -> int:
         """Считает каждое Telegram-действие в общем бюджете."""
         n = self.state.progress_incr(self.bot, "actions")
+        self.run_actions += 1
+        self.state.progress_incr(self.bot, "run_actions")
         self.metrics.telegram_actions += 1
         self.state.metric_incr(self.bot, "telegram_actions", 1)
         if n > self.cfg.max_actions_per_bot:
