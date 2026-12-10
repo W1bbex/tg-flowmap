@@ -11,6 +11,28 @@ _CALLBACK_VAR_NAMES = ("data", "call_data", "callback_data", "cb_data", "query_d
 _DYNAMIC_CB_PLACEHOLDER_RE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*|\*")
 
 
+def extract_callback_prefixes(tree: ast.AST, active_constants: Optional[dict[str, Any]] = None) -> dict[str, str]:
+    """Collects `class Name(CallbackData, prefix=...)` mappings from AST."""
+    prefixes: dict[str, str] = {}
+    consts = active_constants or {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        base_names = {
+            (getattr(base, "id", None) or getattr(base, "attr", None) or "")
+            for base in node.bases
+        }
+        if "CallbackData" not in base_names and not any(b in prefixes for b in base_names):
+            continue
+        for kw in node.keywords:
+            if kw.arg == "prefix":
+                val = _ast_to_value(kw.value, {}, consts)
+                if isinstance(val, str) and val and not val.startswith("$"):
+                    prefixes[node.name] = val
+                break
+    return prefixes
+
+
 def match_callback_regex(cb: str, raw_regex: str) -> bool:
     """Matches concrete or dynamic `$var`/`*` callback patterns against a callback regex."""
     if not cb or not raw_regex or len(raw_regex) > 256:
@@ -294,12 +316,17 @@ def _eval_action_filter_expr(expr: ast.AST, active_constants: dict[str, Any]) ->
     return None
 
 
-def _eval_callback_factory_filter(node: ast.Call, active_constants: dict[str, Any]) -> Optional[List[CallbackRouteSpec]]:
+def _eval_callback_factory_filter(
+    node: ast.Call,
+    active_constants: dict[str, Any],
+    callback_prefixes: Optional[dict[str, str]] = None,
+) -> Optional[List[CallbackRouteSpec]]:
     if not isinstance(node.func, ast.Attribute):
         return None
     factory_name = getattr(node.func.value, "id", "") or getattr(node.func.value, "attr", "")
     if not factory_name:
         return None
+    prefix = (callback_prefixes or {}).get(factory_name, factory_name)
     actions: Optional[List[str]] = None
     for kw in node.keywords:
         if kw.arg in ("action", "act", "type"):
@@ -316,11 +343,20 @@ def _eval_callback_factory_filter(node: ast.Call, active_constants: dict[str, An
         if not actions:
             return []
     if actions is None:
+        if prefix != factory_name:
+            aliases = tuple(dict.fromkeys((prefix, f"{factory_name}:*", factory_name)))
+            return [CallbackRouteSpec(f"{prefix}:*", aliases)]
         return [CallbackRouteSpec(f"{factory_name}:*", (factory_name,))]
+    if prefix != factory_name:
+        return [CallbackRouteSpec(f"{prefix}:{act}", (f"{factory_name}:{act}",)) for act in actions]
     return [CallbackRouteSpec(f"{factory_name}:{act}") for act in actions]
 
 
-def _eval_callback_filter_expr(expr: ast.AST, active_constants: dict[str, Any]) -> Optional[List[CallbackRouteSpec]]:
+def _eval_callback_filter_expr(
+    expr: ast.AST,
+    active_constants: dict[str, Any],
+    callback_prefixes: Optional[dict[str, str]] = None,
+) -> Optional[List[CallbackRouteSpec]]:
     """Evaluates boolean AND/OR semantics for callback decorator filter expressions.
 
     Returns:
@@ -329,19 +365,25 @@ def _eval_callback_filter_expr(expr: ast.AST, active_constants: dict[str, Any]) 
         or the list of matched callback route specs.
     """
     if isinstance(expr, ast.Lambda):
-        return _eval_callback_filter_expr(expr.body, active_constants)
+        return _eval_callback_filter_expr(expr.body, active_constants, callback_prefixes=callback_prefixes)
 
     if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.Invert, ast.Not)):
         return None
 
     if isinstance(expr, ast.BoolOp) and isinstance(expr.op, (ast.And, ast.Or)):
-        return _combine_callback_exprs(expr.values, is_and=isinstance(expr.op, ast.And), active_constants=active_constants)
+        return _combine_callback_exprs(
+            expr.values,
+            is_and=isinstance(expr.op, ast.And),
+            active_constants=active_constants,
+            callback_prefixes=callback_prefixes,
+        )
 
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.BitAnd, ast.BitOr)):
         return _combine_callback_exprs(
             [expr.left, expr.right],
             is_and=isinstance(expr.op, ast.BitAnd),
             active_constants=active_constants,
+            callback_prefixes=callback_prefixes,
         )
 
     if isinstance(expr, ast.Compare):
@@ -376,13 +418,17 @@ def _eval_callback_filter_expr(expr: ast.AST, active_constants: dict[str, Any]) 
                 ]
                 return _dedupe_callback_specs(specs) if specs else None
             if attr == "filter":
-                return _eval_callback_factory_filter(expr, active_constants)
+                return _eval_callback_factory_filter(expr, active_constants, callback_prefixes=callback_prefixes)
 
         call_name = (getattr(expr.func, "attr", None) or getattr(expr.func, "id", "") or "").lower()
         if call_name in ("and_f", "all_"):
-            return _combine_callback_exprs(expr.args, is_and=True, active_constants=active_constants)
+            return _combine_callback_exprs(
+                expr.args, is_and=True, active_constants=active_constants, callback_prefixes=callback_prefixes
+            )
         if call_name in ("or_f", "any_"):
-            return _combine_callback_exprs(expr.args, is_and=False, active_constants=active_constants)
+            return _combine_callback_exprs(
+                expr.args, is_and=False, active_constants=active_constants, callback_prefixes=callback_prefixes
+            )
         if call_name == "invert_f":
             return None
 
@@ -393,10 +439,11 @@ def _combine_callback_exprs(
     nodes: Sequence[ast.AST],
     is_and: bool,
     active_constants: dict[str, Any],
+    callback_prefixes: Optional[dict[str, str]] = None,
 ) -> Optional[List[CallbackRouteSpec]]:
     acc: Optional[List[CallbackRouteSpec]] = None
     for sub_node in nodes:
-        sub = _eval_callback_filter_expr(sub_node, active_constants)
+        sub = _eval_callback_filter_expr(sub_node, active_constants, callback_prefixes=callback_prefixes)
         if is_and:
             if sub is None:
                 continue
@@ -412,7 +459,10 @@ def _combine_callback_exprs(
     return acc
 
 
-def _extract_callback_decorator_routes(dec_str: str) -> List[str]:
+def _extract_callback_decorator_routes(
+    dec_str: str,
+    callback_prefixes: Optional[dict[str, str]] = None,
+) -> List[str]:
     routes: List[str] = []
     for m in re.finditer(r'F\.data\s*==\s*["\']([^"\']+)["\']', dec_str):
         routes.append(m.group(1))
@@ -425,13 +475,16 @@ def _extract_callback_decorator_routes(dec_str: str) -> List[str]:
             routes.append(item.group(1))
     for m in re.finditer(r'(\w+Callback\w*)\.filter\(([^)]*)\)', dec_str):
         factory_name = m.group(1)
+        prefix = (callback_prefixes or {}).get(factory_name, factory_name)
         act_m = re.search(r'action\s*==\s*["\']([\w:-]+)["\']', m.group(2))
-        routes.append(f"{factory_name}:{act_m.group(1)}" if act_m else f"{factory_name}:*")
+        routes.append(f"{prefix}:{act_m.group(1)}" if act_m else f"{prefix}:*")
     return routes
 
 
 def extract_callback_decorator_specs_ast(
-    dec: ast.AST, active_constants: dict[str, Any]
+    dec: ast.AST,
+    active_constants: dict[str, Any],
+    callback_prefixes: Optional[dict[str, str]] = None,
 ) -> List[CallbackRouteSpec]:
     """Extracts callback route specs from a decorator AST node."""
     if isinstance(dec, ast.Call):
@@ -440,11 +493,20 @@ def extract_callback_decorator_specs_ast(
             if kw.arg in ("func", "filter", "filters"):
                 filter_nodes.append(kw.value)
         if filter_nodes:
-            evaluated = _combine_callback_exprs(filter_nodes, is_and=True, active_constants=active_constants)
+            evaluated = _combine_callback_exprs(
+                filter_nodes,
+                is_and=True,
+                active_constants=active_constants,
+                callback_prefixes=callback_prefixes,
+            )
             if evaluated is not None:
                 return evaluated
     else:
-        evaluated = _eval_callback_filter_expr(dec, active_constants)
+        evaluated = _eval_callback_filter_expr(
+            dec,
+            active_constants,
+            callback_prefixes=callback_prefixes,
+        )
         if evaluated is not None:
             return evaluated
 
@@ -452,7 +514,7 @@ def extract_callback_decorator_specs_ast(
         return []
 
     dec_str = ast.unparse(dec) if hasattr(ast, "unparse") else ""
-    fallback_routes = _extract_callback_decorator_routes(dec_str)
+    fallback_routes = _extract_callback_decorator_routes(dec_str, callback_prefixes=callback_prefixes)
     specs: List[CallbackRouteSpec] = []
     seen: set[str] = set()
     for route in fallback_routes:

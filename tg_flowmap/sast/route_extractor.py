@@ -13,7 +13,7 @@ from tg_flowmap.sast.decorator_filters import (
 )
 from tg_flowmap.sast.dispatch_parser import DispatchParser
 from tg_flowmap.sast.evaluator import _ast_to_value
-from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file
+from tg_flowmap.sast.parse_state import AstParseState, get_callback_prefixes_for_file, get_constants_for_file
 
 
 class RouteExtractor:
@@ -250,11 +250,14 @@ class RouteExtractor:
     def inspect_decorated_handler(self, func_node: ast.FunctionDef | ast.AsyncFunctionDef, filepath: Path) -> None:
         """Handles aiogram / telebot decorators: `@dp.callback_query(...)` or `@dp.message(Command(...))`."""
         active_constants = get_constants_for_file(self.state, filepath)
+        callback_prefixes = get_callback_prefixes_for_file(self.state, filepath)
         for dec in func_node.decorator_list:
             dec_kind = self._decorator_kind(dec)
 
             if dec_kind == "callback":
-                specs = extract_callback_decorator_specs_ast(dec, active_constants)
+                specs = extract_callback_decorator_specs_ast(
+                    dec, active_constants, callback_prefixes=callback_prefixes
+                )
                 if not specs:
                     continue
                 text_template, kb_ref, inline_kb = self.dispatch_parser.find_message_dispatch(func_node.body, filepath)

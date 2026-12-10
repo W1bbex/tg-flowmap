@@ -257,3 +257,46 @@ async def on_admin_cancel(call):
     assert ("cb:re:^client_cancel:\\d+$", "dynamic") in edges_from_start
     assert ("cb:re:^admin_cancel:\\d+:today$", "dynamic") in edges_from_start
 
+
+def test_callback_data_declared_prefix_resolves_factory_filter_without_dead_end(tmp_path: Path) -> None:
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+    from tg_flowmap.sast.parser import AstParser
+
+    bot_file = tmp_path / "prefix_factory_bot.py"
+    bot_file.write_text(
+        '''
+from aiogram import Router
+from aiogram.filters import Command
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+router = Router()
+
+class Item(CallbackData, prefix="item"):
+    id: int
+
+def catalog_kb(item_id: int):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Литерал", callback_data="item:42")],
+        [InlineKeyboardButton(text="Шаблон", callback_data=f"item:{item_id}")],
+    ])
+
+@router.message(Command("start"))
+async def start_cmd(message):
+    await message.answer("Каталог", reply_markup=catalog_kb(7))
+
+@router.callback_query(Item.filter())
+async def on_item(call):
+    await call.answer("Карточка товара")
+''',
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    assert "cb:item:*" in parser.nodes
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    assert [i for i in bmap.issues if i.issue_type == "dead_end"] == []
+    assert [i for i in bmap.issues if i.issue_type == "dangling_handler"] == []
+    assert run_analysis(bot_file, strict=True) == 0
+

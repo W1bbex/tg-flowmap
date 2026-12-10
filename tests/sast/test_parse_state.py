@@ -48,8 +48,10 @@ def beta_kb():
 
     parser = AstParser()
     assert isinstance(parser.state, AstParseState)
-    assert len(fields(AstParseState)) == 22
-    assert {"stem_to_files", "ambiguous_menu_commands"}.issubset({f.name for f in fields(AstParseState)})
+    assert len(fields(AstParseState)) == 25
+    assert {"stem_to_files", "ambiguous_menu_commands", "global_callback_prefixes"}.issubset(
+        {f.name for f in fields(AstParseState)}
+    )
 
     parser.parse_file(file_a)
     snapshot = parser.state

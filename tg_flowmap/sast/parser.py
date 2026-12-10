@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from tg_flowmap.core.models import Keyboard, MessageNode
 from tg_flowmap.sast.command_parser import CommandParser
+from tg_flowmap.sast.decorator_filters import extract_callback_prefixes
 from tg_flowmap.sast.dispatch_parser import DispatchParser
 from tg_flowmap.sast.evaluator import extract_module_constants
 from tg_flowmap.sast.keyboard_parser import KeyboardParser
@@ -360,6 +361,21 @@ class AstParser:
                 self.state.global_constants.pop(k, None)
             elif k not in self.state.global_constants or (filepath is not None and owners == {str(filepath)}):
                 self.state.global_constants[k] = v
+
+        prefixes = extract_callback_prefixes(tree, constants)
+        if filepath is not None:
+            file_str = str(filepath)
+            self.state.module_callback_prefixes.setdefault(file_str, {}).update(prefixes)
+            for cls_name in prefixes:
+                self.state.prefix_source_modules.setdefault(cls_name, set()).add(file_str)
+        for cls_name, prefix in prefixes.items():
+            owners = self.state.prefix_source_modules.get(cls_name, set())
+            if len(owners) > 1:
+                self.state.global_callback_prefixes.pop(cls_name, None)
+            elif cls_name not in self.state.global_callback_prefixes or (
+                filepath is not None and owners == {str(filepath)}
+            ):
+                self.state.global_callback_prefixes[cls_name] = prefix
 
     def _get_constants_for_file(self, filepath: Optional[Path] = None) -> Dict[str, Any]:
         return get_constants_for_file(self.state, filepath)
