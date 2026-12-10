@@ -139,7 +139,11 @@ def test_scheduler_completes_other_bot_after_crawler_failure(cfg, monkeypatch):
     client.disconnect = AsyncMock()
     monkeypatch.setattr(scheduler, "create_client", AsyncMock(return_value=client))
     monkeypatch.setattr(scheduler, "ensure_authorized", AsyncMock(return_value=True))
-    monkeypatch.setattr(scheduler, "_resolve_entity", AsyncMock(side_effect=[SimpleNamespace(id=111), SimpleNamespace(id=222)]))
+    monkeypatch.setattr(
+        scheduler,
+        "_resolve_entity",
+        AsyncMock(side_effect=[SimpleNamespace(id=111, bot=True), SimpleNamespace(id=222, bot=True)]),
+    )
     monkeypatch.setattr(scheduler, "setup_logging", lambda **_: None)
     attempted = []
     cfg.max_parallel_bots = 2
@@ -162,5 +166,39 @@ def test_scheduler_completes_other_bot_after_crawler_failure(cfg, monkeypatch):
     try:
         assert saved.bot_info("@bot_err")["status"] == "error"
         assert saved.bot_info("@bot_ok")["status"] == "done"
+    finally:
+        saved.close()
+
+
+def test_scheduler_rejects_non_bot_entity_without_sending_start(cfg, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    client = MagicMock()
+    client.disconnect = AsyncMock()
+    client.add_event_handler = MagicMock()
+    monkeypatch.setattr(scheduler, "create_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(scheduler, "ensure_authorized", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        scheduler,
+        "_resolve_entity",
+        AsyncMock(side_effect=[SimpleNamespace(id=999, bot=False), SimpleNamespace(id=998)]),
+    )
+    monkeypatch.setattr(scheduler, "setup_logging", lambda **_: None)
+    run_spy = AsyncMock(side_effect=AssertionError("BotCrawler.run must not be called for non-bot entities"))
+    monkeypatch.setattr(scheduler.BotCrawler, "run", run_spy)
+
+    result = asyncio.run(scheduler.run_scan(cfg, ["@regular_user", "@some_channel"]))
+
+    assert result == {
+        "@regular_user": "error: target is not a Telegram bot",
+        "@some_channel": "error: target is not a Telegram bot",
+    }
+    client.add_event_handler.assert_not_called()
+    run_spy.assert_not_called()
+    saved = State(cfg.db_path)
+    try:
+        assert saved.bot_info("@regular_user")["status"] == "error"
+        assert saved.bot_info("@some_channel")["status"] == "error"
     finally:
         saved.close()

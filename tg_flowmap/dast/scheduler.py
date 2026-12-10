@@ -49,6 +49,10 @@ def _make_event_handler(router: EventRouter, kind: str):
     return handler
 
 
+def _is_bot_entity(entity) -> bool:
+    return getattr(entity, "id", None) is not None and getattr(entity, "bot", None) is True
+
+
 async def _resolve_entity(client, bot: str, global_limiter: GlobalLimiter, flood_gate: FloodGate):
     while True:
         await flood_gate.wait_open()
@@ -127,6 +131,12 @@ async def _setup_bot_runner(
 
     try:
         entity = await _resolve_entity(client, username, global_limiter, flood_gate)
+        if not _is_bot_entity(entity):
+            msg = "target is not a Telegram bot"
+            logger.error("Цель %s не является ботом (id=%r, bot=%r)", username, getattr(entity, "id", None), getattr(entity, "bot", None))
+            await asyncio.to_thread(state.register_bot, username)
+            await asyncio.to_thread(state.set_bot_status, username, "error", msg)
+            return None, f"error: {msg}"
         await asyncio.to_thread(state.register_bot, username, entity.id)
     except Exception as e:  # noqa: BLE001
         logger.error("Ошибка разрешения бота %s: %s", username, e, exc_info=True)
