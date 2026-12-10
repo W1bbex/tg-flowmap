@@ -46,6 +46,8 @@ def build_sast_markdown_report(bot_map: BotMap, target_path: Path) -> str:
         "## 🗺️ Зарегистрированные экраны и клавиатуры",
         "",
     ])
+    if not bot_map.nodes and stats.get("no_sources"):
+        lines.append("⚠️ *Python-файлы для анализа не найдены — карта экранов не построена.*")
     for node_id, node in sorted(bot_map.nodes.items(), key=lambda x: x[0]):
         btns = []
         if node.keyboard:

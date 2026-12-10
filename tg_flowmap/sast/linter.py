@@ -41,6 +41,20 @@ def lint_skipped_files(skipped_files: list[tuple[Path, str]]) -> list[Issue]:
     ]
 
 
+def lint_no_sources(no_python_sources: bool, target_path: Path | None = None) -> list[Issue]:
+    if not no_python_sources:
+        return []
+    loc = f" в {target_path}" if target_path is not None else ""
+    return [
+        Issue(
+            severity="warning",
+            issue_type="no_sources",
+            message=f"Не найдено Python-файлов (.py) для анализа{loc}.",
+            source_file=str(target_path) if target_path is not None else "",
+        )
+    ]
+
+
 def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
     """Checks Telegram Bot API button constraints (custom emoji ID, missing action, >64B callback)."""
     issues: list[Issue] = []
@@ -315,4 +329,5 @@ def compute_map_stats(
         "missing_backs": sum(1 for i in issues if i.issue_type == "missing_back"),
         "orphan_commands": sum(1 for i in issues if i.issue_type == "orphan_command"),
         "duplicate_screens": sum(1 for i in issues if i.issue_type == "duplicate_screen"),
+        "no_sources": sum(1 for i in issues if i.issue_type == "no_sources"),
     }

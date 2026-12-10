@@ -420,3 +420,30 @@ async def start_cmd(message):
     assert run_analysis(bot_file, strict=True) == 1
 
 
+def test_empty_directory_reports_no_sources_in_markdown_json_and_stdout(tmp_path: Path, capsys):
+    import json
+    from tg_flowmap.cli import run_analysis
+
+    empty_dir = tmp_path / "reports_only"
+    empty_dir.mkdir()
+    (empty_dir / "notes.txt").write_text("not python", encoding="utf-8")
+    out_md = tmp_path / "empty_report.md"
+    out_json = tmp_path / "empty_data.json"
+
+    rc = run_analysis(empty_dir, output_md=out_md, output_json=out_json, strict=False)
+    captured = capsys.readouterr()
+
+    assert rc == 0
+    assert "Дефектов и тупиков не обнаружено" not in captured.out
+    assert "[NO_SOURCES]" in captured.out
+
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Дефектов и тупиков в навигации не обнаружено" not in md_text
+    assert "[NO_SOURCES]" in md_text
+    assert "Python-файлы для анализа не найдены" in md_text
+
+    data = json.loads(out_json.read_text(encoding="utf-8"))
+    assert data["stats"]["no_sources"] == 1
+    assert any(i["issue_type"] == "no_sources" for i in data["issues"])
+
+

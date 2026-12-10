@@ -13,6 +13,7 @@ from tg_flowmap.sast.linter import (
     lint_button,
     lint_dangling_handlers,
     lint_duplicate_screens,
+    lint_no_sources,
     lint_orphan_commands,
     lint_skipped_files,
 )
@@ -56,6 +57,8 @@ class GraphAnalyzer:
         has_set_my_commands: bool = False,
         skipped_files: Optional[List[Tuple[Path, str]]] = None,
         ambiguous_menu_commands: bool = False,
+        no_python_sources: bool = False,
+        target_path: Optional[Path] = None,
     ):
         self.nodes = nodes
         self.keyboards = keyboards
@@ -65,6 +68,8 @@ class GraphAnalyzer:
         self.has_set_my_commands = has_set_my_commands
         self.skipped_files = skipped_files or []
         self.ambiguous_menu_commands = ambiguous_menu_commands
+        self.no_python_sources = no_python_sources
+        self.target_path = target_path
         self.edges: List[Edge] = []
         self.issues: List[Issue] = []
 
@@ -294,6 +299,7 @@ class GraphAnalyzer:
         self.edges.clear()
         self.issues.clear()
         self.issues.extend(lint_skipped_files(self.skipped_files))
+        self.issues.extend(lint_no_sources(self.no_python_sources, self.target_path))
 
         root_keyboards = self._collect_root_keyboard_names()
         for node_id, node in self.nodes.items():

@@ -187,6 +187,8 @@ def run_analysis(
         has_set_my_commands=parser.has_set_my_commands,
         skipped_files=parser.skipped_files,
         ambiguous_menu_commands=parser.ambiguous_menu_commands,
+        no_python_sources=no_python_sources,
+        target_path=target_path,
     )
     bot_map = analyzer.build_map()
 
