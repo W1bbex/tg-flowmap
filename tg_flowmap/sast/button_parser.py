@@ -30,6 +30,8 @@ def deduplicate_rows(rows: list[list[Button]]) -> list[list[Button]]:
                 btn.login_url,
                 btn.callback_game,
                 btn.pay,
+                btn.style,
+                btn.icon_custom_emoji_id,
             )
             if key not in seen_in_row:
                 seen_in_row.add(key)

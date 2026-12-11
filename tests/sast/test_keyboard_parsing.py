@@ -251,3 +251,19 @@ async def open_spec(call):
     bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
     assert not any(i.issue_type == "invalid_button" for i in bot_map.issues)
 
+
+
+def test_deduplication_does_not_hide_invalid_emoji_on_second_button():
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+    from tg_flowmap.sast.button_parser import deduplicate_rows
+
+    rows = deduplicate_rows([[
+        Button(text="Item", callback_data="item", icon_custom_emoji_id="123"),
+        Button(text="Item", callback_data="item", icon_custom_emoji_id="invalid"),
+    ]])
+    menu = MessageNode(id="cmd:/start", title="Start", keyboard=Keyboard(name="menu", rows=rows))
+    bot_map = GraphAnalyzer({menu.id: menu}, {}).build_map()
+
+    assert len(rows[0]) == 2
+    assert any(issue.issue_type == "null_emoji" for issue in bot_map.issues)
