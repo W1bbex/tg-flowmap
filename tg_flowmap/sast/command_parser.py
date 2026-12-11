@@ -74,6 +74,61 @@ def _collect_module_bindings(tree: ast.AST) -> _BindingsMap:
     return bindings
 
 
+def _iter_direct_expr_calls(stmt: ast.stmt) -> list[ast.Call]:
+    calls: list[ast.Call] = []
+
+    def _visit(node: ast.AST, *, is_root: bool = False) -> None:
+        if not is_root and isinstance(
+            node,
+            (
+                ast.stmt,
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+                ast.ClassDef,
+                ast.Lambda,
+                ast.ExceptHandler,
+            ),
+        ):
+            return
+        if not is_root and hasattr(ast, "MatchCase") and isinstance(node, ast.MatchCase):
+            return
+        if isinstance(node, ast.Call):
+            calls.append(node)
+        for child in ast.iter_child_nodes(node):
+            _visit(child)
+
+    _visit(stmt, is_root=True)
+    return calls
+
+
+def _clean_command_value(val: Any) -> Optional[str]:
+    if not isinstance(val, str):
+        return None
+    cleaned = val.strip()
+    if not cleaned or "$" in cleaned or "*" in cleaned:
+        return None
+    return cleaned
+
+
+def _build_eval_locals(
+    scope_bindings: Optional[_BindingsMap],
+    module_bindings: Optional[_BindingsMap],
+    active_constants: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    local_vars: dict[str, Any] = {}
+    eval_consts = dict(active_constants)
+    for bindings in (module_bindings, scope_bindings):
+        if not bindings:
+            continue
+        for name, exprs in bindings.items():
+            if len(exprs) == 1:
+                local_vars[name] = exprs[0]
+            else:
+                local_vars.pop(name, None)
+                eval_consts.pop(name, None)
+    return local_vars, eval_consts
+
+
 def _clone_bindings(bindings: _BindingsMap) -> _BindingsMap:
     return {k: list(v) for k, v in bindings.items()}
 
@@ -94,7 +149,6 @@ class CommandParser:
             scope_bindings={},
             module_bindings=module_bindings,
             active_constants=active_constants,
-            in_branch=False,
         )
 
     def _scan_block(
@@ -105,8 +159,8 @@ class CommandParser:
         scope_bindings: _BindingsMap,
         module_bindings: _BindingsMap,
         active_constants: dict[str, Any],
-        in_branch: bool,
-    ) -> None:
+    ) -> set[str]:
+        definitely_assigned: set[str] = set()
         for stmt in stmts:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self._scan_block(
@@ -115,7 +169,6 @@ class CommandParser:
                     scope_bindings={},
                     module_bindings=module_bindings,
                     active_constants=active_constants,
-                    in_branch=False,
                 )
                 continue
             if isinstance(stmt, ast.ClassDef):
@@ -125,31 +178,50 @@ class CommandParser:
                     scope_bindings={},
                     module_bindings=module_bindings,
                     active_constants=active_constants,
-                    in_branch=False,
                 )
                 continue
 
             self._inspect_stmt_calls(stmt, tree, scope_bindings, module_bindings, active_constants)
             if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                _record_assign(stmt, scope_bindings, append=in_branch)
+                _record_assign(stmt, scope_bindings, append=False)
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                for tgt in targets:
+                    if isinstance(tgt, ast.Name):
+                        definitely_assigned.add(tgt.id)
                 continue
 
             branch_blocks = _iter_branch_blocks(stmt)
             if branch_blocks:
                 before = _clone_bindings(scope_bindings)
                 merged_branches: _BindingsMap = {}
+                branch_assigned_sets: list[set[str]] = []
                 for block in branch_blocks:
                     branch_scope = _clone_bindings(before)
-                    self._scan_block(
+                    assigned = self._scan_block(
                         block,
                         tree=tree,
                         scope_bindings=branch_scope,
                         module_bindings=module_bindings,
                         active_constants=active_constants,
-                        in_branch=True,
                     )
+                    branch_assigned_sets.append(assigned)
                     _merge_bindings(merged_branches, branch_scope)
-                _merge_bindings(scope_bindings, merged_branches)
+
+                definite_overwrite: set[str] = set()
+                if (
+                    (isinstance(stmt, ast.If) and stmt.orelse and len(branch_assigned_sets) == 2)
+                    or isinstance(stmt, (ast.With, ast.AsyncWith))
+                ):
+                    definite_overwrite = set.intersection(*branch_assigned_sets)
+                for name in definite_overwrite:
+                    if name in merged_branches:
+                        scope_bindings[name] = list(merged_branches[name])
+                definite_remainder = {
+                    name: exprs for name, exprs in merged_branches.items() if name not in definite_overwrite
+                }
+                _merge_bindings(scope_bindings, definite_remainder)
+                definitely_assigned.update(definite_overwrite)
+        return definitely_assigned
 
     def _inspect_stmt_calls(
         self,
@@ -159,15 +231,7 @@ class CommandParser:
         module_bindings: _BindingsMap,
         active_constants: dict[str, Any],
     ) -> None:
-        for subnode in ast.walk(stmt):
-            if subnode is not stmt and isinstance(
-                subnode, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.If, ast.Try, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
-            ):
-                continue
-            if hasattr(ast, "Match") and subnode is not stmt and isinstance(subnode, ast.Match):
-                continue
-            if not isinstance(subnode, ast.Call):
-                continue
+        for subnode in _iter_direct_expr_calls(stmt):
 
             func_name = getattr(subnode.func, "attr", None) or getattr(subnode.func, "id", "")
             if func_name not in ("set_my_commands", "setMyCommands"):
@@ -238,7 +302,12 @@ class CommandParser:
                         module_bindings=module_bindings,
                     )
                     continue
-                cmd_name = self._extract_single_bot_command(elt, active_constants=consts)
+                cmd_name = self._extract_single_bot_command(
+                    elt,
+                    active_constants=consts,
+                    scope_bindings=scope_bindings,
+                    module_bindings=module_bindings,
+                )
                 if cmd_name:
                     self.state.registered_menu_commands.add(str(cmd_name).strip().lstrip("/"))
                 else:
@@ -316,30 +385,47 @@ class CommandParser:
         self.state.ambiguous_menu_commands = True
 
     def _extract_single_bot_command(
-        self, elt: ast.AST, active_constants: Optional[dict] = None
+        self,
+        elt: ast.AST,
+        active_constants: Optional[dict] = None,
+        scope_bindings: Optional[_BindingsMap] = None,
+        module_bindings: Optional[_BindingsMap] = None,
+        visited_names: Optional[set[str]] = None,
     ) -> Optional[str]:
-        """Extracts command name from BotCommand call, dict, tuple or constant."""
+        """Extracts command name from BotCommand call, dict, tuple, variable or constant."""
         consts = active_constants if active_constants is not None else get_constants_for_file(self.state)
+        local_vars, eval_consts = _build_eval_locals(scope_bindings, module_bindings, consts)
+
+        if isinstance(elt, ast.Name):
+            visited = set(visited_names or ())
+            if elt.id not in visited:
+                visited.add(elt.id)
+                for bindings in (scope_bindings, module_bindings):
+                    if bindings and elt.id in bindings:
+                        exprs = bindings[elt.id]
+                        if len(exprs) == 1:
+                            return self._extract_single_bot_command(
+                                exprs[0],
+                                active_constants=consts,
+                                scope_bindings=scope_bindings,
+                                module_bindings=module_bindings,
+                                visited_names=visited,
+                            )
+                        return None
+            return _clean_command_value(_ast_to_value(elt, local_vars, eval_consts))
+
         if isinstance(elt, ast.Call):
             for kw in elt.keywords:
                 if kw.arg in ("command", "cmd"):
-                    val = _ast_to_value(kw.value, {}, consts)
-                    if val is not None:
-                        return str(val)
+                    return _clean_command_value(_ast_to_value(kw.value, local_vars, eval_consts))
             if elt.args:
-                val = _ast_to_value(elt.args[0], {}, consts)
-                if val is not None:
-                    return str(val)
+                return _clean_command_value(_ast_to_value(elt.args[0], local_vars, eval_consts))
         elif isinstance(elt, ast.Dict):
             for k, v in zip(elt.keys, elt.values):
                 if isinstance(k, ast.Constant) and k.value in ("command", "cmd"):
-                    val = _ast_to_value(v, {}, consts)
-                    if val is not None:
-                        return str(val)
+                    return _clean_command_value(_ast_to_value(v, local_vars, eval_consts))
         elif isinstance(elt, (ast.Tuple, ast.List)) and elt.elts:
-            val = _ast_to_value(elt.elts[0], {}, consts)
-            if val is not None:
-                return str(val)
-        elif isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-            return elt.value
+            return _clean_command_value(_ast_to_value(elt.elts[0], local_vars, eval_consts))
+        elif isinstance(elt, ast.Constant):
+            return _clean_command_value(elt.value)
         return None

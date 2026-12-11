@@ -667,3 +667,66 @@ async def open_menu_b(call):
     parser.parse_dir(tmp_path)
     assert parser.nodes["cb:open_menu"].text_template == "Menu A"
     assert parser.nodes["cb:open_menu#2"].text_template == "Menu B"
+
+
+def test_set_my_commands_branch_override_ignores_stale_parent_list(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+
+    bot_file = tmp_path / "override_cmds.py"
+    bot_file.write_text(
+        '''
+from aiogram import Router
+from aiogram.filters import Command
+from aiogram.types import BotCommand
+
+router = Router()
+
+@router.message(Command("start"))
+async def cmd_start(msg):
+    await msg.answer("Hi")
+
+async def setup_menu(bot, use_prod: bool):
+    commands = [BotCommand(command="stale_preview", description="Stale")]
+    if use_prod:
+        commands = [BotCommand(command="start", description="Start")]
+        await bot.set_my_commands(commands)
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    assert parser.registered_menu_commands == {"start"}
+    assert parser.ambiguous_menu_commands is False
+    assert run_analysis(bot_file, strict=True) == 0
+
+
+def test_set_my_commands_resolves_local_command_var_and_skips_dynamic_var(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+
+    bot_file = tmp_path / "local_var_bot_cmd.py"
+    bot_file.write_text(
+        '''
+from aiogram import Router
+from aiogram.filters import Command
+from aiogram.types import BotCommand
+
+router = Router()
+
+@router.message(Command("start"))
+async def cmd_start(msg):
+    await msg.answer("Hi")
+
+async def setup_local(bot):
+    cmd_name = "start"
+    await bot.set_my_commands([BotCommand(command=cmd_name, description="Start")])
+
+async def setup_dynamic(bot, dyn_cmd):
+    await bot.set_my_commands([BotCommand(command=dyn_cmd, description="Dyn")])
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    assert parser.registered_menu_commands == {"start"}
+    assert parser.ambiguous_menu_commands is True
+    assert run_analysis(bot_file, strict=True) == 0
