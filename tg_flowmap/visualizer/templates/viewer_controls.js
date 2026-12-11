@@ -22,12 +22,16 @@
       for (const [id, node] of Object.entries(rawData.nodes)) {
         if (isCardHidden(id)) continue;
         const titleMatch = (node.title || "").toLowerCase().includes(q) || id.toLowerCase().includes(q);
+        const aliasMatch = Boolean(
+          Array.isArray(node.aliases) &&
+          node.aliases.some(a => typeof a === "string" && a.toLowerCase().includes(q))
+        );
         const btnMatch = Boolean(
           node.keyboard &&
           Array.isArray(node.keyboard.rows) &&
           node.keyboard.rows.some(r => Array.isArray(r) && r.some(b => (b.text || "").toLowerCase().includes(q) || (b.callback_data && b.callback_data.toLowerCase().includes(q))))
         );
-        if (titleMatch || btnMatch) {
+        if (titleMatch || aliasMatch || btnMatch) {
           focusOnCard(id, 700);
           break;
         }

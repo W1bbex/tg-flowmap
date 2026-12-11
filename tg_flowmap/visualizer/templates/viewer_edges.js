@@ -23,17 +23,25 @@
       return false;
     }
 
+    function _isNonGraphButtonEl(b) {
+      const k = b && b.dataset ? b.dataset.btnKind : null;
+      return k === "url" || k === "web_app" || k === "other_inline";
+    }
+
     function findButtonElForEdge(fromCard, btnText, callbackData) {
       const buttons = Array.from(fromCard.querySelectorAll(".tg-btn"));
       if (callbackData) {
         const exactCb = buttons.find(b => b.dataset.callbackData === callbackData);
         if (exactCb) return exactCb;
-        return buttons.find(b => !b.dataset.callbackData && b.dataset.btnText === btnText) || null;
+        return buttons.find(b => !_isNonGraphButtonEl(b) && !b.dataset.callbackData && b.dataset.btnText === btnText) || null;
       }
-      return buttons.find(b => b.dataset.btnText === btnText) || null;
+      return buttons.find(b => !_isNonGraphButtonEl(b) && b.dataset.btnText === btnText) || null;
     }
 
-    function pathMatchesButton(p, btnText, callbackData) {
+    function pathMatchesButton(p, btnText, callbackData, btnKind = null) {
+      if (btnKind === "url" || btnKind === "web_app" || btnKind === "other_inline") {
+        return false;
+      }
       if (callbackData) {
         if (p.dataset.callbackData === callbackData) return true;
         if (p.dataset.callbackList) {
@@ -294,15 +302,22 @@
       }
     }
 
-    function showTempTargetArrow(fromId, btnText, callbackData = null) {
+    function showTempTargetArrow(fromId, btnText, callbackData = null, btnKind = null) {
       removeTempTargetArrow();
+      if (btnKind === "url" || btnKind === "web_app" || btnKind === "other_inline") {
+        return;
+      }
       const matchingEdges = rawData.edges.filter(e => e.from_node_id === fromId);
-      const edge = callbackData
-        ? matchingEdges.find(e => e.callback_data === callbackData)
-        : (
-          matchingEdges.find(e => e.button_text === btnText) ||
-          matchingEdges.find(e => btnText && e.button_text && btnText.includes(e.button_text))
+      let edge = matchingEdges.find(e => edgeMatchesButton(e, btnText, callbackData, btnKind));
+      if (!edge && !callbackData) {
+        edge = matchingEdges.find(e =>
+          e.status !== "url" &&
+          e.status !== "web_app" &&
+          btnText &&
+          e.button_text &&
+          btnText.includes(e.button_text)
         );
+      }
       if (!edge || !edge.to_node_id) return;
       const fromPos = nodePositions.get(edge.from_node_id);
       const toPos = nodePositions.get(edge.to_node_id);
@@ -394,19 +409,19 @@
       }
     }
 
-    function pulseEdgeBranch(fromId, toId, btnText, callbackData = null) {
-      highlightEdgeBranch(fromId, btnText, callbackData);
+    function pulseEdgeBranch(fromId, toId, btnText, callbackData = null, btnKind = null) {
+      highlightEdgeBranch(fromId, btnText, callbackData, btnKind);
       for (const p of renderedEdgePaths) {
-        if ((p.dataset.from === fromId && p.dataset.to === toId) || (p.dataset.from === fromId && pathMatchesButton(p, btnText, callbackData))) {
+        if ((p.dataset.from === fromId && p.dataset.to === toId) || (p.dataset.from === fromId && pathMatchesButton(p, btnText, callbackData, btnKind))) {
           p.classList.add("edge-pulse");
           setTimeout(() => p.classList.remove("edge-pulse"), 1400);
         }
       }
     }
 
-    function highlightEdgeBranch(fromId, btnText, callbackData = null) {
+    function highlightEdgeBranch(fromId, btnText, callbackData = null, btnKind = null) {
       for (const p of renderedEdgePaths) {
-        const match = (p.dataset.from === fromId) && pathMatchesButton(p, btnText, callbackData);
+        const match = (p.dataset.from === fromId) && pathMatchesButton(p, btnText, callbackData, btnKind);
         if (match) {
           p.classList.add("highlighted");
           const targetCard = nodeElements.get(p.dataset.to);

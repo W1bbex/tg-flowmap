@@ -124,6 +124,7 @@
       if (node.keyboard && node.keyboard.rows && node.keyboard.rows.length) {
         const kbDiv = document.createElement("div");
         kbDiv.className = "tg-keyboard";
+        const kbType = node.keyboard.keyboard_type || "inline";
 
         node.keyboard.rows.forEach((row, rowIdx) => {
           const rowDiv = document.createElement("div");
@@ -140,11 +141,14 @@
             const btnStyle = getButtonColorClass(btn);
             if (btnStyle) btnEl.classList.add(btnStyle);
 
+            const btnSpec = getButtonEdgeSpec(btn, kbType);
+            btnEl.dataset.btnKind = btnSpec.kind;
+
             // Dead end
             const isDead = rawData.edges.some(e =>
               e.from_node_id === nodeId &&
               e.status === "dead_end" &&
-              edgeMatchesButton(e, btn.text, btn.callback_data)
+              edgeMatchesButton(e, btn.text, btnSpec.data, btnSpec.kind)
             );
             if (isDead) {
               btnEl.classList.add("dead-end-btn");
@@ -160,8 +164,8 @@
             btnEl.innerHTML = `<span>${iconHtml}${escapeHtml(btn.text)}</span>`;
 
             btnEl.addEventListener("mouseenter", () => {
-              highlightEdgeBranch(nodeId, btn.text, btn.callback_data);
-              showTempTargetArrow(nodeId, btn.text, btn.callback_data);
+              highlightEdgeBranch(nodeId, btn.text, btnSpec.data, btnSpec.kind);
+              showTempTargetArrow(nodeId, btn.text, btnSpec.data, btnSpec.kind);
             });
             btnEl.addEventListener("mouseleave", () => {
               resetEdgeHighlights();
@@ -171,10 +175,10 @@
               e.stopPropagation();
               const edge = rawData.edges.find(e =>
                 e.from_node_id === nodeId &&
-                edgeMatchesButton(e, btn.text, btn.callback_data)
+                edgeMatchesButton(e, btn.text, btnSpec.data, btnSpec.kind)
               );
               if (edge && edge.to_node_id) {
-                pulseEdgeBranch(nodeId, edge.to_node_id, btn.text, btn.callback_data);
+                pulseEdgeBranch(nodeId, edge.to_node_id, btn.text, btnSpec.data, btnSpec.kind);
                 focusOnCard(edge.to_node_id, 700);
               }
             });

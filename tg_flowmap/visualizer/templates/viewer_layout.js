@@ -43,25 +43,60 @@
       }
     }
 
-    function edgeMatchesButton(edge, btnText, callbackData) {
+    function getButtonEdgeSpec(btn, keyboardType = "inline") {
+      if (btn && btn.callback_data) return { kind: "callback", data: btn.callback_data };
+      if (btn && btn.url) return { kind: "url", data: btn.url };
+      if (btn && btn.web_app) return { kind: "web_app", data: btn.web_app };
+      if (keyboardType === "reply") return { kind: "reply", data: null };
+      return { kind: "other_inline", data: null };
+    }
+
+    function edgeMatchesButton(edge, btnText, callbackData, btnKind = null) {
+      if (btnKind === "url") {
+        return edge.status === "url" && edge.callback_data === callbackData;
+      }
+      if (btnKind === "web_app") {
+        return edge.status === "web_app" && edge.callback_data === callbackData;
+      }
+      if (btnKind === "other_inline") {
+        return false;
+      }
+      if (btnKind === "callback") {
+        return edge.status !== "url" && edge.status !== "web_app" && edge.callback_data === callbackData;
+      }
+      if (btnKind === "reply") {
+        return (
+          edge.status !== "url" &&
+          edge.status !== "web_app" &&
+          edge.button_text === btnText &&
+          (!edge.callback_data || edge.callback_data === btnText)
+        );
+      }
       if (callbackData) {
         return edge.callback_data === callbackData;
       }
-      return edge.button_text === btnText;
+      return (
+        edge.status !== "url" &&
+        edge.status !== "web_app" &&
+        edge.button_text === btnText &&
+        (!edge.callback_data || edge.callback_data === btnText)
+      );
     }
 
     function getChildCategory(parentId, childId) {
       const node = rawData.nodes[parentId];
       if (!node || !node.keyboard || !node.keyboard.rows) return "left";
+      const kbType = node.keyboard.keyboard_type || "inline";
       const numRows = node.keyboard.rows.length;
       for (let r = 0; r < numRows; r++) {
         const row = node.keyboard.rows[r];
         for (let c = 0; c < row.length; c++) {
           const btn = row[c];
+          const btnSpec = getButtonEdgeSpec(btn, kbType);
           const match = rawData.edges.some(e =>
             e.from_node_id === parentId &&
             e.to_node_id === childId &&
-            edgeMatchesButton(e, btn.text, btn.callback_data)
+            edgeMatchesButton(e, btn.text, btnSpec.data, btnSpec.kind)
           );
           if (match) {
             if (row.length > 2) {

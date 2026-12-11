@@ -627,3 +627,120 @@ def test_utility_targets_do_not_hardcode_domain_callbacks(tmp_path: Path):
     assert data["wsType"] != "popup"
     assert data["noopType"] == "popup"
     assert data["sharedCancelType"] == "popup"
+
+
+def test_url_button_does_not_inherit_same_label_callback_edge(tmp_path: Path):
+    bmap = BotMap(
+        nodes={
+            "cmd:/start": MessageNode(
+                id="cmd:/start",
+                title="Start",
+                keyboard=Keyboard(
+                    name="main_kb",
+                    rows=[
+                        [
+                            Button(text="Открыть", url="https://example.com/site"),
+                            Button(text="Открыть", callback_data="missing_cb"),
+                        ],
+                        [
+                            Button(text="Подробнее", url="https://example.com/info"),
+                            Button(text="Подробнее", callback_data="cb_info"),
+                        ],
+                    ],
+                ),
+            ),
+            "cb:cb_info": MessageNode(id="cb:cb_info", title="Info", text_template="Details"),
+        },
+        edges=[
+            Edge(
+                from_node_id="cmd:/start",
+                to_node_id="url:https://example.com/site",
+                button_text="Открыть",
+                callback_data="https://example.com/site",
+                status="url",
+            ),
+            Edge(
+                from_node_id="cmd:/start",
+                to_node_id="unresolved:missing_cb",
+                button_text="Открыть",
+                callback_data="missing_cb",
+                status="dead_end",
+            ),
+            Edge(
+                from_node_id="cmd:/start",
+                to_node_id="url:https://example.com/info",
+                button_text="Подробнее",
+                callback_data="https://example.com/info",
+                status="url",
+            ),
+            Edge(
+                from_node_id="cmd:/start",
+                to_node_id="cb:cb_info",
+                button_text="Подробнее",
+                callback_data="cb_info",
+                status="ok",
+            ),
+        ],
+    )
+
+    data = run_viewer_probe(
+        bmap,
+        tmp_path,
+        """
+        renderConnectors();
+        const startCard = nodeElements.get("cmd:/start");
+        const buttons = Array.from(startCard.querySelectorAll(".tg-btn"));
+        const urlDeadBtn = buttons[0];
+        const cbDeadBtn = buttons[1];
+        const urlLiveBtn = buttons[2];
+        const cbLiveBtn = buttons[3];
+
+        urlLiveBtn.dispatchEvent("click");
+        const focusedAfterUrlClick = nodeElements.get("cb:cb_info").classList.contains("highlighted");
+
+        cbLiveBtn.dispatchEvent("click");
+        const focusedAfterCbClick = nodeElements.get("cb:cb_info").classList.contains("highlighted");
+
+        return {
+          urlHasDeadClass: urlDeadBtn.classList.contains("dead-end-btn"),
+          cbHasDeadClass: cbDeadBtn.classList.contains("dead-end-btn"),
+          focusedAfterUrlClick,
+          focusedAfterCbClick,
+        };
+        """,
+    )
+
+    assert data["urlHasDeadClass"] is False
+    assert data["cbHasDeadClass"] is True
+    assert data["focusedAfterUrlClick"] is False
+    assert data["focusedAfterCbClick"] is True
+
+
+def test_search_input_matches_visible_command_alias(tmp_path: Path):
+    bmap = BotMap(
+        nodes={
+            "cmd:/start": MessageNode(id="cmd:/start", title="Start"),
+            "cb:settings_menu": MessageNode(
+                id="cb:settings_menu",
+                title="Настройки",
+                aliases=["/prefs"],
+                text_template="Экран настроек",
+            ),
+        },
+        edges=[],
+    )
+
+    data = run_viewer_probe(
+        bmap,
+        tmp_path,
+        """
+        const searchInput = document.getElementById("search-input");
+        searchInput.value = "/prefs";
+        searchInput.dispatchEvent("input");
+        return {
+          aliasHighlighted: nodeElements.get("cb:settings_menu").classList.contains("highlighted"),
+        };
+        """,
+    )
+
+    assert data["aliasHighlighted"] is True
