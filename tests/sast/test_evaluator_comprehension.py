@@ -267,3 +267,31 @@ def test_evaluator_handles_oversized_int_str_conversion_safely():
     fstr_node = ast.JoinedStr(values=[ast.Constant(huge)])
     assert evaluate_ast_node(fstr_node, {}, {}) is None
 
+
+def test_evaluator_bool_op_or_preserves_uncertainty(tmp_path: Path):
+    assert evaluate_ast_node(ast.parse('unknown or "fallback"', mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('"" or unknown or "fallback"', mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('"primary" or unknown', mode="eval").body, {}, {}) == "primary"
+    assert evaluate_ast_node(ast.parse('"" or "fallback"', mode="eval").body, {}, {}) == "fallback"
+    assert evaluate_ast_node(ast.parse('"" or 0 or False', mode="eval").body, {}, {}) is False
+
+    bot_file = tmp_path / "dynamic_or_cb.py"
+    bot_file.write_text(
+        '''
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def item_kb(dynamic_cb):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Go", callback_data=dynamic_cb or "fallback")]]
+    )
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    buttons = parser.keyboards["item_kb"].all_buttons()
+    assert len(buttons) == 1
+    assert buttons[0].callback_data is not None
+    assert buttons[0].callback_data != "fallback"
+    assert "$" in buttons[0].callback_data
+

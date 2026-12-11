@@ -280,17 +280,15 @@ def _eval_bool_op(
     max_depth: int,
 ) -> Any:
     if isinstance(node.op, ast.Or):
-        last_known = None
-        has_unresolved = False
+        last_v = None
         for val_node in node.values:
             v = evaluate_ast_node(val_node, local_vars, global_vars, depth + 1, max_depth)
             if _is_unresolved(v):
-                has_unresolved = True
-                continue
-            last_known = v
+                return None
             if bool(v):
                 return v
-        return None if has_unresolved else last_known
+            last_v = v
+        return last_v
     if isinstance(node.op, ast.And):
         last_v = None
         for val_node in node.values:
