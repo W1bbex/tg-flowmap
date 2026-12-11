@@ -334,3 +334,18 @@ def test_safe_bot_slug_normalizes_usernames():
     assert safe_bot_slug("@") == "bot"
 
 
+def test_comparator_marks_identical_bot_names_with_side_labels(tmp_path: Path):
+    data_a = {"screens_count": 2, "buttons_count": 3, "dead_ends": 2, "missing_back": 0, "skipped_files": 1}
+    data_b = {"screens_count": 2, "buttons_count": 3, "dead_ends": 0, "missing_back": 0}
+
+    out = BotComparator("bot.py", data_a, "bot.py", data_b).export(tmp_path)
+    comp_md = out["comparison"].read_text(encoding="utf-8")
+    prompt_md = out["llm_prompt"].read_text(encoding="utf-8")
+
+    assert "bot.py [A]" in comp_md
+    assert "bot.py [B]" in comp_md
+    assert "Неполный анализ bot.py [A]" in comp_md
+    assert "| Тупиковые кнопки (Dead-ends) | 2 | 0 | bot.py [B] (меньше = лучше) |" in comp_md
+    assert "Мой бот (bot.py [A]) и Бот конкурента (bot.py [B])" in prompt_md
+
+

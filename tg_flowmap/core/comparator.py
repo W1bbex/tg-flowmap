@@ -45,9 +45,13 @@ class BotComparator:
         bot_b_name: str,
         bot_b_data: Dict[str, Any],
     ):
-        self.bot_a_name = bot_a_name
+        if bot_a_name == bot_b_name:
+            self.bot_a_name = f"{bot_a_name} [A]"
+            self.bot_b_name = f"{bot_b_name} [B]"
+        else:
+            self.bot_a_name = bot_a_name
+            self.bot_b_name = bot_b_name
         self.bot_a_data = bot_a_data
-        self.bot_b_name = bot_b_name
         self.bot_b_data = bot_b_data
 
     @staticmethod

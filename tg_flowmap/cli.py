@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import traceback
@@ -151,6 +152,31 @@ def validate_sast_target(target_path: Path) -> str | None:
     if target_path.is_file() and target_path.suffix.lower() != ".py":
         return f"Неподдерживаемый тип файла: {target_path.name} (ожидается .py или каталог)."
     return None
+
+
+def _resolve_compare_display_names(
+    target_a: str,
+    path_a: Path,
+    target_b: str,
+    path_b: Path,
+) -> tuple[str, str]:
+    name_a = (path_a.resolve().name or target_a) if path_a.exists() else target_a
+    name_b = (path_b.resolve().name or target_b) if path_b.exists() else target_b
+    if name_a != name_b:
+        return name_a, name_b
+    if path_a.exists() and path_b.exists():
+        res_a = path_a.resolve()
+        res_b = path_b.resolve()
+        if res_a != res_b:
+            try:
+                common = Path(os.path.commonpath([str(res_a), str(res_b)]))
+                rel_a = res_a.relative_to(common).as_posix()
+                rel_b = res_b.relative_to(common).as_posix()
+            except ValueError:
+                rel_a = res_a.as_posix()
+                rel_b = res_b.as_posix()
+            return f"{rel_a} [A]", f"{rel_b} [B]"
+    return f"{name_a} [A]", f"{name_b} [B]"
 
 
 def run_analysis(
@@ -327,10 +353,11 @@ def run_compare(
         print("[ERROR] Не удалось загрузить данные для сравнения.", file=sys.stderr)
         return 1
 
+    name_a, name_b = _resolve_compare_display_names(target_a, path_a, target_b, path_b)
     comparator = BotComparator(
-        bot_a_name=(path_a.resolve().name or target_a) if path_a.exists() else target_a,
+        bot_a_name=name_a,
         bot_a_data=data_a,
-        bot_b_name=(path_b.resolve().name or target_b) if path_b.exists() else target_b,
+        bot_b_name=name_b,
         bot_b_data=data_b,
     )
 

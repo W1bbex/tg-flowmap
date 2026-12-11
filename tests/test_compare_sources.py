@@ -158,3 +158,45 @@ def test_dast_graph_records_completeness_and_compare_warns(tmp_path):
         assert "limit_reached" in doc
         assert "Полнота DAST-снимка @legacy_bot неизвестна" in doc
 
+
+def test_run_compare_distinguishes_same_filename_sources(tmp_path):
+    dir_a = tmp_path / "v1"
+    dir_b = tmp_path / "v2"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    bot_a = dir_a / "bot.py"
+    bot_b = dir_b / "bot.py"
+
+    bot_a.write_text(
+        '''
+from aiogram.filters import Command
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+@router.message(Command("start"))
+async def start_cmd(msg):
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Missing", callback_data="missing_route")]])
+    await msg.answer("V1", reply_markup=kb)
+''',
+        encoding="utf-8",
+    )
+    bot_b.write_text(
+        '''
+from aiogram.filters import Command
+
+@router.message(Command("start"))
+async def start_cmd(msg):
+    await msg.answer("V2")
+''',
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "cmp_out"
+    assert run_compare(str(bot_a), str(bot_b), output_dir=out_dir) == 0
+
+    comp_md = (out_dir / "comparison.md").read_text(encoding="utf-8")
+    prompt_md = (out_dir / "llm_prompt.md").read_text(encoding="utf-8")
+    for doc in (comp_md, prompt_md):
+        assert "v1/bot.py [A]" in doc
+        assert "v2/bot.py [B]" in doc
+    assert "| Тупиковые кнопки (Dead-ends) | 1 | 0 | v2/bot.py [B] (меньше = лучше) |" in comp_md
+
