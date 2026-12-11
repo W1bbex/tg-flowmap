@@ -84,11 +84,8 @@ class ScreenConsolidator:
                         and not other_node.is_alert
                         and other_node.node_type != "popup"
                     ):
-                        if explicit_menu_matches:
-                            target_screen = other_node
-                            break
                         if (
-                            bare_name_matches
+                            (explicit_menu_matches or bare_name_matches)
                             and not _is_placeholder_text(node.text_template)
                             and not _is_placeholder_text(other_node.text_template)
                             and _norm_screen_text(node.text_template) == _norm_screen_text(other_node.text_template)

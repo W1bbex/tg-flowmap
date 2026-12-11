@@ -219,7 +219,7 @@ def test_consolidate_preserves_source_keyboard():
     parser = AstParser()
     kb = Keyboard(name="kb_settings", rows=[[Button(text="Opt", callback_data="opt")]])
     parser.nodes["cmd:/settings"] = MessageNode(id="cmd:/settings", title="Settings", text_template="Cfg", keyboard=kb)
-    parser.nodes["cb:settings_menu"] = MessageNode(id="cb:settings_menu", title="Settings Menu", text_template="Menu", keyboard=None)
+    parser.nodes["cb:settings_menu"] = MessageNode(id="cb:settings_menu", title="Settings Menu", text_template="Cfg", keyboard=None)
 
     parser.consolidator.consolidate_duplicate_screens()
 
@@ -539,3 +539,22 @@ async def open_order(c):
     analyzer = GraphAnalyzer(parser.nodes, parser.keyboards)
     assert analyzer._resolve_targets("other") == [("unresolved:other", "dead_end")]
     assert analyzer._resolve_targets("order:12") == [("cb:order:*", "dynamic")]
+
+
+def test_distinct_settings_response_keeps_its_own_keyboard(tmp_path):
+    source = tmp_path / "bot.py"
+    source.write_text("""
+def settings_kb():
+    return {"inline_keyboard": [[{"text": "Back", "callback_data": "back"}]]}
+@dp.message(Command("settings"))
+async def settings(m):
+    await m.answer("Settings", reply_markup=settings_kb())
+@dp.callback_query(F.data == "settings_menu")
+async def denied(c):
+    await c.message.answer("Access denied")
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+
+    assert parser.nodes["cmd:/settings"].keyboard is not None
+    assert parser.nodes["cb:settings_menu"].keyboard is None
