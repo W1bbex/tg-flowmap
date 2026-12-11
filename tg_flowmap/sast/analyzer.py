@@ -363,7 +363,13 @@ class GraphAnalyzer:
             if cb in aliases:
                 return [(node_id, "ok")]
 
-            patterns = (node_id[3:], *aliases) if is_callback else aliases
+            base_pattern = re.sub(r"#\d+$", "", node_id[3:]) if is_callback else ""
+            primary_patterns = (
+                (node.trigger_pattern, base_pattern)
+                if is_callback and node.trigger_pattern and node.trigger_pattern != base_pattern
+                else ((base_pattern,) if is_callback else ())
+            )
+            patterns = (*primary_patterns, *aliases)
             if any(
                 len(pattern) > 1
                 and pattern.endswith("*")

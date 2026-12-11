@@ -102,6 +102,22 @@ class ScreenConsolidator:
                     cmd_alias = f"/{cmd_clean}"
                     if cmd_alias not in target_screen.aliases:
                         target_screen.aliases.append(cmd_alias)
+                    node_cb_aliases = set(node.callback_aliases or [])
+                    for alias in node.aliases:
+                        if alias not in target_screen.aliases:
+                            target_screen.aliases.append(alias)
+                        if alias.startswith("/"):
+                            self.state.screen_aliases[f"cmd:{alias}"] = target_screen.id
+                        elif alias not in node_cb_aliases:
+                            self.state.screen_aliases.setdefault(f"txt:{alias}", target_screen.id)
+                    if node.callback_aliases:
+                        if target_screen.callback_aliases is None:
+                            target_screen.callback_aliases = [
+                                a for a in target_screen.aliases if not a.startswith("/")
+                            ]
+                        for cb_alias in node.callback_aliases:
+                            if cb_alias not in target_screen.callback_aliases:
+                                target_screen.callback_aliases.append(cb_alias)
                     self.state.screen_aliases[node_id] = target_screen.id
                     to_remove.add(node_id)
 

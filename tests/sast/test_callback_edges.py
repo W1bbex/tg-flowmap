@@ -300,3 +300,57 @@ async def on_item(call):
     assert [i for i in bmap.issues if i.issue_type == "dangling_handler"] == []
     assert run_analysis(bot_file, strict=True) == 0
 
+
+def test_duplicate_wildcard_and_regex_handlers_all_receive_edges(tmp_path: Path) -> None:
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+    from tg_flowmap.sast.parser import AstParser
+
+    bot_file = tmp_path / "dup_patterns.py"
+    bot_file.write_text(
+        '''
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+router = Router()
+
+def menu_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Заказ 42", callback_data="order:42")],
+        [InlineKeyboardButton(text="Удалить 7", callback_data="del:7")],
+    ])
+
+@router.message(Command("start"))
+async def cmd_start(message):
+    await message.answer("Меню", reply_markup=menu_kb())
+
+@router.callback_query(F.data.startswith("order:"))
+async def on_order_a(call):
+    await call.answer("Order state A")
+
+@router.callback_query(F.data.startswith("order:"))
+async def on_order_b(call):
+    await call.answer("Order state B")
+
+@router.callback_query(F.data.regexp(r"^del:\\d+$"))
+async def on_del_a(call):
+    await call.answer("Delete state A")
+
+@router.callback_query(F.data.regexp(r"^del:\\d+$"))
+async def on_del_b(call):
+    await call.answer("Delete state B")
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    assert "cb:order:*" in parser.nodes and "cb:order:*#2" in parser.nodes
+    assert r"cb:re:^del:\d+$" in parser.nodes and r"cb:re:^del:\d+$#2" in parser.nodes
+
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    order_targets = {(e.to_node_id, e.status) for e in bmap.edges if e.callback_data == "order:42"}
+    del_targets = {(e.to_node_id, e.status) for e in bmap.edges if e.callback_data == "del:7"}
+    assert order_targets == {("cb:order:*", "dynamic"), ("cb:order:*#2", "dynamic")}
+    assert del_targets == {(r"cb:re:^del:\d+$", "dynamic"), (r"cb:re:^del:\d+$#2", "dynamic")}
+    assert [i for i in bmap.issues if i.issue_type == "dead_end"] == []
+

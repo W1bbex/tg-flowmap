@@ -442,3 +442,53 @@ def test_reply_text_button_does_not_route_to_slash_command():
     assert bmap_cmd_only.edges == []
 
 
+def test_consolidate_preserves_command_aliases_for_menu_lint(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    bot_file = tmp_path / "consolidate_aliases.py"
+    bot_file.write_text(
+        '''
+from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
+
+def settings_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Назад", callback_data="back")]])
+
+def on_msg(msg):
+    if msg.text == "/settings" or msg.text == "/prefs":
+        msg.answer("Настройки", reply_markup=settings_kb())
+
+def on_cb(call):
+    if call.data == "settings_menu":
+        call.message.edit_text("Настройки", reply_markup=settings_kb())
+    elif call.data == "back":
+        call.message.edit_text("Назад")
+
+async def setup(bot):
+    await bot.set_my_commands([
+        BotCommand(command="settings", description="Settings"),
+        BotCommand(command="prefs", description="Prefs"),
+    ])
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    assert "cb:settings_menu" in parser.nodes
+    assert "/settings" in parser.nodes["cb:settings_menu"].aliases
+    assert "/prefs" in parser.nodes["cb:settings_menu"].aliases
+    assert parser.screen_aliases.get("cmd:/prefs") == "cb:settings_menu"
+
+    bmap = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        screen_aliases=parser.screen_aliases,
+        hub_return_nodes=parser.hub_return_nodes,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+        ambiguous_menu_commands=parser.ambiguous_menu_commands,
+    ).build_map()
+    assert [i for i in bmap.issues if i.issue_type in ("orphan_command", "ghost_command")] == []
+    assert run_analysis(bot_file, strict=True) == 0
+
+
