@@ -403,3 +403,42 @@ def test_extract_route_conditions_uses_explicit_filepath_constants(tmp_path: Pat
     assert parser.route_extractor._extract_route_conditions(if_stmt.test, filepath=file_a) == [("from_a", "callback")]
 
 
+def test_reply_text_button_does_not_route_to_slash_command():
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    kb = Keyboard(name="reply_menu", rows=[[Button(text="help")]], keyboard_type="reply")
+
+    # 1. Both cmd:/help and exact txt:help exist -> "help" must route to txt:help
+    nodes_both = {
+        "cmd:/start": MessageNode(id="cmd:/start", title="/start", keyboard=kb),
+        "cmd:/help": MessageNode(id="cmd:/help", title="/help", text_template="Command help"),
+        "txt:help": MessageNode(id="txt:help", title="help", text_template="Text help", aliases=["help"]),
+    }
+    bmap_both = GraphAnalyzer(nodes=nodes_both, keyboards={}).build_map()
+    assert [(e.to_node_id, e.status) for e in bmap_both.edges] == [("txt:help", "ok")]
+
+    # 2. cmd:/help and text_pattern handler exist -> "help" must route to text_pattern, not cmd:/help
+    nodes_pat = {
+        "cmd:/start": MessageNode(id="cmd:/start", title="/start", keyboard=kb),
+        "cmd:/help": MessageNode(id="cmd:/help", title="/help", text_template="Command help"),
+        "txt:he*": MessageNode(
+            id="txt:he*",
+            title="he*",
+            text_template="Pattern help",
+            trigger_type="text_pattern",
+            trigger_pattern="he*",
+        ),
+    }
+    bmap_pat = GraphAnalyzer(nodes=nodes_pat, keyboards={}).build_map()
+    assert [(e.to_node_id, e.status) for e in bmap_pat.edges] == [("txt:he*", "dynamic")]
+
+    # 3. Only cmd:/help exists -> plain text button "help" must not link to cmd:/help
+    nodes_cmd_only = {
+        "cmd:/start": MessageNode(id="cmd:/start", title="/start", keyboard=kb),
+        "cmd:/help": MessageNode(id="cmd:/help", title="/help", text_template="Command help"),
+    }
+    bmap_cmd_only = GraphAnalyzer(nodes=nodes_cmd_only, keyboards={}).build_map()
+    assert bmap_cmd_only.edges == []
+
+

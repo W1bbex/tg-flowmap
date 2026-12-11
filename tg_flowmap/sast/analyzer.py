@@ -87,8 +87,12 @@ class GraphAnalyzer:
         btn_text_low = btn.text.lower()
         btn_is_back = any(k in btn_text_low for k in _BACK_TEXT_KEYWORDS)
         text_target = btn.text.strip()
-        cmd_candidate = f"cmd:/{text_target.lstrip('/')}"
-        matched_id = cmd_candidate if cmd_candidate in self.nodes else self.screen_aliases.get(cmd_candidate)
+        if text_target.startswith("/"):
+            cmd_candidate = f"cmd:{text_target}"
+            matched_id = cmd_candidate if cmd_candidate in self.nodes else self.screen_aliases.get(cmd_candidate)
+        else:
+            txt_candidate = f"txt:{text_target}"
+            matched_id = txt_candidate if txt_candidate in self.nodes else self.screen_aliases.get(txt_candidate)
         if not matched_id:
             for nid, n in self.nodes.items():
                 if hasattr(n, "aliases") and text_target in n.aliases:
