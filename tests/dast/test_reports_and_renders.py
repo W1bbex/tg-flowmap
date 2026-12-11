@@ -680,3 +680,68 @@ def test_markdown_report_prefers_active_route_and_marks_stale_only_route():
     assert "stale" not in sec_a
     assert "old_btn" not in sec_a
     assert "**Полный путь:** /start → legacy_btn *(устаревший маршрут: stale)*" in sec_b
+
+
+def test_dast_map_separates_parallel_edges_between_same_nodes(state, tmp_path):
+    import json
+    import shutil
+    import subprocess
+
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "s_1", "fp_1", 0, "Root", False)
+    state.upsert_screen(BOT, "s_2", "fp_2", 1, "Next", False)
+    state.upsert_graph_edge(
+        BOT,
+        {"source_screen_id": "s_1", "action_id": "act_first", "destination_screen_id": "s_2"},
+    )
+    state.upsert_graph_edge(
+        BOT,
+        {"source_screen_id": "s_1", "action_id": "act_second", "destination_screen_id": "s_2"},
+    )
+
+    maps = generate_maps(state, BOT, tmp_path / "map_out")
+    html_text = maps["html"].read_text(encoding="utf-8")
+    assert "edgeGroups" in html_text
+
+    node_bin = shutil.which("node")
+    if node_bin is not None:
+        harness = Path(__file__).resolve().parents[1] / "visualizer" / "viewer_harness.cjs"
+        harness_cfg = tmp_path / "parallel_edges_cfg.json"
+        harness_cfg.write_text(
+            json.dumps(
+                {
+                    "dast": True,
+                    "probe": """
+                    const paths = document.getElementById("edges-group").children;
+                    const inspector = document.getElementById("inspector");
+                    paths[0].dispatchEvent("click");
+                    const firstInspector = inspector.innerHTML;
+                    paths[1].dispatchEvent("click");
+                    const secondInspector = inspector.innerHTML;
+                    return {
+                      count: paths.length,
+                      d0: paths[0].getAttribute("d"),
+                      d1: paths[1].getAttribute("d"),
+                      a0: paths[0].dataset.actionId,
+                      a1: paths[1].dataset.actionId,
+                      firstInspector,
+                      secondInspector,
+                    };
+                    """,
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        assert proc.returncode == 0, proc.stderr
+        data = json.loads(proc.stdout)
+        assert data["count"] == 2
+        assert data["d0"] != data["d1"]
+        assert {data["a0"], data["a1"]} == {"act_first", "act_second"}
+        assert "act_first" in data["firstInspector"]
+        assert "act_second" in data["secondInspector"]

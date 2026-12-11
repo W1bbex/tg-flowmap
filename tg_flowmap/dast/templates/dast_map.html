@@ -148,27 +148,51 @@ function getColor(type) {
 }
 
 // Render edges
+const edgeGroups = new Map();
 edges.forEach(e => {
-  const src = nodeMap.get(e.source);
-  const dst = nodeMap.get(e.target);
-  if (!src || !dst) return;
+  const key = `${e.source}:::${e.target}`;
+  if (!edgeGroups.has(key)) edgeGroups.set(key, []);
+  edgeGroups.get(key).push(e);
+});
 
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  const dx = dst.x - src.x;
-  const dy = dst.y - src.y;
-  const cx = (src.x + dst.x) / 2 - dy * 0.1;
-  const cy = (src.y + dst.y) / 2 + dx * 0.1;
+edgeGroups.forEach(group => {
+  const count = group.length;
+  group.forEach((e, idx) => {
+    const src = nodeMap.get(e.source);
+    const dst = nodeMap.get(e.target);
+    if (!src || !dst) return;
 
-  path.setAttribute('d', `M ${src.x} ${src.y} Q ${cx} ${cy} ${dst.x} ${dst.y}`);
-  path.setAttribute('class', e.is_stable ? 'edge-line' : 'edge-line unstable');
-  path.setAttribute('marker-end', e.is_stable ? 'url(#arrow)' : 'url(#arrow-unstable)');
-  path.style.cursor = 'pointer';
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    let d;
+    if (e.source === e.target) {
+      const r = 28 + idx * 14;
+      d = `M ${src.x} ${src.y} C ${src.x - r} ${src.y - r}, ${src.x + r} ${src.y - r}, ${src.x} ${src.y}`;
+    } else {
+      const dx = dst.x - src.x;
+      const dy = dst.y - src.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const spread = count > 1 ? (idx - (count - 1) / 2) * Math.max(28, dist * 0.08) : 0;
+      const offset = dist * 0.1 + spread;
+      const cx = (src.x + dst.x) / 2 + nx * offset;
+      const cy = (src.y + dst.y) / 2 + ny * offset;
+      d = `M ${src.x} ${src.y} Q ${cx} ${cy} ${dst.x} ${dst.y}`;
+    }
 
-  path.addEventListener('click', () => {
-    showEdgeDetails(e);
+    path.setAttribute('d', d);
+    path.setAttribute('class', e.is_stable ? 'edge-line' : 'edge-line unstable');
+    path.setAttribute('marker-end', e.is_stable ? 'url(#arrow)' : 'url(#arrow-unstable)');
+    path.dataset.actionId = String(e.action_id || '');
+    path.dataset.label = String(e.label || '');
+    path.style.cursor = 'pointer';
+
+    path.addEventListener('click', () => {
+      showEdgeDetails(e);
+    });
+
+    edgesGroup.appendChild(path);
   });
-
-  edgesGroup.appendChild(path);
 });
 
 // Render nodes
