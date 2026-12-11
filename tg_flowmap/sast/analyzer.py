@@ -118,7 +118,10 @@ class GraphAnalyzer:
         base_node_id = base_route_id(node)
         has_back_button = False
         for btn in node.keyboard.all_buttons():
-            self.issues.extend(lint_button(btn, node))
+            button_issues = lint_button(btn, node)
+            self.issues.extend(button_issues)
+            if any(issue.issue_type == "invalid_button" for issue in button_issues):
+                continue
 
             if btn.url:
                 self.edges.append(

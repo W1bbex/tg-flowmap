@@ -83,23 +83,18 @@ def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
             )
 
     is_reply = bool(node.keyboard and getattr(node.keyboard, "keyboard_type", "inline") == "reply")
-    has_action = bool(
-        btn.callback_data
-        or btn.url
-        or getattr(btn, "web_app", None)
-        or (getattr(btn, "switch_inline_query", None) is not None)
-        or (getattr(btn, "switch_inline_query_chosen_chat", None) is not None)
-        or getattr(btn, "copy_text", None)
-        or getattr(btn, "login_url", None)
-        or (getattr(btn, "callback_game", None) is not None)
-        or getattr(btn, "pay", None)
+    actions = (
+        btn.callback_data, btn.url, btn.web_app, btn.switch_inline_query,
+        btn.switch_inline_query_current_chat, btn.switch_inline_query_chosen_chat, btn.copy_text, btn.login_url, btn.callback_game,
+        True if btn.pay else None,
     )
-    if not is_reply and not has_action:
+    action_count = sum(action is not None for action in actions)
+    if not is_reply and action_count != 1:
         issues.append(
             Issue(
                 severity="error",
                 issue_type="invalid_button",
-                message=f"Кнопка '{btn.text}' не имеет ни callback_data, ни url, ни web_app. Telegram отклонит такую кнопку!",
+                message=f"Inline-кнопка '{btn.text}' должна задавать ровно одно действие (найдено: {action_count}).",
                 node_id=node.id,
                 source_file=btn_source,
                 line_number=line_no,

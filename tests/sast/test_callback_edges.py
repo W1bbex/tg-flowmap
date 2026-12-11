@@ -408,3 +408,15 @@ async def regex(c): await c.message.answer("Regex")
         ("cb:item:*", "dynamic"),
         (r"cb:re:^item:\d+$", "dynamic"),
     }
+
+
+def test_analyzer_rejects_multiple_actions_for_inline_button():
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    invalid = Button(text="Invalid", callback_data="show", url="https://example.com")
+    start = MessageNode(id="cmd:/start", title="Start", keyboard=Keyboard(name="start", rows=[[invalid]]))
+    graph = GraphAnalyzer({start.id: start}, {}).build_map()
+
+    assert any(issue.issue_type == "invalid_button" and issue.severity == "error" for issue in graph.issues)
+    assert graph.edges == []
