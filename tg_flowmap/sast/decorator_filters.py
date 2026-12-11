@@ -161,7 +161,11 @@ def extract_startswith_routes(call_node: ast.Call, active_constants: dict[str, A
         val_str = str(item).strip("'\"")
         if not val_str or val_str.startswith("$"):
             continue
-        routes.append((f"{val_str}*" if val_kind == "callback" else val_str, val_kind))
+        if val_kind == "callback" or not val_str.startswith("/"):
+            route_val = val_str if val_str.endswith("*") else f"{val_str}*"
+        else:
+            route_val = val_str
+        routes.append((route_val, val_kind))
     return routes
 
 

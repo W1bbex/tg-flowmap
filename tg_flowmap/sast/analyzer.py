@@ -128,8 +128,11 @@ class GraphAnalyzer:
         pattern_matches: List[str] = []
         for nid, n in self.nodes.items():
             if getattr(n, "trigger_type", "") == "text_pattern":
-                pat = getattr(n, "trigger_pattern", "") or nid.removeprefix("txt:")
-                if _match_text_pattern(text_target, pat):
+                candidates = [getattr(n, "trigger_pattern", "") or nid.removeprefix("txt:")]
+                for alias in getattr(n, "aliases", []):
+                    if alias and alias not in candidates:
+                        candidates.append(alias)
+                if any(_match_text_pattern(text_target, pat) for pat in candidates):
                     pattern_matches.append(nid)
         pattern_matches.sort()
 

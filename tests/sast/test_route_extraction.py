@@ -492,3 +492,32 @@ async def setup(bot):
     assert run_analysis(bot_file, strict=True) == 0
 
 
+def test_procedural_text_startswith_preserves_prefix_matching(tmp_path: Path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    bot_file = tmp_path / "proc_startswith.py"
+    bot_file.write_text(
+        '''
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
+
+def main_kb():
+    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="Заказ: #42")]])
+
+def handle_message(message):
+    if message.text == "/start":
+        message.answer("Меню", reply_markup=main_kb())
+    elif message.text.startswith("Заказ:"):
+        message.answer("Карточка заказа")
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    assert "txt:Заказ:*" in parser.nodes
+    assert parser.nodes["txt:Заказ:*"].trigger_type == "text_pattern"
+
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    edges = [(e.from_node_id, e.to_node_id, e.status) for e in bmap.edges]
+    assert ("cmd:/start", "txt:Заказ:*", "dynamic") in edges
+
+

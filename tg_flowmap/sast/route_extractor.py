@@ -127,6 +127,11 @@ class RouteExtractor:
                 node_id = f"cmd:/{c_clean}"
                 title_str = f"/{c_clean}"
                 trigger_pattern = f"/{c_clean}"
+            elif canonical_key.endswith("*") and len(canonical_key) > 1:
+                node_id = f"txt:{canonical_key}"
+                title_str = canonical_key
+                trigger_type = "text_pattern"
+                trigger_pattern = canonical_key
             else:
                 node_id = f"txt:{canonical_key}"
                 title_str = canonical_key
