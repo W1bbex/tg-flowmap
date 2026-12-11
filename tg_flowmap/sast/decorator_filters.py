@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, List, Optional, Sequence, Tuple
 
+from tg_flowmap.core.routes import MatchKind, Normalization, RouteKind, RoutePattern, intersect_routes, legacy_pattern
 from tg_flowmap.sast.evaluator import _ast_to_value
 
 _CALLBACK_VAR_NAMES = ("data", "call_data", "callback_data", "cb_data", "query_data")
@@ -31,6 +32,25 @@ def extract_callback_prefixes(tree: ast.AST, active_constants: Optional[dict[str
                     prefixes[node.name] = val
                 break
     return prefixes
+
+
+def callback_is_dynamic(value: str, known: bool | None) -> bool:
+    if known is not None:
+        return known
+    return re.search(r"\$[A-Za-z_][A-Za-z0-9_]*", value) is not None
+
+
+def callback_matches_route(value: str, route: RoutePattern, dynamic: bool) -> bool:
+    if route.matches(value):
+        return True
+    if not dynamic:
+        return False
+    if route.match == "regex" and not route.normalization:
+        return match_callback_regex(value, route.value)
+    for example in ("1", "abc", "2026-01-01"):
+        if route.matches(_DYNAMIC_CB_PLACEHOLDER_RE.sub(example, value)):
+            return True
+    return False
 
 
 def match_callback_regex(cb: str, raw_regex: str) -> bool:
@@ -102,70 +122,74 @@ def classify_operand_source(node: ast.AST) -> Optional[str]:
     return None
 
 
-def extract_compare_routes(compare: ast.Compare, active_constants: dict[str, Any]) -> List[Tuple[str, str]]:
-    """Extracts `(pattern, kind)` route pairs from Python comparison expressions."""
-    routes: List[Tuple[str, str]] = []
-    left_kind = classify_operand_source(compare.left)
-    left_val = _ast_to_value(compare.left, {}, active_constants)
+def _normalization(node: ast.AST) -> Normalization:
+    steps: list[tuple[str, str | None]] = []
+    operand = node
+    while isinstance(operand, ast.Call) and isinstance(operand.func, ast.Attribute):
+        method = operand.func.attr
+        argument = None
+        if method in ("strip", "lstrip", "rstrip") and len(operand.args) == 1:
+            raw = operand.args[0]
+            if not isinstance(raw, ast.Constant) or not isinstance(raw.value, str):
+                break
+            argument = raw.value
+        elif operand.args or method not in ("lower", "casefold", "capitalize", "strip", "lstrip", "rstrip"):
+            break
+        if operand.keywords:
+            break
+        steps.append((method, argument))
+        operand = operand.func.value
+    return tuple(reversed(steps))
 
-    for op, comp in zip(compare.ops, compare.comparators):
-        comp_kind = classify_operand_source(comp)
-        comp_val = _ast_to_value(comp, {}, active_constants)
 
-        if isinstance(op, ast.Eq):
-            if left_kind and comp_val is not None:
-                val_str = str(comp_val).strip("'\"")
-                if val_str and not val_str.startswith("$"):
-                    routes.append((val_str, left_kind))
-            elif comp_kind and left_val is not None:
-                val_str = str(left_val).strip("'\"")
-                if val_str and not val_str.startswith("$"):
-                    routes.append((val_str, comp_kind))
-        elif isinstance(op, ast.In):
-            if left_kind:
-                if isinstance(comp, (ast.Set, ast.List, ast.Tuple)):
-                    for elt in comp.elts:
-                        val = _ast_to_value(elt, {}, active_constants)
-                        if val is not None:
-                            val_str = str(val).strip("'\"")
-                            if val_str and not val_str.startswith("$"):
-                                routes.append((val_str, left_kind))
-                elif isinstance(comp_val, (set, list, tuple)):
-                    for item in comp_val:
-                        if item is not None:
-                            val_str = str(item).strip("'\"")
-                            if val_str and not val_str.startswith("$"):
-                                routes.append((val_str, left_kind))
-            elif comp_kind and left_val is not None:
-                val_str = str(left_val).strip("'\"")
-                if val_str and not val_str.startswith("$"):
-                    routes.append((val_str, comp_kind))
+def _operand_pattern(operand: ast.AST, value: str, mode: MatchKind) -> RoutePattern | None:
+    source = classify_operand_source(operand)
+    if source is None:
+        return None
+    kind: RouteKind = "callback" if source == "callback" else ("command" if value.startswith("/") else "text")
+    return RoutePattern(kind, value, mode, _normalization(operand))
+
+
+def extract_comparison_patterns(compare: ast.Compare, constants: dict[str, Any]) -> list[RoutePattern]:
+    if len(compare.ops) != 1:
+        return []
+    op = compare.ops[0]
+    left, right = compare.left, compare.comparators[0]
+    if isinstance(op, ast.Eq) and not classify_operand_source(left):
+        left, right = right, left
+    if not isinstance(op, (ast.Eq, ast.In)) or not classify_operand_source(left):
+        return []
+    value = _ast_to_value(right, {}, constants)
+    if isinstance(op, ast.In):
+        values = value if isinstance(value, (list, tuple, set)) else ()
+    else:
+        values = (value,)
+    routes = []
+    for item in values:
+        if not isinstance(item, str) or not item or (item.startswith("$") and not isinstance(right, (ast.Constant, ast.List, ast.Tuple, ast.Set))):
+            continue
+        route = _operand_pattern(left, item, "exact")
+        if route is not None:
+            routes.append(route)
     return routes
 
 
-def extract_startswith_routes(call_node: ast.Call, active_constants: dict[str, Any]) -> List[Tuple[str, str]]:
-    """Extracts prefix route patterns from `.startswith(...)` calls."""
+def extract_compare_routes(compare: ast.Compare, active_constants: dict[str, Any]) -> List[Tuple[str, str]]:
+    return [(route.value, "callback" if route.kind == "callback" else "command")
+            for route in extract_comparison_patterns(compare, active_constants)]
+
+
+def extract_prefix_patterns(call_node: ast.Call, constants: dict[str, Any]) -> list[RoutePattern]:
     if not isinstance(call_node.func, ast.Attribute) or call_node.func.attr != "startswith" or not call_node.args:
         return []
-    val_kind = classify_operand_source(call_node.func.value)
-    if not val_kind:
-        return []
-    val = _ast_to_value(call_node.args[0], {}, active_constants)
-    if val is None:
-        return []
-    val_items = list(val) if isinstance(val, (tuple, list, set)) else [val]
-    routes: List[Tuple[str, str]] = []
-    for item in val_items:
-        if item is None:
-            continue
-        val_str = str(item).strip("'\"")
-        if not val_str or val_str.startswith("$"):
-            continue
-        if val_kind == "callback" or not val_str.startswith("/"):
-            route_val = val_str if val_str.endswith("*") else f"{val_str}*"
-        else:
-            route_val = val_str
-        routes.append((route_val, val_kind))
+    value = _ast_to_value(call_node.args[0], {}, constants)
+    values = value if isinstance(value, (list, tuple, set)) else (value,)
+    routes = []
+    for item in values:
+        if isinstance(item, str) and item and (not item.startswith("$") or isinstance(call_node.args[0], (ast.Constant, ast.Tuple))):
+            route = _operand_pattern(call_node.func.value, item, "prefix")
+            if route is not None:
+                routes.append(route)
     return routes
 
 
@@ -207,66 +231,34 @@ def _expr_has_inversion(expr: ast.AST) -> bool:
 
 @dataclass(frozen=True)
 class CallbackRouteSpec:
-    """Callback decorator pattern and any secondary aliases from factory filters."""
-
-    pattern: str
+    route: RoutePattern
     extra_aliases: tuple[str, ...] = ()
+
+    @property
+    def pattern(self) -> str:
+        return self.route.label
 
 
 def _dedupe_callback_specs(specs: List[CallbackRouteSpec]) -> List[CallbackRouteSpec]:
-    by_pat: dict[str, CallbackRouteSpec] = {}
-    order: List[str] = []
+    by_route: dict[RoutePattern, CallbackRouteSpec] = {}
     for spec in specs:
-        if spec.pattern not in by_pat:
-            by_pat[spec.pattern] = spec
-            order.append(spec.pattern)
-        else:
-            existing = by_pat[spec.pattern]
-            if spec.extra_aliases:
-                merged_aliases = tuple(dict.fromkeys([*existing.extra_aliases, *spec.extra_aliases]))
-                by_pat[spec.pattern] = CallbackRouteSpec(spec.pattern, merged_aliases)
-    return [by_pat[p] for p in order]
+        existing = by_route.get(spec.route)
+        aliases = (*existing.extra_aliases, *spec.extra_aliases) if existing else spec.extra_aliases
+        by_route[spec.route] = CallbackRouteSpec(spec.route, tuple(dict.fromkeys(aliases)))
+    return list(by_route.values())
 
 
 def _intersect_callback_specs(
     left: List[CallbackRouteSpec],
     right: List[CallbackRouteSpec],
 ) -> List[CallbackRouteSpec]:
-    matched: List[CallbackRouteSpec] = []
+    matched = []
     for spec_a in left:
         for spec_b in right:
-            cand: Optional[CallbackRouteSpec] = None
-            pat_a, pat_b = spec_a.pattern, spec_b.pattern
-            if pat_a == pat_b:
-                common_aliases = tuple(a for a in spec_a.extra_aliases if a in spec_b.extra_aliases)
-                cand = CallbackRouteSpec(pat_a, common_aliases)
-            elif (
-                pat_a.endswith("*")
-                and len(pat_a) > 1
-                and pat_b.endswith("*")
-                and len(pat_b) > 1
-            ):
-                pa, pb = pat_a[:-1], pat_b[:-1]
-                if pa.startswith(pb):
-                    common_aliases = tuple(a for a in spec_a.extra_aliases if a.startswith(pb) or a in spec_b.extra_aliases)
-                    cand = CallbackRouteSpec(pat_a, common_aliases)
-                elif pb.startswith(pa):
-                    common_aliases = tuple(a for a in spec_b.extra_aliases if a.startswith(pa) or a in spec_a.extra_aliases)
-                    cand = CallbackRouteSpec(pat_b, common_aliases)
-            elif pat_a.startswith("re:") and not pat_b.startswith("re:"):
-                if match_callback_regex(pat_b, pat_a[3:]):
-                    cand = CallbackRouteSpec(pat_b, spec_b.extra_aliases)
-            elif pat_b.startswith("re:") and not pat_a.startswith("re:"):
-                if match_callback_regex(pat_a, pat_b[3:]):
-                    cand = CallbackRouteSpec(pat_a, spec_a.extra_aliases)
-            elif pat_a.endswith("*") and len(pat_a) > 1:
-                if pat_b.startswith(pat_a[:-1]) or pat_b in spec_a.extra_aliases:
-                    cand = CallbackRouteSpec(pat_b, ())
-            elif pat_b.endswith("*") and len(pat_b) > 1:
-                if pat_a.startswith(pat_b[:-1]) or pat_a in spec_b.extra_aliases:
-                    cand = CallbackRouteSpec(pat_a, ())
-            if cand is not None:
-                matched.append(cand)
+            route = intersect_routes(spec_a.route, spec_b.route)
+            if route is not None:
+                aliases = tuple(a for a in spec_a.extra_aliases if a in spec_b.extra_aliases)
+                matched.append(CallbackRouteSpec(route, aliases))
     return _dedupe_callback_specs(matched)
 
 
@@ -349,11 +341,11 @@ def _eval_callback_factory_filter(
     if actions is None:
         if prefix != factory_name:
             aliases = tuple(dict.fromkeys((prefix, f"{factory_name}:*", factory_name)))
-            return [CallbackRouteSpec(f"{prefix}:*", aliases)]
-        return [CallbackRouteSpec(f"{factory_name}:*", (factory_name,))]
+            return [CallbackRouteSpec(RoutePattern("callback", f"{prefix}:", "prefix"), aliases)]
+        return [CallbackRouteSpec(RoutePattern("callback", f"{factory_name}:", "prefix"), (factory_name,))]
     if prefix != factory_name:
-        return [CallbackRouteSpec(f"{prefix}:{act}", (f"{factory_name}:{act}",)) for act in actions]
-    return [CallbackRouteSpec(f"{factory_name}:{act}") for act in actions]
+        return [CallbackRouteSpec(RoutePattern("callback", f"{prefix}:{act}"), (f"{factory_name}:{act}",)) for act in actions]
+    return [CallbackRouteSpec(RoutePattern("callback", f"{factory_name}:{act}")) for act in actions]
 
 
 def _eval_callback_filter_expr(
@@ -392,9 +384,9 @@ def _eval_callback_filter_expr(
 
     if isinstance(expr, ast.Compare):
         specs = [
-            CallbackRouteSpec(val)
-            for val, kind in extract_compare_routes(expr, active_constants)
-            if kind == "callback"
+            CallbackRouteSpec(route)
+            for route in extract_comparison_patterns(expr, active_constants)
+            if route.kind == "callback"
         ]
         return _dedupe_callback_specs(specs) if specs else None
 
@@ -403,20 +395,21 @@ def _eval_callback_filter_expr(
             attr = expr.func.attr
             if attr == "startswith":
                 specs = [
-                    CallbackRouteSpec(val)
-                    for val, kind in extract_startswith_routes(expr, active_constants)
-                    if kind == "callback"
+                    CallbackRouteSpec(route)
+                    for route in extract_prefix_patterns(expr, active_constants)
+                    if route.kind == "callback"
                 ]
                 return _dedupe_callback_specs(specs) if specs else None
             if attr == "in_" and expr.args and classify_operand_source(expr.func.value) == "callback":
-                specs = [CallbackRouteSpec(item) for item in _iter_eval_strings(expr.args[0], active_constants)]
+                specs = [CallbackRouteSpec(RoutePattern("callback", item, normalization=_normalization(expr.func.value)))
+                         for item in _iter_eval_strings(expr.args[0], active_constants)]
                 return _dedupe_callback_specs(specs) if specs else None
             if attr == "regexp" and classify_operand_source(expr.func.value) == "callback":
                 pattern_nodes = list(expr.args[:1])
                 if not pattern_nodes:
                     pattern_nodes = [kw.value for kw in expr.keywords if kw.arg == "pattern"]
                 specs = [
-                    CallbackRouteSpec(f"re:{item}")
+                    CallbackRouteSpec(RoutePattern("callback", item, "regex", _normalization(expr.func.value)))
                     for p_node in pattern_nodes
                     for item in _iter_eval_strings(p_node, active_constants)
                 ]
@@ -489,6 +482,8 @@ def extract_callback_decorator_specs_ast(
     dec: ast.AST,
     active_constants: dict[str, Any],
     callback_prefixes: Optional[dict[str, str]] = None,
+    *,
+    allow_fallback: bool = True,
 ) -> List[CallbackRouteSpec]:
     """Extracts callback route specs from a decorator AST node."""
     if isinstance(dec, ast.Call):
@@ -514,7 +509,7 @@ def extract_callback_decorator_specs_ast(
         if evaluated is not None:
             return evaluated
 
-    if _decorator_has_state_filter(dec) or _expr_has_inversion(dec):
+    if not allow_fallback or _decorator_has_state_filter(dec) or _expr_has_inversion(dec):
         return []
 
     dec_str = ast.unparse(dec) if hasattr(ast, "unparse") else ""
@@ -526,7 +521,7 @@ def extract_callback_decorator_specs_ast(
             continue
         seen.add(route)
         aliases = (route[:-2],) if route.endswith(":*") and f"{route[:-2]}.filter(" in dec_str else ()
-        specs.append(CallbackRouteSpec(route, aliases))
+        specs.append(CallbackRouteSpec(legacy_pattern("callback", route), aliases))
     return specs
 
 

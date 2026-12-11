@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import ast
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
+from tg_flowmap.core.routes import RoutePattern, intersect_routes, legacy_pattern
 from tg_flowmap.sast.decorator_filters import (
     classify_operand_source,
     extract_callback_decorator_specs_ast,
     extract_command_decorator_routes_ast,
-    extract_compare_routes,
-    extract_startswith_routes,
+    extract_comparison_patterns,
+    extract_prefix_patterns,
 )
 from tg_flowmap.sast.dispatch_parser import DispatchParser
 from tg_flowmap.sast.evaluator import _ast_to_value
@@ -30,17 +32,31 @@ class RouteExtractor:
         self._add_node = add_node_fn
 
     def extract_handlers(self, tree: ast.AST, filepath: Path) -> None:
-        """Finds if-else blocks, match-case, or decorators handling callback_data or commands."""
+        """Finds procedural and decorated routes with their enclosing callback constraints."""
         self.state.current_filepath = filepath
-        for node in ast.walk(tree):
-            if isinstance(node, ast.If):
-                self._inspect_if_route(node, filepath)
-            elif hasattr(ast, "Match") and isinstance(node, ast.Match):
-                self._inspect_match_route(node, filepath)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        pending: deque[tuple[ast.AST, list[RoutePattern]]] = deque([(tree, [])])
+        while pending:
+            node, guards = pending.popleft()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.inspect_decorated_handler(node, filepath)
+                decorators = [d for d in node.decorator_list if self._decorator_kind(d) == "callback"]
+                guards = []
+                if decorators:
+                    constants = get_constants_for_file(self.state, filepath)
+                    prefixes = get_callback_prefixes_for_file(self.state, filepath)
+                    spec_groups = [
+                        extract_callback_decorator_specs_ast(d, constants, prefixes, allow_fallback=False)
+                        for d in decorators
+                    ]
+                    if all(spec_groups):
+                        guards = [spec.route for group in spec_groups for spec in group]
+            elif isinstance(node, ast.If):
+                self._inspect_if_route(node, filepath, guards)
+            elif isinstance(node, ast.Match):
+                self._inspect_match_route(node, filepath, guards)
+            pending.extend((child, guards) for child in ast.iter_child_nodes(node))
 
-    def _inspect_match_route(self, match_node: Any, filepath: Path) -> None:
+    def _inspect_match_route(self, match_node: Any, filepath: Path, guards: list[RoutePattern]) -> None:
         """Handles Python 3.10+ match ... case statements."""
         subject = getattr(match_node, "subject", None)
         kind = classify_operand_source(subject) if subject is not None else None
@@ -72,6 +88,8 @@ class RouteExtractor:
             text_template, kb_ref, inline_kb = self.dispatch_parser.find_message_dispatch(case.body, filepath)
             for route_val in route_vals:
                 if kind == "callback":
+                    if guards and not any(g.matches(route_val) for g in guards):
+                        continue
                     node_id = f"cb:{route_val}"
                     title = route_val
                     trigger_type = "callback"
@@ -101,145 +119,98 @@ class RouteExtractor:
                     kb_ref=kb_ref,
                     inline_kb=inline_kb,
                     aliases=aliases,
+                    routes=[RoutePattern("callback" if kind == "callback" else ("command" if route_val.startswith("/") else "text"), trigger_pattern)],
                 )
 
-    def _inspect_if_route(self, if_node: ast.If, filepath: Path) -> None:
-        route_keys = self._extract_route_conditions(if_node.test, filepath=filepath)
-        if not route_keys:
+    def _inspect_if_route(self, if_node: ast.If, filepath: Path, guards: list[RoutePattern]) -> None:
+        routes = self._extract_patterns(if_node.test, filepath)
+        if guards:
+            routes = list(dict.fromkeys(
+                narrowed
+                for route in routes
+                for narrowed in (
+                    [intersect_routes(route, guard) for guard in guards]
+                    if route.kind == "callback" else [route]
+                )
+                if narrowed is not None
+            ))
+        if not routes:
             return
 
         text_template, kb_ref, inline_kb = self.dispatch_parser.find_message_dispatch(if_node.body, filepath)
-        canonical_key, trigger_type = route_keys[0]
-        for k, t in route_keys:
-            if k.startswith("/"):
-                canonical_key, trigger_type = k, t
-                break
-        if not canonical_key.startswith("/"):
-            for k, t in route_keys:
-                if k in ("start", "menu", "exit", "quit"):
-                    canonical_key, trigger_type = k, t
-                    break
-
-        aliases = [k for k, _ in route_keys if k != canonical_key]
-        if trigger_type == "command":
-            if canonical_key.startswith("/"):
-                c_clean = canonical_key.lstrip("/")
-                node_id = f"cmd:/{c_clean}"
-                title_str = f"/{c_clean}"
-                trigger_pattern = f"/{c_clean}"
-            elif canonical_key.endswith("*") and len(canonical_key) > 1:
-                node_id = f"txt:{canonical_key}"
-                title_str = canonical_key
-                trigger_type = "text_pattern"
-                trigger_pattern = canonical_key
-            else:
-                node_id = f"txt:{canonical_key}"
-                title_str = canonical_key
-                trigger_type = "text"
-                trigger_pattern = canonical_key
-                if canonical_key not in aliases:
-                    aliases.append(canonical_key)
+        primary = next(
+            (route for route in routes if route.kind == "command"),
+            next((route for route in routes if route.value in {"start", "menu", "exit", "quit"}), routes[0]),
+        )
+        canonical_key = primary.value if primary.kind == "command" else primary.label
+        if primary.kind == "command":
+            node_id = f"cmd:/{primary.value.lstrip('/')}"
+            trigger_type = "command"
+        elif primary.kind == "text":
+            node_id = f"txt:{canonical_key}"
+            trigger_type = "text" if primary.match == "exact" else "text_pattern"
         else:
             node_id = f"cb:{canonical_key}"
-            title_str = canonical_key
-            trigger_pattern = canonical_key
+            trigger_type = "callback"
 
-        display_aliases = [a for a in aliases if a != canonical_key]
-        if display_aliases:
-            title_str = f"{title_str} ({', '.join(display_aliases[:2])})"
+        display_aliases = list(dict.fromkeys(
+            (route.value if route.kind == "command" else route.label) for route in routes if route != primary
+        ))
+        display_aliases = [alias for alias in display_aliases if alias != canonical_key]
+        aliases = display_aliases.copy()
+        if trigger_type == "text":
+            aliases.append(canonical_key)
+        title = f"{canonical_key} ({', '.join(display_aliases[:2])})" if display_aliases else canonical_key
 
         self._add_node(
             node_id=node_id,
-            title=title_str,
+            title=title,
             text_template=text_template or f"Экран {canonical_key}",
             source_file=filepath,
             lineno=if_node.lineno,
             trigger_type=trigger_type,
-            trigger_pattern=trigger_pattern,
+            trigger_pattern=canonical_key,
             kb_ref=kb_ref,
             inline_kb=inline_kb,
             aliases=aliases,
-            callback_aliases=[
-                key for key, kind in route_keys
-                if kind == "callback" and (key, kind) != (canonical_key, trigger_type)
-            ],
+            callback_aliases=[r.label for r in routes if r.kind == "callback" and r != primary],
+            routes=routes,
         )
 
-    @staticmethod
-    def _flatten_and_operands(node: ast.AST) -> List[ast.AST]:
-        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
-            out: List[ast.AST] = []
-            for sub in node.values:
-                out.extend(RouteExtractor._flatten_and_operands(sub))
-            return out
-        return [node]
-
-    @staticmethod
-    def _intersect_kind_values(existing: List[str], incoming: List[str]) -> List[str]:
-        matched: List[str] = []
-        for val_a in existing:
-            for val_b in incoming:
-                cand: Optional[str] = None
-                if val_a == val_b:
-                    cand = val_a
-                elif val_a.endswith("*") and len(val_a) > 1 and val_b.endswith("*") and len(val_b) > 1:
-                    pa, pb = val_a[:-1], val_b[:-1]
-                    if pa.startswith(pb):
-                        cand = val_a
-                    elif pb.startswith(pa):
-                        cand = val_b
-                elif val_a.endswith("*") and len(val_a) > 1:
-                    if val_b.startswith(val_a[:-1]):
-                        cand = val_b
-                elif val_b.endswith("*") and len(val_b) > 1:
-                    if val_a.startswith(val_b[:-1]):
-                        cand = val_a
-                if cand is not None and cand not in matched:
-                    matched.append(cand)
-        return matched
-
     def _extract_route_conditions(
-        self,
-        test_node: ast.AST,
-        filepath: Optional[Path] = None,
+        self, test_node: ast.AST, filepath: Optional[Path] = None,
     ) -> List[Tuple[str, str]]:
-        if isinstance(test_node, ast.BoolOp):
-            if isinstance(test_node.op, ast.Or):
-                routes: List[Tuple[str, str]] = []
-                seen: set[Tuple[str, str]] = set()
-                for val_sub in test_node.values:
-                    for item in self._extract_route_conditions(val_sub, filepath=filepath):
-                        if item not in seen:
-                            seen.add(item)
-                            routes.append(item)
-                return routes
+        return [(route.value if route.kind == "command" else route.label, "callback" if route.kind == "callback" else "command")
+                for route in self._extract_patterns(test_node, filepath)]
 
-            if isinstance(test_node.op, ast.And):
-                merged_by_kind: dict[str, List[str]] = {}
-                for operand in self._flatten_and_operands(test_node):
-                    sub_routes = self._extract_route_conditions(operand, filepath=filepath)
-                    if not sub_routes:
+    def _extract_patterns(self, node: ast.AST, filepath: Path | None) -> list[RoutePattern]:
+        if isinstance(node, ast.BoolOp):
+            children = [self._extract_patterns(value, filepath) for value in node.values]
+            if isinstance(node.op, ast.Or):
+                return list(dict.fromkeys(route for child in children for route in child))
+            by_source: dict[str, list[RoutePattern]] = {}
+            for child in children:
+                for source in ("callback", "message"):
+                    incoming = [r for r in child if (r.kind == "callback") == (source == "callback")]
+                    if not incoming:
                         continue
-                    op_by_kind: dict[str, List[str]] = {}
-                    for val, kind in sub_routes:
-                        vals = op_by_kind.setdefault(kind, [])
-                        if val not in vals:
-                            vals.append(val)
-                    for kind, vals in op_by_kind.items():
-                        if kind not in merged_by_kind:
-                            merged_by_kind[kind] = vals
-                        else:
-                            narrowed = self._intersect_kind_values(merged_by_kind[kind], vals)
-                            if not narrowed:
-                                return []
-                            merged_by_kind[kind] = narrowed
-                return [(val, kind) for kind, vals in merged_by_kind.items() for val in vals]
+                    if source not in by_source:
+                        by_source[source] = incoming
+                        continue
+                    matched = [
+                        route for left in by_source[source] for right in incoming
+                        if (route := intersect_routes(left, right)) is not None
+                    ]
+                    if not matched:
+                        return []
+                    by_source[source] = matched
+            return list(dict.fromkeys(r for routes in by_source.values() for r in routes))
 
-        active_constants = get_constants_for_file(self.state, filepath)
-        if isinstance(test_node, ast.Compare):
-            return extract_compare_routes(test_node, active_constants)
-        if isinstance(test_node, ast.Call):
-            return extract_startswith_routes(test_node, active_constants)
+        constants = get_constants_for_file(self.state, filepath)
+        if isinstance(node, ast.Compare):
+            return extract_comparison_patterns(node, constants)
+        if isinstance(node, ast.Call):
+            return extract_prefix_patterns(node, constants)
         return []
 
     @staticmethod
@@ -278,6 +249,7 @@ class RouteExtractor:
                         kb_ref=kb_ref,
                         inline_kb=inline_kb,
                         callback_aliases=list(spec.extra_aliases),
+                        routes=[spec.route, *(legacy_pattern("callback", alias) for alias in spec.extra_aliases)],
                     )
             elif dec_kind == "message":
                 commands = extract_command_decorator_routes_ast(dec, func_node.name, active_constants)
@@ -318,4 +290,8 @@ class RouteExtractor:
                         kb_ref=kb_ref,
                         inline_kb=inline_kb,
                         aliases=aliases,
+                        routes=[
+                            legacy_pattern("text", pat) if msg_kind == "text_pattern"
+                            else RoutePattern("command" if msg_kind == "command" else "text", trigger_pattern)
+                        ],
                     )

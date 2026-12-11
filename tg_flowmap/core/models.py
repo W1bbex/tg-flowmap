@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from tg_flowmap.core.routes import RouteKind, RoutePattern, legacy_pattern
+
 
 @dataclass
 class Button:
@@ -19,6 +21,8 @@ class Button:
     callback_game: Optional[str] = None
     pay: Optional[bool] = None
     line_number: Optional[int] = None
+    callback_dynamic: Optional[bool] = None
+    switch_inline_query_current_chat: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -27,6 +31,7 @@ class Button:
             "url": self.url,
             "web_app": self.web_app,
             "switch_inline_query": self.switch_inline_query,
+            "switch_inline_query_current_chat": self.switch_inline_query_current_chat,
             "switch_inline_query_chosen_chat": self.switch_inline_query_chosen_chat,
             "copy_text": self.copy_text,
             "login_url": self.login_url,
@@ -75,6 +80,32 @@ class MessageNode:
     is_alert: bool = False
     popup_text: Optional[str] = None
     callback_aliases: Optional[List[str]] = None
+    routes: Optional[List[RoutePattern]] = None
+
+    def route_patterns(self, kind: RouteKind) -> List[RoutePattern]:
+        if self.routes is not None:
+            return [route for route in self.routes if route.kind == kind]
+        prefix = {"callback": "cb:", "command": "cmd:", "text": "txt:"}[kind]
+        primary = self.trigger_pattern or self.id.removeprefix(prefix)
+        if kind == "callback":
+            aliases = self.callback_aliases if self.callback_aliases is not None else (
+                self.aliases if self.id.startswith(prefix) else []
+            )
+            values = [primary, *aliases] if self.id.startswith(prefix) else aliases
+            return [legacy_pattern(kind, value) for value in dict.fromkeys(values)]
+        cb_aliases = set(self.callback_aliases or ())
+        aliases = [
+            alias for alias in self.aliases
+            if alias not in cb_aliases and (alias.startswith("/") == (kind == "command"))
+            and (kind == "command" or self.id.startswith(("txt:", "cmd:")))
+        ]
+        if self.id.startswith(prefix) or (kind == "command" and self.trigger_type == "command"):
+            aliases.insert(0, primary)
+        return [
+            legacy_pattern(kind, value) if self.trigger_type == "text_pattern"
+            else RoutePattern(kind, value)
+            for value in dict.fromkeys(aliases) if value
+        ]
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -87,6 +118,8 @@ class MessageNode:
             "trigger_type": self.trigger_type,
             "trigger_pattern": self.trigger_pattern,
             "aliases": self.aliases,
+            **({"command_aliases": [route.value for route in self.routes if route.kind == "command"]}
+               if self.routes is not None else {}),
             "node_type": self.node_type,
             "is_alert": self.is_alert,
             "popup_text": self.popup_text,

@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from tg_flowmap.core.models import BotMap, Button, Edge, Issue, Keyboard, MessageNode
-from tg_flowmap.sast.decorator_filters import match_callback_regex
+from tg_flowmap.core.routes import RouteKind
+from tg_flowmap.sast.decorator_filters import callback_is_dynamic, callback_matches_route
 from tg_flowmap.sast.linter import (
     ROOT_NODE_IDS,
+    base_route_id,
     compute_map_stats,
     lint_button,
     lint_dangling_handlers,
@@ -32,25 +34,6 @@ def _keyboard_def_key(kb: Optional[Keyboard]) -> Optional[KeyboardKey]:
     return (kb.name, getattr(kb, "source_file", ""), getattr(kb, "line_number", None))
 
 
-def _match_text_pattern(text: str, pattern: str) -> bool:
-    """Matches a reply button label against a static `text_pattern` filter."""
-    if not text or not pattern:
-        return False
-    if pattern.startswith("re:"):
-        raw_regex = pattern[3:]
-        if not raw_regex or len(raw_regex) > 256:
-            return False
-        try:
-            return re.search(raw_regex, text) is not None
-        except re.error:
-            return False
-    if len(pattern) > 2 and pattern.startswith("*") and pattern.endswith("*"):
-        return pattern[1:-1] in text
-    if len(pattern) > 1 and pattern.endswith("*"):
-        return text.startswith(pattern[:-1])
-    if len(pattern) > 1 and pattern.startswith("*"):
-        return text.endswith(pattern[1:])
-    return text == pattern
 
 
 class GraphAnalyzer:
@@ -94,103 +77,45 @@ class GraphAnalyzer:
     def _resolve_reply_button_edge(self, node_id: str, node: MessageNode, btn: Button) -> bool:
         if not (node.keyboard and getattr(node.keyboard, "keyboard_type", "inline") == "reply" and btn.text):
             return False
-        btn_text_low = btn.text.lower()
-        btn_is_back = any(k in btn_text_low for k in _BACK_TEXT_KEYWORDS)
+        btn_is_back = any(k in btn.text.lower() for k in _BACK_TEXT_KEYWORDS)
         text_target = btn.text.strip()
-        if text_target.startswith("/"):
-            cmd_candidate = f"cmd:{text_target}"
-            matched_id = cmd_candidate if cmd_candidate in self.nodes else self.screen_aliases.get(cmd_candidate)
-        else:
-            txt_candidate = f"txt:{text_target}"
-            matched_id = txt_candidate if txt_candidate in self.nodes else self.screen_aliases.get(txt_candidate)
-        if not matched_id:
-            for nid, n in self.nodes.items():
-                if hasattr(n, "aliases") and text_target in n.aliases:
-                    matched_id = nid
-                    break
-        if matched_id:
-            self.edges.append(
-                Edge(
-                    from_node_id=node_id,
-                    to_node_id=matched_id,
-                    button_text=btn.text,
-                    callback_data=btn.text,
-                    is_back=btn_is_back,
-                    status="ok",
-                )
-            )
-            return (
-                matched_id in self.nodes
-                and btn_is_back
-                and re.sub(r"#\d+$", "", node_id) not in ("cb:menu", "cmd:/start", "cb:start")
-            )
+        kind: RouteKind = "command" if text_target.startswith("/") else "text"
+        candidate = f"{'cmd' if kind == 'command' else 'txt'}:{text_target}"
+        targets = {
+            nid: all(route.match != "exact" for route in matches)
+            for nid, screen in self.nodes.items()
+            if (matches := [route for route in screen.route_patterns(kind) if route.matches(text_target)])
+        }
+        alias = self.screen_aliases.get(candidate)
+        if alias in self.nodes and alias not in targets:
+            targets[alias] = False
 
-        pattern_matches: List[str] = []
-        for nid, n in self.nodes.items():
-            if getattr(n, "trigger_type", "") == "text_pattern":
-                candidates = [getattr(n, "trigger_pattern", "") or nid.removeprefix("txt:")]
-                for alias in getattr(n, "aliases", []):
-                    if alias and alias not in candidates:
-                        candidates.append(alias)
-                if any(_match_text_pattern(text_target, pat) for pat in candidates):
-                    pattern_matches.append(nid)
-        pattern_matches.sort()
-
-        if len(pattern_matches) == 1:
-            matched_pat_id = pattern_matches[0]
-            self.edges.append(
-                Edge(
-                    from_node_id=node_id,
-                    to_node_id=matched_pat_id,
-                    button_text=btn.text,
-                    callback_data=btn.text,
-                    is_back=btn_is_back,
-                    status="dynamic",
-                )
-            )
-            return (
-                matched_pat_id in self.nodes
-                and btn_is_back
-                and re.sub(r"#\d+$", "", node_id) not in ("cb:menu", "cmd:/start", "cb:start")
-            )
-
-        if len(pattern_matches) > 1:
-            btn_source = (
-                node.keyboard.source_file
-                if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
-                else node.source_file
-            )
-            self.issues.append(
-                Issue(
-                    severity="warning",
-                    issue_type="ambiguous_reply_route",
-                    message=(
-                        f"Reply-кнопка '{btn.text}' подходит сразу под несколько текстовых шаблонов: "
-                        f"{', '.join(pattern_matches)}"
-                    ),
-                    node_id=node_id,
-                    source_file=btn_source,
-                    line_number=btn.line_number or node.line_number,
-                )
-            )
-            for mid in pattern_matches:
-                self.edges.append(
-                    Edge(
-                        from_node_id=node_id,
-                        to_node_id=mid,
-                        button_text=btn.text,
-                        callback_data=btn.text,
-                        is_back=btn_is_back,
-                        status="dynamic",
-                    )
-                )
-        return False
+        ambiguous = len(targets) > 1
+        if ambiguous:
+            self.issues.append(Issue(
+                severity="warning",
+                issue_type="ambiguous_reply_route",
+                message=f"Reply-кнопка '{btn.text}' подходит сразу под несколько обработчиков: {', '.join(sorted(targets))}",
+                node_id=node_id,
+                source_file=node.keyboard.source_file or node.source_file,
+                line_number=btn.line_number or node.line_number,
+            ))
+        for target, is_pattern in targets.items():
+            self.edges.append(Edge(
+                from_node_id=node_id,
+                to_node_id=target,
+                button_text=btn.text,
+                callback_data=btn.text,
+                is_back=btn_is_back,
+                status="dynamic" if ambiguous or is_pattern else "ok",
+            ))
+        return bool(targets) and not ambiguous and btn_is_back and base_route_id(node) not in ROOT_NODE_IDS
 
     def _resolve_node_edges(self, node_id: str, node: MessageNode, root_keyboards: Set[KeyboardKey]) -> None:
         if not node.keyboard:
             return
 
-        base_node_id = re.sub(r"#\d+$", "", node_id)
+        base_node_id = base_route_id(node)
         has_back_button = False
         for btn in node.keyboard.all_buttons():
             self.issues.extend(lint_button(btn, node))
@@ -230,16 +155,12 @@ class GraphAnalyzer:
             cb_low = cb.lower()
             btn_text = btn.text or ""
             is_back = (
-                (
-                    any(k in btn_text.lower() for k in _BACK_TEXT_KEYWORDS)
-                    if btn_text
-                    else False
-                )
+                (any(k in btn_text.lower() for k in _BACK_TEXT_KEYWORDS) if btn_text else False)
                 or cb_low in ("menu", "main")
                 or any(cb_low.endswith(s) for s in ("_close", "_cancel", "_back", "_exit", "_no"))
                 or "cancel" in cb_low
             )
-            for target_node_id, status in self._resolve_targets(cb):
+            for target_node_id, status in self._resolve_targets(cb, btn.callback_dynamic):
                 if (
                     is_back
                     and base_node_id not in ("cb:menu", "cmd:/start", "cb:start")
@@ -343,57 +264,18 @@ class GraphAnalyzer:
             stats=stats,
         )
 
-    def _resolve_targets(self, cb: str) -> List[Tuple[str, str]]:
-        cb = str(cb) if cb is not None else ""
-        exact_id = f"cb:{cb}"
-        if exact_id in self.nodes:
-            exact_matches = [exact_id]
-            suffix = 2
-            while f"{exact_id}#{suffix}" in self.nodes:
-                exact_matches.append(f"{exact_id}#{suffix}")
-                suffix += 1
-            if len(exact_matches) == 1:
-                return [(exact_id, "ok")]
-            return [(nid, "dynamic") for nid in exact_matches]
-
-        wildcard_targets: List[str] = []
-        regex_targets: List[str] = []
-        for node_id, node in self.nodes.items():
-            is_callback = node_id.startswith("cb:")
-            aliases = node.callback_aliases
-            if aliases is None:
-                aliases = node.aliases if is_callback else []
-            if cb in aliases:
-                return [(node_id, "ok")]
-
-            base_pattern = re.sub(r"#\d+$", "", node_id[3:]) if is_callback else ""
-            primary_patterns = (
-                (node.trigger_pattern, base_pattern)
-                if is_callback and node.trigger_pattern and node.trigger_pattern != base_pattern
-                else ((base_pattern,) if is_callback else ())
-            )
-            patterns = (*primary_patterns, *aliases)
-            if any(
-                len(pattern) > 1
-                and pattern.endswith("*")
-                and cb.startswith(pattern[:-1])
-                for pattern in patterns
-            ):
-                wildcard_targets.append(node_id)
-            elif any(
-                pattern.startswith("re:")
-                and match_callback_regex(cb, pattern[3:])
-                for pattern in patterns
-            ):
-                regex_targets.append(node_id)
-        if wildcard_targets:
-            return [(nid, "dynamic") for nid in wildcard_targets]
-        if regex_targets:
-            return [(nid, "dynamic") for nid in regex_targets]
-
-        if "$" in cb:
+    def _resolve_targets(self, cb: str, dynamic: bool | None = None) -> List[Tuple[str, str]]:
+        is_dynamic = callback_is_dynamic(cb, dynamic)
+        targets = {
+            nid: all(route.match != "exact" for route in matches)
+            for nid, node in self.nodes.items()
+            if (matches := [r for r in node.route_patterns("callback") if callback_matches_route(cb, r, is_dynamic)])
+        }
+        if targets:
+            ambiguous = len(targets) > 1
+            return [(nid, "dynamic" if ambiguous or is_pattern else "ok") for nid, is_pattern in targets.items()]
+        if is_dynamic:
             return [(f"dynamic:{cb}", "dynamic")]
-
         return [(f"unresolved:{cb}", "dead_end")]
 
     def _resolve_target(self, cb: str) -> Tuple[str, str]:

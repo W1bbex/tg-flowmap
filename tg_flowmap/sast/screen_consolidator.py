@@ -102,11 +102,14 @@ class ScreenConsolidator:
                     cmd_alias = f"/{cmd_clean}"
                     if cmd_alias not in target_screen.aliases:
                         target_screen.aliases.append(cmd_alias)
+                    if target_screen.routes is not None and node.routes is not None:
+                        target_screen.routes = list(dict.fromkeys([*target_screen.routes, *node.routes]))
                     node_cb_aliases = set(node.callback_aliases or [])
+                    command_aliases = {r.value for r in node.routes or [] if r.kind == "command"}
                     for alias in node.aliases:
                         if alias not in target_screen.aliases:
                             target_screen.aliases.append(alias)
-                        if alias.startswith("/"):
+                        if alias in command_aliases or (node.routes is None and alias.startswith("/")):
                             self.state.screen_aliases[f"cmd:{alias}"] = target_screen.id
                         elif alias not in node_cb_aliases:
                             self.state.screen_aliases.setdefault(f"txt:{alias}", target_screen.id)

@@ -167,7 +167,7 @@ async def start(message):
         InlineKeyboardButton(text="Bare", callback_data="item"),
         InlineKeyboardButton(text="Prefixed", callback_data="item:42"),
         InlineKeyboardButton(text="Actionless", callback_data=MyCb().pack()),
-        InlineKeyboardButton(text="EmbeddedDyn", callback_data="delete_$item_id"),
+        InlineKeyboardButton(text="EmbeddedDyn", callback_data=f"delete_{item_id}"),
     ]])
     await message.answer("Home", reply_markup=kb)
 
@@ -191,7 +191,7 @@ async def on_my_cb(call):
     assert edges["item"] == ("unresolved:item", "dead_end")
     assert edges["item:42"] == ("cb:item:*", "dynamic")
     assert edges["MyCb"][0] == "cb:MyCb:*"
-    assert edges["delete_$item_id"] == ("dynamic:delete_$item_id", "dynamic")
+    assert edges["delete_*"] == ("dynamic:delete_*", "dynamic")
     assert is_callback_in_project_keyboards("cb:item:*", {"item"}) is False
     assert is_callback_in_project_keyboards("cb:MyCb:*", {"MyCb"}, callback_aliases=["MyCb"]) is True
 
@@ -354,3 +354,57 @@ async def on_del_b(call):
     assert del_targets == {(r"cb:re:^del:\d+$", "dynamic"), (r"cb:re:^del:\d+$#2", "dynamic")}
     assert [i for i in bmap.issues if i.issue_type == "dead_end"] == []
 
+
+
+def test_callback_matching_preserves_literal_symbols_and_normalization(tmp_path):
+    source = tmp_path / "bot.py"
+    source.write_text("""
+@dp.message(CommandStart())
+async def start(m):
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Hash", callback_data="item#2"),
+        InlineKeyboardButton(text="Star", callback_data="wild-other"),
+        InlineKeyboardButton(text="Dollar", callback_data="cost$label"),
+        InlineKeyboardButton(text="Help", callback_data="HELP"),
+        InlineKeyboardButton(text="Regex", callback_data="foo"),
+    ]])
+    await m.answer("Start", reply_markup=kb)
+@dp.callback_query(F.data == "item")
+async def one(c): await c.message.answer("One")
+@dp.callback_query(F.data == "item")
+async def two(c): await c.message.answer("Two")
+@dp.callback_query(F.data == "wild*")
+async def star(c): await c.message.answer("Star")
+@dp.callback_query(lambda c: c.data.lower() == "help")
+async def normalized(c): await c.message.answer("Help")
+@dp.callback_query(F.data.regexp(r"^foo#2"))
+async def suffixed_regex(c): await c.message.answer("With suffix")
+""", encoding="utf-8")
+    output = tmp_path / "map.json"
+    assert run_analysis(source, output_json=output, strict=True) == 1
+    graph = json.loads(output.read_text(encoding="utf-8"))
+    by_label = {e["button_text"]: e["status"] for e in graph["edges"]}
+    assert by_label == {"Hash": "dead_end", "Star": "dead_end", "Dollar": "dead_end", "Help": "ok", "Regex": "dead_end"}
+
+
+def test_callback_keeps_matching_exact_prefix_and_regex_handlers(tmp_path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+    from tg_flowmap.sast.parser import AstParser
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+@dp.callback_query(F.data == "item:42")
+async def exact(c): await c.message.answer("Exact")
+@dp.callback_query(F.data.startswith("item:"))
+async def prefix(c): await c.message.answer("Prefix")
+@dp.callback_query(F.data.regexp(r"^item:\\d+$"))
+async def regex(c): await c.message.answer("Regex")
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    result = GraphAnalyzer(parser.nodes, parser.keyboards)._resolve_targets("item:42")
+    assert set(result) == {
+        ("cb:item:42", "dynamic"),
+        ("cb:item:*", "dynamic"),
+        (r"cb:re:^item:\d+$", "dynamic"),
+    }

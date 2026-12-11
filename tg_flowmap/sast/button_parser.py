@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from typing import Any
 
 from tg_flowmap.core.models import Button
@@ -22,6 +23,8 @@ def deduplicate_rows(rows: list[list[Button]]) -> list[list[Button]]:
                 btn.url,
                 btn.web_app,
                 btn.switch_inline_query,
+                btn.switch_inline_query_current_chat,
+                btn.callback_dynamic,
                 btn.switch_inline_query_chosen_chat,
                 btn.copy_text,
                 btn.login_url,
@@ -139,8 +142,13 @@ def _build_button_from_fields(
         url = _fallback_dynamic_action(raw_fields.get("url"))
     web_app_val = _extract_action_field_value(raw_fields.get("web_app"), fields.get("web_app"), local_vars, active_constants)
     switch_inline_val = fields.get("switch_inline_query")
-    if switch_inline_val is None:
-        switch_inline_val = fields.get("switch_inline_query_current_chat")
+    switch_current_val = fields.get("switch_inline_query_current_chat")
+    callback_expr = raw_fields.get("callback_data")
+    callback_dynamic = (
+        not isinstance(callback_expr, ast.Constant)
+        and isinstance(cb, str)
+        and ("*" in cb or re.search(r"\$[A-Za-z_][A-Za-z0-9_]*", cb) is not None)
+    )
     switch_chosen_val = _extract_action_field_value(
         raw_fields.get("switch_inline_query_chosen_chat"),
         fields.get("switch_inline_query_chosen_chat"),
@@ -161,9 +169,11 @@ def _build_button_from_fields(
     return Button(
         text=text,
         callback_data=cb,
+        callback_dynamic=callback_dynamic,
         url=url,
         web_app=web_app_val,
         switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
+        switch_inline_query_current_chat=str(switch_current_val) if switch_current_val is not None else None,
         switch_inline_query_chosen_chat=switch_chosen_val,
         copy_text=copy_text_val,
         login_url=login_url_val,
@@ -266,8 +276,7 @@ def parse_button_call(
                 cb_val = pos_cb
             elif pos_cb is None and isinstance(elt_node.args[2], ast.Call):
                 cb_val = _extract_callback_factory_value(elt_node.args[2], local_vars, active_constants)
-            if cb_val is None:
-                raw_kwargs.setdefault("callback_data", elt_node.args[2])
+            raw_kwargs.setdefault("callback_data", elt_node.args[2])
     elif not is_reply_btn and len(elt_node.args) == 2:
         second_arg = elt_node.args[1]
         second_val = _ast_to_value(second_arg, local_vars, active_constants)
@@ -290,8 +299,7 @@ def parse_button_call(
                 cb_val = second_val
             elif second_factory is not None:
                 cb_val = second_factory
-            if cb_val is None:
-                raw_kwargs.setdefault("callback_data", second_arg)
+            raw_kwargs.setdefault("callback_data", second_arg)
 
     return _build_button_from_fields(
         fields=kwargs,

@@ -215,3 +215,25 @@ async def on_ok_prefix(call):
     assert any(i.issue_type == "null_emoji" for i in issues)
 
 
+
+
+def test_reply_label_matches_secondary_procedural_prefix(tmp_path):
+    import json
+    from tg_flowmap.cli import run_analysis
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+@dp.message(CommandStart())
+async def start(m):
+    menu = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="Order: 42")]])
+    await m.answer("Start", reply_markup=menu)
+async def dispatch(m):
+    text = m.text
+    if text == "All" or text.startswith("Order:"):
+        await m.answer("Orders")
+""", encoding="utf-8")
+    graph = tmp_path / "graph.json"
+    assert run_analysis(source, output_json=graph) == 0
+    edges = json.loads(graph.read_text(encoding="utf-8"))["edges"]
+
+    assert [(e["to_node_id"], e["status"]) for e in edges if e["button_text"] == "Order: 42"] == [("txt:All", "dynamic")]

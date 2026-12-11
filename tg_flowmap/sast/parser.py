@@ -9,6 +9,7 @@ import tokenize
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from tg_flowmap.core.routes import RoutePattern
 from tg_flowmap.core.models import Keyboard, MessageNode
 from tg_flowmap.sast.command_parser import CommandParser
 from tg_flowmap.sast.decorator_filters import extract_callback_prefixes
@@ -398,6 +399,7 @@ class AstParser:
         inline_kb: Optional[Keyboard] = None,
         aliases: Optional[List[str]] = None,
         callback_aliases: Optional[List[str]] = None,
+        routes: Optional[List[RoutePattern]] = None,
     ) -> None:
         node = MessageNode(
             id=node_id,
@@ -409,6 +411,7 @@ class AstParser:
             trigger_pattern=trigger_pattern,
             aliases=aliases or [],
             callback_aliases=callback_aliases if callback_aliases is not None else [],
+            routes=routes,
         )
 
         if text_template:
@@ -446,6 +449,8 @@ class AstParser:
                 for alias in node.aliases:
                     if alias not in existing.aliases:
                         existing.aliases.append(alias)
+                if node.routes is not None:
+                    existing.routes = list(dict.fromkeys([*(existing.routes or []), *node.routes]))
                 for cb_alias in node.callback_aliases or []:
                     if existing.callback_aliases is None:
                         existing.callback_aliases = []

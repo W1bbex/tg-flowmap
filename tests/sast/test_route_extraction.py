@@ -339,7 +339,7 @@ def card_kb():
 async def start_cmd(msg):
     await msg.answer("Меню", reply_markup=card_kb())
 
-@dp.callback_query(F.data.startswith("d_"))
+@dp.callback_query()
 async def on_details(call):
     match call.data:
         case "details" if False:
@@ -367,7 +367,7 @@ def card_kb():
 async def start_cmd(msg):
     await msg.answer("Меню", reply_markup=card_kb())
 
-@dp.callback_query(F.data.startswith("d_"))
+@dp.callback_query()
 async def on_details(call, expanded: bool):
     match call.data:
         case "details" if expanded:
@@ -521,3 +521,21 @@ def handle_message(message):
     assert ("cmd:/start", "txt:Заказ:*", "dynamic") in edges
 
 
+
+
+def test_nested_routes_respect_enclosing_callback_filter(tmp_path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+@dp.callback_query(F.data.startswith("order:"))
+async def open_order(c):
+    if c.data == "other":
+        await c.message.answer("Unreachable")
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+
+    analyzer = GraphAnalyzer(parser.nodes, parser.keyboards)
+    assert analyzer._resolve_targets("other") == [("unresolved:other", "dead_end")]
+    assert analyzer._resolve_targets("order:12") == [("cb:order:*", "dynamic")]

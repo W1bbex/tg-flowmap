@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from tg_flowmap.core.models import Button, Edge, Issue, Keyboard, MessageNode
-from tg_flowmap.sast.decorator_filters import match_callback_regex
+from tg_flowmap.sast.decorator_filters import callback_is_dynamic, callback_matches_route, match_callback_regex
 
 ROOT_NODE_IDS = ("cb:menu", "cmd:/start", "cb:start", "cmd:/menu")
 _SPA_ACTION_TOKENS = (
@@ -169,6 +169,12 @@ def is_callback_in_project_keyboards(
     )
 
 
+def base_route_id(node: MessageNode) -> str:
+    if node.routes is not None:
+        return f"{node.id.partition(':')[0]}:{node.trigger_pattern}"
+    return re.sub(r"#\d+$", "", node.id)
+
+
 def lint_dangling_handlers(
     nodes: dict[str, MessageNode],
     edges: list[Edge],
@@ -176,7 +182,7 @@ def lint_dangling_handlers(
 ) -> list[Issue]:
     called_targets = {e.to_node_id for e in edges}
     all_project_callbacks = {
-        str(btn.callback_data)
+        (btn.callback_data, callback_is_dynamic(btn.callback_data, btn.callback_dynamic))
         for kb in keyboards.values()
         for btn in kb.all_buttons()
         if btn.callback_data
@@ -184,7 +190,7 @@ def lint_dangling_handlers(
 
     issues: list[Issue] = []
     for node_id, node in nodes.items():
-        base_node_id = re.sub(r"#\d+$", "", node_id)
+        base_node_id = base_route_id(node)
         if (
             node_id in called_targets
             or base_node_id in called_targets
@@ -192,7 +198,8 @@ def lint_dangling_handlers(
             or node_id.startswith(("cmd:", "txt:"))
         ):
             continue
-        if is_callback_in_project_keyboards(node_id, all_project_callbacks, node.callback_aliases):
+        if any(callback_matches_route(value, route, dynamic)
+               for route in node.route_patterns("callback") for value, dynamic in all_project_callbacks):
             continue
         issues.append(
             Issue(
@@ -261,6 +268,10 @@ def lint_orphan_commands(
 
     handled_commands: dict[str, MessageNode] = {}
     for nid, node in nodes.items():
+        if node.routes is not None:
+            for route in node.route_patterns("command"):
+                handled_commands.setdefault(route.value.strip().lstrip("/"), node)
+            continue
         if nid.startswith("cmd:/") or nid.startswith("cmd:"):
             clean = nid.split("cmd:/", 1)[-1] if "cmd:/" in nid else nid.split("cmd:", 1)[-1]
             clean = re.sub(r"#\d+$", "", clean.strip()).lstrip("/")
