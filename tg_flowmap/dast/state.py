@@ -122,8 +122,8 @@ class State:
     def messages_all(self, bot: str) -> list[dict]:
         return self.screens.messages_all(bot)
 
-    def emoji_documents_all(self) -> list[dict]:
-        return self.screens.emoji_documents_all()
+    def emoji_documents_all(self, bot: str | None = None) -> list[dict]:
+        return self.screens.emoji_documents_all(bot)
 
     def emoji_occurrences_all(self, bot: str | None = None) -> list[dict]:
         return self.screens.emoji_occurrences_all(bot)

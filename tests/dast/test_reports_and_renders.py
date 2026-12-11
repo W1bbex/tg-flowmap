@@ -568,3 +568,115 @@ def test_callbacks_json_links_each_press_transition_by_action_id(tmp_path: Path)
         assert by_aid["press_2"]["result"] == "new"
     finally:
         state.close()
+
+
+def test_premium_emojis_json_isolates_documents_per_bot(cfg, state, tmp_path):
+    import json
+    from conftest import make_message_capture
+    from tg_flowmap.dast.models import EntityInfo
+
+    bot_a = "@bot_alpha"
+    bot_b = "@bot_beta"
+    state.register_bot(bot_a)
+    state.register_bot(bot_b)
+    state.upsert_screen(bot_a, "sa", "fpa", 0, "🔥 Alpha", False)
+    state.upsert_screen(bot_b, "sb", "fpb", 0, "💎 Beta", False)
+    state.insert_message(
+        make_message_capture(
+            bot_a,
+            raw_text="🔥 Alpha",
+            entities=[EntityInfo(type="MessageEntityCustomEmoji", offset=0, length=2, document_id=1001, is_premium=True, symbol="🔥")],
+        ),
+        "sa",
+    )
+    state.insert_message(
+        make_message_capture(
+            bot_b,
+            raw_text="💎 Beta",
+            entities=[EntityInfo(type="MessageEntityCustomEmoji", offset=0, length=2, document_id=2002, is_premium=True, symbol="💎")],
+        ),
+        "sb",
+    )
+
+    reports = generate_reports(cfg, state, bot_a)
+    payload = json.loads(reports["premium_emojis"].read_text(encoding="utf-8"))
+    assert [doc["document_id"] for doc in payload["documents"]] == ["1001"]
+    assert [occ["document_id"] for occ in payload["occurrences"]] == ["1001"]
+
+
+def test_build_graph_clips_entities_to_truncated_text(state):
+    from conftest import make_message_capture
+    from tg_flowmap.dast.models import EntityInfo
+    from tg_flowmap.dast.reports import build_graph
+    from tg_flowmap.dast.utf16 import utf16_length
+
+    state.register_bot(BOT)
+    prefix = "🔥" + ("x" * 1995)
+    tail = "yyyyTAIL" + ("z" * 100)
+    full_text = prefix + tail
+    assert len(full_text) > 2000
+
+    # Astral "🔥" uses 2 UTF-16 code units at index 0..2
+    u16_cap = utf16_length(full_text[:2000])
+    state.upsert_screen(BOT, "s_long", "fp_long", 0, full_text, False)
+    state.insert_message(
+        make_message_capture(
+            BOT,
+            raw_text=full_text,
+            entities=[
+                EntityInfo(type="bold", offset=0, length=2, symbol="🔥"),
+                EntityInfo(type="text_url", offset=u16_cap - 5, length=12, url="https://example.com", symbol="yyyyyyyyTAIL"),
+                EntityInfo(type="code", offset=u16_cap + 1, length=4, symbol="zzzz"),
+            ],
+        ),
+        "s_long",
+    )
+
+    graph = build_graph(state, BOT)
+    node = graph["nodes"][0]
+    assert len(node["text"]) == 2000
+    assert len(node["entities"]) == 2
+    assert (node["entities"][0]["type"], node["entities"][0]["offset"], node["entities"][0]["length"]) == ("bold", 0, 2)
+    assert (
+        node["entities"][1]["type"],
+        node["entities"][1]["offset"],
+        node["entities"][1]["length"],
+        node["entities"][1]["url"],
+    ) == ("text_url", u16_cap - 5, 5, "https://example.com")
+
+
+def test_markdown_report_prefers_active_route_and_marks_stale_only_route():
+    import re
+    from tg_flowmap.dast.report_formatters import format_report_markdown
+
+    screens = [
+        {"id": 1, "screen_id": "s_a", "depth_min": 1, "requires_input": 0},
+        {"id": 2, "screen_id": "s_b", "depth_min": 2, "requires_input": 0},
+    ]
+    routes = [
+        {"id": 1, "screen_id": "s_a", "depth": 1, "status": "stale", "path": [{"action": "old_btn"}]},
+        {"id": 2, "screen_id": "s_a", "depth": 2, "status": "active", "path": [{"action": "new_btn"}]},
+        {"id": 3, "screen_id": "s_b", "depth": 2, "status": "stale", "path": [{"action": "legacy_btn"}]},
+    ]
+    md = format_report_markdown(
+        bot=BOT,
+        screens=screens,
+        transitions=[],
+        routes=routes,
+        buttons=[],
+        texts={"s_a": "A", "s_b": "B"},
+        metrics={},
+        actions_total=0,
+        starts_total=1,
+        premium_by_screen={},
+        versions_by_screen={},
+        media_by_screen={},
+        price_re=re.compile(r"\d+"),
+    )
+
+    sec_a = md.split("## Экран `s_a`", 1)[1].split("## Экран `s_b`", 1)[0]
+    sec_b = md.split("## Экран `s_b`", 1)[1]
+    assert "**Полный путь:** /start → new_btn" in sec_a
+    assert "stale" not in sec_a
+    assert "old_btn" not in sec_a
+    assert "**Полный путь:** /start → legacy_btn *(устаревший маршрут: stale)*" in sec_b

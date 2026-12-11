@@ -18,6 +18,7 @@ from .report_formatters import (
     render_tree,
 )
 from .state import State
+from .utf16 import utf16_length, utf16_slice
 
 __all__ = [
     "PRICE_WORDS_HINT",
@@ -54,6 +55,40 @@ def _routes_export(state: State, bot: str) -> list[dict]:
     return out
 
 
+def _clip_entities_to_text(entities: list[dict], text: str) -> list[dict]:
+    max_u16 = utf16_length(text)
+    if max_u16 <= 0 or not entities:
+        return []
+    clipped: list[dict] = []
+    for ent in entities:
+        if not isinstance(ent, dict):
+            continue
+        offset = ent.get("offset")
+        length = ent.get("length")
+        if type(offset) is not int or type(length) is not int or length <= 0:
+            continue
+        if offset >= max_u16 or offset + length <= 0:
+            continue
+        start = max(0, offset)
+        end = min(max_u16, offset + length)
+        new_len = end - start
+        if new_len <= 0:
+            continue
+        item = dict(ent)
+        item["offset"] = start
+        item["length"] = new_len
+        if "utf16_offset" in item:
+            item["utf16_offset"] = start
+        if start != offset or new_len != length:
+            sliced = utf16_slice(text, start, new_len)
+            if "text" in item:
+                item["text"] = sliced
+            if item.get("symbol") is not None:
+                item["symbol"] = sliced
+        clipped.append(item)
+    return clipped
+
+
 def build_graph(state: State, bot: str) -> dict:
     screens = state.screens_all(bot)
     texts = state.screen_texts_map(bot)
@@ -68,11 +103,12 @@ def build_graph(state: State, bot: str) -> dict:
         sid = s["screen_id"]
         msg = latest_details.get(sid)
         raw_text = msg.get("raw_text") if msg is not None else texts.get(sid)
+        exported_text = (raw_text or "")[:2000]
         nodes.append({
             "id": sid,
             "bot": bot,
-            "text": (raw_text or "")[:2000],
-            "entities": (msg or {}).get("entities", []),
+            "text": exported_text,
+            "entities": _clip_entities_to_text((msg or {}).get("entities", []), exported_text),
             "buttons": [
                 {
                     "row": b["row"],
@@ -259,7 +295,7 @@ def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
     _write_json(bot_dir / "messages.json", state.messages_all(bot))
     _write_json(bot_dir / "callbacks.json", build_callbacks_json(state, bot))
     _write_json(bot_dir / "premium_emojis.json", {
-        "documents": state.emoji_documents_all(),
+        "documents": state.emoji_documents_all(bot),
         "occurrences": state.emoji_occurrences_all(bot),
     })
     if cfg.export_timeline_json:

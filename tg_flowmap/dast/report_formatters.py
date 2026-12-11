@@ -213,10 +213,11 @@ def _format_screen_section(
 ) -> list[str]:
     sid = screen["screen_id"]
     path_str = " → ".join(["/start"] + [step["action"] for step in (route["path"] if route else [])]) or "/start"
+    stale_note = " *(устаревший маршрут: stale)*" if (route and route.get("status") == "stale") else ""
     lines = [
         f"## Экран `{sid}` (depth {screen['depth_min']})",
         "",
-        f"**Полный путь:** {path_str}",
+        f"**Полный путь:** {path_str}{stale_note}",
     ]
     prices = find_prices(text, price_re)
     is_product = bool(prices) and any(w in text.lower() for w in PRICE_WORDS_HINT)
@@ -311,7 +312,10 @@ def format_report_markdown(
         by_screen[b["screen_id"]].append(b)
     route_of: dict[str, dict] = {}
     for r in routes:
-        route_of.setdefault(r["screen_id"], r)
+        sid = r["screen_id"]
+        existing = route_of.get(sid)
+        if existing is None or (existing.get("status") == "stale" and r.get("status") != "stale"):
+            route_of[sid] = r
 
     lines = _format_summary_section(
         bot=bot,

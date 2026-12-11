@@ -429,7 +429,17 @@ class ScreensRepository:
 
         return self._attach_entities_and_media(rows)
 
-    def emoji_documents_all(self) -> list[dict]:
+    def emoji_documents_all(self, bot: str | None = None) -> list[dict]:
+        if bot:
+            return [
+                dict(r)
+                for r in self._db.query(
+                    "SELECT DISTINCT ed.* FROM emoji_documents ed "
+                    "INNER JOIN emoji_occurrences eo ON eo.document_id = ed.document_id "
+                    "WHERE eo.bot=? ORDER BY ed.document_id",
+                    (bot,),
+                )
+            ]
         return [dict(r) for r in self._db.query("SELECT * FROM emoji_documents ORDER BY document_id")]
 
     def emoji_occurrences_all(self, bot: str | None = None) -> list[dict]:
