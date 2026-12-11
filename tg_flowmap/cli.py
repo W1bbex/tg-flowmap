@@ -105,6 +105,7 @@ def _print_sast_summary(parser: AstParser, bot_map: BotMap, target_path: Path) -
     print(f"Ошибок эмодзи:     {stats.get('broken_emojis', 0)}")
     print(f"Без кнопки Назад:  {stats.get('missing_backs', 0)}")
     print(f"Скрытых команд:    {stats.get('orphan_commands', 0)}")
+    print(f"Призрачных команд: {stats.get('ghost_commands', 0)}")
     print("-" * 60)
 
     if bot_map.issues:

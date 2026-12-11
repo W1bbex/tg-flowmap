@@ -21,6 +21,7 @@ def build_sast_markdown_report(bot_map: BotMap, target_path: Path) -> str:
         f"- **Ошибок эмодзи:** {stats.get('broken_emojis', 0)}",
         f"- **Экранов без кнопки «Назад»:** {stats.get('missing_backs', 0)}",
         f"- **Скрытых команд (Orphan Commands):** {stats.get('orphan_commands', 0)}",
+        f"- **Команд без обработчика (Ghost Commands):** {stats.get('ghost_commands', 0)}",
         "",
         "---",
         "",

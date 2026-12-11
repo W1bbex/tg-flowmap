@@ -576,7 +576,7 @@ async def h_stats(m): await m.answer("St")
         has_set_my_commands=parser.has_set_my_commands,
         ambiguous_menu_commands=parser.ambiguous_menu_commands,
     ).build_map()
-    assert [i for i in bmap.issues if i.issue_type == "orphan_command"] == []
+    assert [i for i in bmap.issues if i.issue_type in ("orphan_command", "ghost_command")] == []
 
 
 def test_set_my_commands_ambiguous_branch_downgrades_to_warning(tmp_path: Path):
@@ -610,8 +610,10 @@ async def h_start(m):
         has_set_my_commands=parser.has_set_my_commands,
         ambiguous_menu_commands=parser.ambiguous_menu_commands,
     ).build_map()
-    orphan_errs = [i for i in bmap.issues if i.issue_type == "orphan_command" and i.severity == "error"]
-    assert orphan_errs == []
+    ghost_errs = [i for i in bmap.issues if i.issue_type in ("orphan_command", "ghost_command") and i.severity == "error"]
+    assert ghost_errs == []
+    ghost_warnings = [i for i in bmap.issues if i.issue_type == "ghost_command" and i.severity == "warning"]
+    assert len(ghost_warnings) == 1
     assert run_analysis(bot_file, strict=True) == 0
 
 

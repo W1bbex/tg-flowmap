@@ -89,10 +89,14 @@ async def setup(bot):
     bot_map = analyzer.build_map()
 
     orphan_issues = [i for i in bot_map.issues if i.issue_type == "orphan_command"]
-    assert len(orphan_issues) == 1
-    issue = orphan_issues[0]
+    ghost_issues = [i for i in bot_map.issues if i.issue_type == "ghost_command"]
+    assert orphan_issues == []
+    assert len(ghost_issues) == 1
+    issue = ghost_issues[0]
     assert issue.severity == "error"
     assert "/ghost" in issue.message
+    assert bot_map.stats["ghost_commands"] == 1
+    assert bot_map.stats["orphan_commands"] == 0
 
 
 def test_set_my_commands_with_variable_and_dicts(tmp_path: Path):
@@ -130,8 +134,8 @@ bot.set_my_commands(COMMANDS)
     )
     bot_map = analyzer.build_map()
 
-    orphan_issues = [i for i in bot_map.issues if i.issue_type == "orphan_command"]
-    assert len(orphan_issues) == 0
+    cmd_issues = [i for i in bot_map.issues if i.issue_type in ("orphan_command", "ghost_command")]
+    assert len(cmd_issues) == 0
 
 
 def test_no_false_positives_when_set_my_commands_absent(tmp_path: Path):
@@ -162,8 +166,8 @@ async def cmd_start(msg):
     )
     bot_map = analyzer.build_map()
 
-    orphan_issues = [i for i in bot_map.issues if i.issue_type == "orphan_command"]
-    assert len(orphan_issues) == 0
+    cmd_issues = [i for i in bot_map.issues if i.issue_type in ("orphan_command", "ghost_command")]
+    assert len(cmd_issues) == 0
 
 
 def test_ast_parser_bot_command_list_variable(tmp_path: Path):
@@ -216,7 +220,7 @@ async def setup(bot):
         registered_commands=parser.registered_menu_commands,
         has_set_my_commands=parser.has_set_my_commands,
     ).build_map()
-    assert not any(i.issue_type == "orphan_command" for i in bot_map.issues)
+    assert not any(i.issue_type in ("orphan_command", "ghost_command") for i in bot_map.issues)
 
 
 def test_mixed_commands_list_extracts_both_dict_and_bot_command(tmp_path: Path):
@@ -239,5 +243,49 @@ async def setup(bot):
 
     assert "start" in parser.registered_menu_commands
     assert "help" in parser.registered_menu_commands
+
+
+def test_ghost_command_rendered_in_markdown_and_cli_reports(tmp_path: Path, capsys):
+    from tg_flowmap.cli import _print_sast_summary
+    from tg_flowmap.sast.markdown_report import build_sast_markdown_report
+
+    bot_file = tmp_path / "ghost_report.py"
+    bot_file.write_text(
+        '''
+from aiogram import Router
+from aiogram.filters import Command
+from aiogram.types import BotCommand
+
+router = Router()
+
+@router.message(Command("start"))
+async def cmd_start(msg):
+    await msg.answer("Start")
+
+async def setup(bot):
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Start"),
+        BotCommand(command="ghost", description="Missing handler"),
+    ])
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    bot_map = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+    ).build_map()
+
+    report = build_sast_markdown_report(bot_map, tmp_path)
+    assert "**Команд без обработчика (Ghost Commands):** 1" in report
+    assert "**[GHOST_COMMAND]**" in report
+
+    _print_sast_summary(parser, bot_map, tmp_path)
+    captured = capsys.readouterr()
+    assert "Призрачных команд: 1" in captured.out
+    assert "[GHOST_COMMAND]" in captured.out
 
 

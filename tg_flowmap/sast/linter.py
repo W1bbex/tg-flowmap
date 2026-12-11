@@ -304,7 +304,7 @@ def lint_orphan_commands(
             issues.append(
                 Issue(
                     severity=severity,
-                    issue_type="orphan_command",
+                    issue_type="ghost_command",
                     message=(
                         f"Команда /{reg_cmd} зарегистрирована в set_my_commands, "
                         f"но не имеет обработчика в коде бота{suffix}"
@@ -328,6 +328,7 @@ def compute_map_stats(
         "broken_emojis": sum(1 for i in issues if i.issue_type == "null_emoji"),
         "missing_backs": sum(1 for i in issues if i.issue_type == "missing_back"),
         "orphan_commands": sum(1 for i in issues if i.issue_type == "orphan_command"),
+        "ghost_commands": sum(1 for i in issues if i.issue_type == "ghost_command"),
         "duplicate_screens": sum(1 for i in issues if i.issue_type == "duplicate_screen"),
         "no_sources": sum(1 for i in issues if i.issue_type == "no_sources"),
     }
