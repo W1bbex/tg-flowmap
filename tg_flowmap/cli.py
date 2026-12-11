@@ -204,7 +204,7 @@ def run_analysis(
 
     if parser.skipped_files:
         print(
-            f"⚠️ Предупреждение: пропущено файлов из-за синтаксических ошибок: {len(parser.skipped_files)}",
+            f"⚠️ Предупреждение: пропущено файлов/каталогов из-за ошибок чтения или разбора: {len(parser.skipped_files)}",
             file=sys.stderr,
         )
         for sp, err in parser.skipped_files:

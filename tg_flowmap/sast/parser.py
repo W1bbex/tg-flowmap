@@ -262,8 +262,12 @@ class AstParser:
 
         self._load_icons_json(dirpath)
 
+        def _on_walk_error(exc: OSError) -> None:
+            bad_path = Path(exc.filename) if exc.filename else dirpath
+            self.state.skipped_files.append((bad_path, f"{type(exc).__name__}: {exc}"))
+
         py_files: List[Path] = []
-        for root, dirs, files in os.walk(dirpath):
+        for root, dirs, files in os.walk(dirpath, onerror=_on_walk_error):
             dirs[:] = sorted(d for d in dirs if d not in ignored_dirs and not d.startswith("."))
             if not recursive:
                 dirs.clear()

@@ -661,7 +661,7 @@ async def open_menu_b(call):
     monkeypatch.setattr(
         os,
         "walk",
-        lambda _root: [(str(tmp_path), [], ["b_handlers.py", "a_handlers.py"])],
+        lambda _root, **_kw: [(str(tmp_path), [], ["b_handlers.py", "a_handlers.py"])],
     )
     parser = AstParser()
     parser.parse_dir(tmp_path)

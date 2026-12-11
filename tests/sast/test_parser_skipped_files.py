@@ -109,3 +109,40 @@ def test_parser_reads_utf8_bom_and_pep263_cp1251_in_file_and_dir(tmp_path: Path)
     assert p_cp.skipped_files == []
     assert p_cp.nodes["cmd:/cp"].text_template == "Кириллица без искажений"
 
+
+def test_parse_dir_records_unreadable_subdir_from_walk_onerror(tmp_path: Path, monkeypatch):
+    import os
+    from tg_flowmap.cli import run_analysis
+    from tg_flowmap.compare_loader import load_target_data
+
+    (tmp_path / "bot.py").write_text(
+        '''
+from aiogram.filters import Command
+
+@router.message(Command("start"))
+async def cmd_start(msg):
+    await msg.answer("OK")
+''',
+        encoding="utf-8",
+    )
+    restricted_dir = tmp_path / "restricted"
+    restricted_dir.mkdir()
+
+    def fake_walk(top, onerror=None, **_kwargs):
+        if onerror is not None:
+            onerror(PermissionError(13, "Permission denied", str(restricted_dir)))
+        yield str(tmp_path), [], ["bot.py"]
+
+    monkeypatch.setattr(os, "walk", fake_walk)
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    assert any(
+        p == restricted_dir and "PermissionError" in msg
+        for p, msg in parser.skipped_files
+    )
+    assert run_analysis(tmp_path, strict=True) == 1
+    loaded = load_target_data(str(tmp_path), tmp_path / "out")
+    assert loaded is not None
+    assert loaded["skipped_files"] == 1
+
