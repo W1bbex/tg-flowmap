@@ -23,6 +23,15 @@ _BACK_TEXT_KEYWORDS = (
 )
 
 
+KeyboardKey = Tuple[str, str, Optional[int]]
+
+
+def _keyboard_def_key(kb: Optional[Keyboard]) -> Optional[KeyboardKey]:
+    if not kb or not getattr(kb, "name", None):
+        return None
+    return (kb.name, getattr(kb, "source_file", ""), getattr(kb, "line_number", None))
+
+
 def _match_text_pattern(text: str, pattern: str) -> bool:
     """Matches a reply button label against a static `text_pattern` filter."""
     if not text or not pattern:
@@ -73,12 +82,13 @@ class GraphAnalyzer:
         self.edges: List[Edge] = []
         self.issues: List[Issue] = []
 
-    def _collect_root_keyboard_names(self) -> Set[str]:
-        root_kbs: Set[str] = set()
+    def _collect_root_keyboard_names(self) -> Set[KeyboardKey]:
+        root_kbs: Set[KeyboardKey] = set()
         for root_id in ROOT_NODE_IDS:
             node = self.nodes.get(root_id)
-            if node and node.keyboard and getattr(node.keyboard, "name", None):
-                root_kbs.add(node.keyboard.name)
+            kb_key = _keyboard_def_key(node.keyboard if node else None)
+            if kb_key is not None:
+                root_kbs.add(kb_key)
         return root_kbs
 
     def _resolve_reply_button_edge(self, node_id: str, node: MessageNode, btn: Button) -> bool:
@@ -173,7 +183,7 @@ class GraphAnalyzer:
                 )
         return False
 
-    def _resolve_node_edges(self, node_id: str, node: MessageNode, root_keyboards: Set[str]) -> None:
+    def _resolve_node_edges(self, node_id: str, node: MessageNode, root_keyboards: Set[KeyboardKey]) -> None:
         if not node.keyboard:
             return
 
@@ -262,9 +272,10 @@ class GraphAnalyzer:
                     )
 
         is_root_kb = False
-        if getattr(node.keyboard, "name", None):
+        kb_key = _keyboard_def_key(node.keyboard)
+        if kb_key is not None and node.keyboard is not None:
             kb_n = node.keyboard.name.lower()
-            is_root_kb = node.keyboard.name in root_keyboards or any(
+            is_root_kb = kb_key in root_keyboards or any(
                 k in kb_n for k in ("main_menu", "mainmenu", "root_menu", "start_menu")
             )
         if not has_back_button and base_node_id not in ROOT_NODE_IDS and not is_root_kb:

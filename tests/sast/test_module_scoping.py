@@ -239,3 +239,88 @@ class View:
     assert node.keyboard.all_buttons()[0].callback_data == "go"
 
 
+def test_same_keyboard_name_in_different_modules_does_not_strip_child_keyboard_or_hide_missing_back(
+    tmp_path: Path,
+):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    mod_a = tmp_path / "a_menu.py"
+    mod_b = tmp_path / "b_orders.py"
+
+    mod_a.write_text(
+        """
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+router = Router()
+
+def build_kb():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Заказы", callback_data="order_cancel")]]
+    )
+
+@router.message(Command("start"))
+async def cmd_start(msg):
+    await msg.answer("Старт", reply_markup=build_kb())
+
+@router.callback_query(F.data == "menu")
+async def cb_menu(call):
+    await call.message.answer("Меню", reply_markup=build_kb())
+
+@router.callback_query(F.data == "hub_close")
+async def cb_hub_close(call):
+    await call.message.answer("Закрыть", reply_markup=build_kb())
+""",
+        encoding="utf-8",
+    )
+
+    mod_b.write_text(
+        """
+from aiogram import F, Router
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+router = Router()
+
+def build_kb():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Подтвердить", callback_data="confirm_step")]]
+    )
+
+@router.callback_query(F.data == "order_cancel")
+async def cb_order_cancel(call):
+    await call.message.answer("Отменить заказ?", reply_markup=build_kb())
+
+@router.callback_query(F.data == "confirm_step")
+async def cb_confirm_step(call):
+    await call.message.answer("Готово")
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+
+    # Genuine same-module hub return still consolidates to cb:menu
+    assert "cb:hub_close" in parser.hub_return_nodes
+    assert parser.nodes["cb:hub_close"].keyboard is None
+
+    # Different module keyboard named build_kb must keep its buttons and not turn into hub return
+    order_cancel_node = parser.nodes["cb:order_cancel"]
+    assert "cb:order_cancel" not in parser.hub_return_nodes
+    assert order_cancel_node.keyboard is not None
+    assert [btn.callback_data for btn in order_cancel_node.keyboard.all_buttons()] == ["confirm_step"]
+
+    bmap = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        screen_aliases=parser.screen_aliases,
+        hub_return_nodes=parser.hub_return_nodes,
+    ).build_map()
+    assert any(e.from_node_id == "cb:order_cancel" and e.to_node_id == "cb:confirm_step" for e in bmap.edges)
+    assert any(
+        i.issue_type == "missing_back" and i.node_id == "cb:order_cancel"
+        for i in bmap.issues
+    )
+
+

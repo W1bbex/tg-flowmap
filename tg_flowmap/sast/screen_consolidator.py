@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from typing import Set
+from typing import Optional, Set
 
+from tg_flowmap.core.models import Keyboard
 from tg_flowmap.sast.parse_state import AstParseState
 
 
@@ -18,6 +19,17 @@ def _texts_compatible(text_a: str, text_b: str) -> bool:
     if _is_placeholder_text(text_a) or _is_placeholder_text(text_b):
         return True
     return _norm_screen_text(text_a) == _norm_screen_text(text_b)
+
+
+def _same_keyboard(kb_a: Optional[Keyboard], kb_b: Optional[Keyboard]) -> bool:
+    """Checks whether two keyboards refer to the same definition across modules."""
+    if kb_a is None or kb_b is None:
+        return False
+    if kb_a is kb_b:
+        return True
+    if not kb_a.name or kb_a.name != kb_b.name:
+        return False
+    return kb_a.source_file == kb_b.source_file and kb_a.line_number == kb_b.line_number
 
 
 class ScreenConsolidator:
@@ -54,7 +66,7 @@ class ScreenConsolidator:
                     bare_name_matches = other_clean == cmd_clean
                     exact_name_matches = explicit_menu_matches or bare_name_matches
                     prefix_matches = other_clean.startswith(f"{cmd_clean}_")
-                    kb_matches = bool(other_node.keyboard and other_node.keyboard.name == node.keyboard.name)
+                    kb_matches = _same_keyboard(other_node.keyboard, node.keyboard)
                     if exact_name_matches and kb_matches and _texts_compatible(node.text_template, other_node.text_template):
                         target_screen = other_node
                         break
@@ -97,14 +109,13 @@ class ScreenConsolidator:
         hub_id = "cb:menu"
         hub_node = self.state.nodes.get(hub_id)
         if hub_node and hub_node.keyboard and getattr(hub_node.keyboard, "name", None):
-            hub_kb_name = hub_node.keyboard.name
             for node_id, node in list(self.state.nodes.items()):
                 if node_id in (hub_id, "cmd:/start") or node_id in to_remove:
                     continue
 
                 node_clean = node_id.split(":", 1)[-1].lower()
                 is_return_intent = any(node_clean.endswith(k) for k in ("_close", "_cancel", "_exit", "_back"))
-                if is_return_intent and node.keyboard and node.keyboard.name == hub_kb_name:
+                if is_return_intent and _same_keyboard(node.keyboard, hub_node.keyboard):
                     node.node_type = "callback"
                     node.keyboard = None
                     self.state.hub_return_nodes.add(node_id)
