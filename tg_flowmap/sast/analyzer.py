@@ -25,6 +25,14 @@ _BACK_TEXT_KEYWORDS = (
 )
 
 
+_BACK_WORDS = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in _BACK_TEXT_KEYWORDS if k.isalnum()) + r")\b")
+_BACK_SYMBOLS = tuple(k for k in _BACK_TEXT_KEYWORDS if not k.isalnum())
+
+
+def _is_back_label(text: str) -> bool:
+    return bool(_BACK_WORDS.search(text.lower())) or any(symbol in text for symbol in _BACK_SYMBOLS)
+
+
 KeyboardKey = Tuple[str, str, Optional[int]]
 
 
@@ -77,7 +85,7 @@ class GraphAnalyzer:
     def _resolve_reply_button_edge(self, node_id: str, node: MessageNode, btn: Button) -> bool:
         if not (node.keyboard and getattr(node.keyboard, "keyboard_type", "inline") == "reply" and btn.text):
             return False
-        btn_is_back = any(k in btn.text.lower() for k in _BACK_TEXT_KEYWORDS)
+        btn_is_back = _is_back_label(btn.text)
         text_target = btn.text.strip()
         kind: RouteKind = "command" if text_target.startswith("/") else "text"
         candidate = f"{'cmd' if kind == 'command' else 'txt'}:{text_target}"
@@ -158,10 +166,10 @@ class GraphAnalyzer:
             cb_low = cb.lower()
             btn_text = btn.text or ""
             is_back = (
-                (any(k in btn_text.lower() for k in _BACK_TEXT_KEYWORDS) if btn_text else False)
+                _is_back_label(btn_text or "")
                 or cb_low in ("menu", "main")
                 or any(cb_low.endswith(s) for s in ("_close", "_cancel", "_back", "_exit", "_no"))
-                or "cancel" in cb_low
+                or re.search(r"(?:^|[:_-])cancel(?:$|[:_-])", cb_low) is not None
             )
             for target_node_id, status in self._resolve_targets(cb, btn.callback_dynamic):
                 if (

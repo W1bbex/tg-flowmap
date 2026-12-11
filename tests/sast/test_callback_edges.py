@@ -410,6 +410,28 @@ async def regex(c): await c.message.answer("Regex")
     }
 
 
+def test_forward_feedback_action_does_not_count_as_return():
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    profile = MessageNode(id="cb:profile", title="Profile", keyboard=Keyboard(
+        name="profile", rows=[[Button(text="Feedback", callback_data="review")]],
+    ))
+    review = MessageNode(id="cb:review", title="Review")
+    graph = GraphAnalyzer({profile.id: profile, review.id: review}, {}).build_map()
+
+    assert any(edge.to_node_id == review.id and not edge.is_back for edge in graph.edges)
+    assert any(issue.node_id == profile.id and issue.issue_type == "missing_back" for issue in graph.issues)
+
+    nav_back = MessageNode(id="cb:step", title="Step", keyboard=Keyboard(
+        name="step", rows=[[Button(text="Назад", callback_data="home")]],
+    ))
+    home = MessageNode(id="cb:home", title="Home")
+    nav_graph = GraphAnalyzer({nav_back.id: nav_back, home.id: home}, {}).build_map()
+    assert any(edge.to_node_id == home.id and edge.is_back for edge in nav_graph.edges)
+    assert not any(issue.node_id == nav_back.id and issue.issue_type == "missing_back" for issue in nav_graph.issues)
+
+
 def test_analyzer_rejects_multiple_actions_for_inline_button():
     from tg_flowmap.core.models import Button, Keyboard, MessageNode
     from tg_flowmap.sast.analyzer import GraphAnalyzer
