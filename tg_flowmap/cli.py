@@ -145,6 +145,14 @@ def _write_sast_outputs(
         print(f"📦 JSON-структура сохранена: {output_json.resolve()}")
 
 
+def validate_sast_target(target_path: Path) -> str | None:
+    if not target_path.exists():
+        return f"Целевой путь не существует: {target_path}"
+    if target_path.is_file() and target_path.suffix.lower() != ".py":
+        return f"Неподдерживаемый тип файла: {target_path.name} (ожидается .py или каталог)."
+    return None
+
+
 def run_analysis(
     target_path: Path,
     output_html: Path | None = None,
@@ -156,15 +164,9 @@ def run_analysis(
 ) -> int:
     setup_console_utf8()
 
-    if not target_path.exists():
-        print(f"[ERROR] Целевой путь не существует: {target_path}", file=sys.stderr)
-        return 1
-
-    if parser is None and target_path.is_file() and target_path.suffix.lower() != ".py":
-        print(
-            f"[ERROR] Неподдерживаемый тип файла: {target_path.name} (ожидается .py или каталог).",
-            file=sys.stderr,
-        )
+    target_err = validate_sast_target(target_path)
+    if target_err is not None:
+        print(f"[ERROR] {target_err}", file=sys.stderr)
         return 1
 
     if parser is None:

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from tg_flowmap import __version__
-from tg_flowmap.cli import resolve_sast_output_stem, run_analysis, run_compare, run_dast_scan
+from tg_flowmap.cli import resolve_sast_output_stem, run_analysis, run_compare, run_dast_scan, validate_sast_target
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
@@ -40,8 +40,9 @@ RESERVED_CLI_COMMANDS = {
 
 def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
     """Выполняет SAST-анализ и открывает интерактивную HTML-карту в браузере."""
-    if not target_path.exists():
-        err_msg = f"❌ Путь не найден: {target_path}"
+    target_err = validate_sast_target(target_path)
+    if target_err is not None:
+        err_msg = f"❌ {target_err}"
         if HAS_RICH_UI:
             console.print(f"[bold red]{err_msg}[/bold red]")
         else:

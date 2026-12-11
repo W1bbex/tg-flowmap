@@ -423,3 +423,20 @@ def test_utf16_config_does_not_crash_diagnosis_or_interactive_menu(tmp_path: Pat
     ):
         interactive_menu()
         mock_demo.assert_called_once()
+
+
+def test_execute_sast_scan_and_run_analysis_reject_non_py_file(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+    from tg_flowmap.sast.parser import AstParser
+
+    notes = tmp_path / "notes.txt"
+    notes.write_text("just text", encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    with patch("tg_flowmap.launcher.actions.open_in_browser") as mock_open:
+        assert execute_sast_scan(notes, output_dir=out_dir) == 1
+        mock_open.assert_not_called()
+    assert not out_dir.exists()
+
+    assert run_analysis(notes, output_html=out_dir / "map.html", parser=AstParser()) == 1
+    assert not out_dir.exists()
