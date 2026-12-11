@@ -43,6 +43,9 @@ def _diagnose_telethon_config(cfg_path: Path) -> tuple[bool, int | None, str | N
         return False, None, "файл не найден"
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        logger.warning("Ошибка чтения %s (%s): %s", cfg_path, type(exc).__name__, exc)
+        return False, None, "ошибка кодировки (ожидается UTF-8)"
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("Ошибка чтения %s (%s): %s", cfg_path, type(exc).__name__, exc)
         return False, None, f"ошибка чтения JSON ({type(exc).__name__})"
@@ -110,7 +113,35 @@ def _validate_api_hash_input(raw: Any) -> bool | str:
     return True
 
 
+def _load_existing_config_for_update(cfg_path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    if not cfg_path.exists():
+        return None, None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        logger.warning("Ошибка чтения %s (%s): %s", cfg_path, type(exc).__name__, exc)
+        return (
+            None,
+            f"Не удалось прочитать {cfg_path.name} ({type(exc).__name__}): "
+            "существующий файл оставлен без изменений. Исправьте его вручную или используйте «Сбросить настройки».",
+        )
+    if not isinstance(data, dict):
+        return (
+            None,
+            f"{cfg_path.name} должен содержать JSON-объект: существующий файл оставлен без изменений.",
+        )
+    return data, None
+
+
 def _quick_configure_telethon(cfg_path: Path) -> bool:
+    existing_data, read_err = _load_existing_config_for_update(cfg_path)
+    if read_err is not None:
+        if HAS_RICH_UI:
+            console.print(f"[bold red]❌ {read_err}[/bold red]")
+        else:
+            print(f"[ERROR] {read_err}")
+        return False
+
     if is_interactive():
         api_id_val = questionary.text(
             "Введите ваш api_id (число):",
@@ -140,17 +171,22 @@ def _quick_configure_telethon(cfg_path: Path) -> bool:
             print("[ERROR] Некорректные параметры.")
             return False
 
-    config_data = {
-        "api_id": int(api_id_val.strip()),
-        "api_hash": api_hash_val.strip(),
-        "session_name": "market_research",
-        "bots": [],
-        "language": "ru",
-        "delay_min": 2.0,
-        "delay_max": 5.0,
-        "max_depth": 8,
-        "max_actions_per_bot": 300,
-    }
+    if existing_data is not None:
+        config_data = dict(existing_data)
+        config_data["api_id"] = int(api_id_val.strip())
+        config_data["api_hash"] = api_hash_val.strip()
+    else:
+        config_data = {
+            "api_id": int(api_id_val.strip()),
+            "api_hash": api_hash_val.strip(),
+            "session_name": "market_research",
+            "bots": [],
+            "language": "ru",
+            "delay_min": 2.0,
+            "delay_max": 5.0,
+            "max_depth": 8,
+            "max_actions_per_bot": 300,
+        }
     try:
         atomic_write_text(cfg_path, json.dumps(config_data, ensure_ascii=False, indent=2))
         if HAS_RICH_UI:

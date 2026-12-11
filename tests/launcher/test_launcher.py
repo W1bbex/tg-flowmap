@@ -358,3 +358,68 @@ def test_launcher_ui_and_actions_importable(tmp_path: Path):
     cfg_path.write_text('{"api_id": 42, "api_hash": "0123456789abcdef"}', encoding="utf-8")
     assert is_telethon_configured(cfg_path) is True
     assert {"sast", "dast", "compare"}.issubset(RESERVED_CLI_COMMANDS)
+
+
+def test_quick_configure_telethon_preserves_existing_settings(tmp_path: Path):
+    cfg_path = tmp_path / "config.json"
+    original = {
+        "api_id": 111,
+        "api_hash": "old_hash_value_12345",
+        "session_name": "custom_session",
+        "bots": ["@shop_bot", "@helper_bot"],
+        "language": "en",
+        "delay_min": 4.5,
+        "delay_max": 9.0,
+        "max_depth": 12,
+        "max_actions_per_bot": 777,
+        "custom_flag": {"keep": True},
+    }
+    cfg_path.write_text(json.dumps(original, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    with (
+        patch("builtins.input", side_effect=["1", "222333"]),
+        patch("getpass.getpass", return_value="new_hash_value_67890"),
+    ):
+        assert run_telegram_config_wizard(cfg_path) is True
+
+    updated = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert updated["api_id"] == 222333
+    assert updated["api_hash"] == "new_hash_value_67890"
+    for key in ("session_name", "bots", "language", "delay_min", "delay_max", "max_depth", "max_actions_per_bot", "custom_flag"):
+        assert updated[key] == original[key]
+
+
+def test_quick_configure_telethon_leaves_corrupt_or_non_dict_config_untouched(tmp_path: Path):
+    from tg_flowmap.launcher.config_wizard import _quick_configure_telethon
+
+    for filename, raw_bytes in (
+        ("corrupt.json", b"{not valid json"),
+        ("utf16.json", '{"api_id": 123, "bots": ["@a"]}'.encode("utf-16")),
+        ("list.json", b'["not", "a", "dict"]'),
+    ):
+        cfg_path = tmp_path / filename
+        cfg_path.write_bytes(raw_bytes)
+        with patch("builtins.input", side_effect=AssertionError("must abort before prompting on unreadable config")):
+            assert _quick_configure_telethon(cfg_path) is False
+        assert cfg_path.read_bytes() == raw_bytes
+
+
+def test_utf16_config_does_not_crash_diagnosis_or_interactive_menu(tmp_path: Path, monkeypatch):
+    import tg_flowmap.launcher.actions as actions
+    from tg_flowmap.launcher.config_wizard import get_telethon_status_summary
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_bytes('{"api_id": 123, "api_hash": "abcdef0123456789"}'.encode("utf-16"))
+
+    badge, ok = get_telethon_status_summary(cfg_path)
+    assert ok is False
+    assert "кодировки" in badge
+
+    monkeypatch.setattr(actions, "get_config_path", lambda: cfg_path)
+    monkeypatch.setattr(actions, "is_interactive", lambda: False)
+    with (
+        patch("builtins.input", side_effect=["4", "0"]),
+        patch("tg_flowmap.launcher.actions.handle_demo_action") as mock_demo,
+    ):
+        interactive_menu()
+        mock_demo.assert_called_once()
