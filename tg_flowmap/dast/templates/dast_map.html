@@ -285,6 +285,7 @@ function showNodeDetails(n) {
 
 function showEdgeDetails(e) {
   const safeLabel = escapeHtml(e.label);
+  const safeAction = escapeHtml(e.action_id || "");
   const safeSrc = escapeHtml(e.source);
   const safeDst = escapeHtml(e.target);
   const safeRes = escapeHtml(e.result_type);
@@ -298,6 +299,7 @@ function showEdgeDetails(e) {
       <h3>Детали действия</h3>
       <div class="detail-box">
         <div><strong>Действие:</strong> ${safeLabel}</div>
+        <div><strong>ID действия:</strong> ${safeAction}</div>
         <div><strong>Откуда:</strong> ${safeSrc}</div>
         <div><strong>Куда:</strong> ${safeDst}</div>
         <div><strong>Результат:</strong> ${safeRes}</div>

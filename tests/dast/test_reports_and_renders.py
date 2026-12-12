@@ -763,3 +763,29 @@ def test_dast_export_marks_non_root_screen_without_route(cfg, state):
 
     assert "**Полный путь:** /start" in report.split("## Экран "+chr(96)+"root")[1].split("## Экран")[0]
     assert "**Полный путь:** маршрут не найден" in report.split("## Экран "+chr(96)+"orphan")[1]
+
+def test_static_svg_preserves_parallel_edges_and_visible_loop(state, tmp_path):
+    import xml.etree.ElementTree as ET
+
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "s1", "f1", 0, "Start", False)
+    state.upsert_screen(BOT, "s2", "f2", 1, "Next", False)
+    for action, target in (("first", "s2"), ("second", "s2"), ("loop", "s1")):
+        state.upsert_graph_edge(BOT, {
+            "source_screen_id": "s1", "destination_screen_id": target, "action_id": action,
+        })
+    maps = generate_maps(state, BOT, tmp_path / "maps")
+    root = ET.parse(maps["svg"]).getroot()
+    paths = root.findall(".//{*}g[@id='edges']/{*}path")
+    assert len({path.attrib["d"] for path in paths}) == 3
+    assert sum(" C " in path.attrib["d"] for path in paths) == 1
+
+
+def test_graph_retains_same_label_for_distinct_actions(state):
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "s1", "f1", 0, "Start", False)
+    state.upsert_screen(BOT, "s2", "f2", 1, "Next", False)
+    for action_id in ("first", "second", "first"):
+        state.add_transition(BOT, "s1", "s2", "Same", "callback", "edit", None, None, None, None, action_id=action_id)
+
+    assert [edge["action_id"] for edge in build_graph(state, BOT)["edges"]] == ["first", "second"]

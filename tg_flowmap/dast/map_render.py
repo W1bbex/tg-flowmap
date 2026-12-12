@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 import html
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -93,7 +94,7 @@ def build_map_payload(state: State, bot: str) -> tuple[list[dict], list[dict]]:
                 graph_edges.append({
                     "source": t["from_screen"],
                     "target": t["to_screen"],
-                    "action_id": str(t.get("button_rowid") or "nav"),
+                    "action_id": str(t.get("action_id") or t.get("button_rowid") or f"transition:{t['id']}"),
                     "label": t.get("action", "transition"),
                     "result_type": t.get("result_type", "edit"),
                     "confidence": 1.0,
@@ -144,18 +145,35 @@ def _render_map_svg(bot: str, nodes: list[dict], edges: list[dict]) -> str:
         '<g id="edges">',
     ]
 
-    for e in edges:
-        src = node_map.get(e["source"])
-        dst = node_map.get(e["target"])
+    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for edge in edges:
+        groups[(edge["source"], edge["target"])].append(edge)
+    for (source, target), group in groups.items():
+        src = node_map.get(source)
+        dst = node_map.get(target)
         if not src or not dst:
             continue
         x1, y1, _ = src
         x2, y2, _ = dst
-        color = "#9C27B0" if not e.get("is_stable", True) else "#666677"
-        dash = ' stroke-dasharray="4"' if not e.get("is_stable", True) else ""
-        svg_lines.append(
-            f'  <line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{color}" stroke-width="1.5"{dash} marker-end="url(#arrow)"/>'
-        )
+        for index, edge in enumerate(group):
+            if source == target:
+                radius = 30 + 9 * index
+                path = f"M {x1-10} {y1-12} C {x1-radius} {y1-radius} {x1+radius} {y1-radius} {x1+10} {y1-12}"
+            else:
+                dx, dy = x2 - x1, y2 - y1
+                distance = math.hypot(dx, dy)
+                spacing = min(24, 100 / len(group))
+                offset = (index - (len(group) - 1) / 2) * spacing
+                if (target, source) in groups:
+                    offset += spacing * len(group) / 2
+                cx = (x1 + x2) / 2 - dy / distance * offset
+                cy = (y1 + y2) / 2 + dx / distance * offset
+                path = f"M {x1} {y1} Q {cx:g} {cy:g} {x2} {y2}"
+            color = "#666677" if edge.get("is_stable", True) else "#9C27B0"
+            dash = ' stroke-dasharray="4"' if not edge.get("is_stable", True) else ""
+            svg_lines.append(
+                f'  <path d="{path}" fill="none" stroke="{color}" stroke-width="1.5"{dash} marker-end="url(#arrow)"/>'
+            )
 
     svg_lines.append('</g>\n<g id="nodes">')
     for x, y, n in node_map.values():

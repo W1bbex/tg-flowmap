@@ -139,7 +139,10 @@ def build_graph(state: State, bot: str) -> dict:
     for t in state.transitions_all(bot):
         if not t["from_screen"]:
             continue
-        edge_key = (t["from_screen"], t["to_screen"], t["action"], t["action_type"], t["result_type"])
+        edge_key = (
+            t["from_screen"], t["to_screen"], t["action"], t["action_type"],
+            t["result_type"], t.get("button_rowid"), t.get("action_id"),
+        )
         if edge_key in seen_edges:
             continue
         seen_edges.add(edge_key)
@@ -149,6 +152,8 @@ def build_graph(state: State, bot: str) -> dict:
             "action": t["action"],
             "action_type": t["action_type"],
             "result_type": t["result_type"],
+            "button_rowid": t.get("button_rowid"),
+            "action_id": t.get("action_id"),
         })
     return {
         "nodes": nodes,
