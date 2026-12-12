@@ -204,13 +204,18 @@ def run_analysis(
 
     if parser.skipped_files:
         print(
-            f"⚠️ Предупреждение: пропущено файлов/каталогов из-за ошибок чтения или разбора: {len(parser.skipped_files)}",
+            f"⚠️ Предупреждение: пропущено файлов из-за ошибок чтения или разбора: {len(parser.skipped_files)}",
             file=sys.stderr,
         )
         for sp, err in parser.skipped_files:
             print(f"   - {sp.name}: {err}", file=sys.stderr)
 
-    no_python_sources = not parser.parsed_files and not parser.skipped_files and not parser.nodes
+    if parser.skipped_directories:
+        print("⚠️ Недоступны каталоги, число пропущенных файлов неизвестно:", file=sys.stderr)
+        for directory, err in parser.skipped_directories:
+            print(f"   - {directory}: {err}", file=sys.stderr)
+
+    no_python_sources = not (parser.parsed_files or parser.skipped_files or parser.skipped_directories or parser.nodes)
     if no_python_sources:
         print(f"⚠️ Предупреждение: в {target_path} не найдено Python-файлов (.py) для анализа.", file=sys.stderr)
 
@@ -222,6 +227,7 @@ def run_analysis(
         registered_commands=parser.registered_menu_commands,
         has_set_my_commands=parser.has_set_my_commands,
         skipped_files=parser.skipped_files,
+        skipped_directories=parser.skipped_directories,
         ambiguous_menu_commands=parser.ambiguous_menu_commands,
         no_python_sources=no_python_sources,
         target_path=target_path,
@@ -238,7 +244,7 @@ def run_analysis(
         or (stats.get("dead_ends", 0) > 0)
         or (stats.get("broken_emojis", 0) > 0)
     )
-    if strict and (has_errors or parser.skipped_files or no_python_sources):
+    if strict and (has_errors or parser.skipped_files or parser.skipped_directories or no_python_sources):
         print("\n[STRICT MODE] Обнаружены критические ошибки! Выход с кодом 1.")
         return 1
 

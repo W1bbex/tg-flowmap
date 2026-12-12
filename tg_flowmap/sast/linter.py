@@ -41,6 +41,18 @@ def lint_skipped_files(skipped_files: list[tuple[Path, str]]) -> list[Issue]:
     ]
 
 
+def lint_skipped_directories(entries: list[tuple[Path, str]]) -> list[Issue]:
+    return [
+        Issue(
+            severity="warning",
+            issue_type="directory_error",
+            message=f"Каталог недоступен, число пропущенных файлов неизвестно: {error}",
+            source_file=str(path),
+        )
+        for path, error in entries
+    ]
+
+
 def lint_no_sources(no_python_sources: bool, target_path: Path | None = None) -> list[Issue]:
     if not no_python_sources:
         return []

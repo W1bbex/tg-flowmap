@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 
@@ -44,7 +45,22 @@ class HtmlVisualizer:
         )
 
         # Inject styles and scripts into the template first, then inject serialized data JSON
-        html_output = html_template.replace("/* __STYLES__ */", css_content)
+        coverage = [
+            issue for issue in self.bot_map.issues
+            if issue.issue_type in {"syntax_error", "directory_error", "no_sources"}
+        ]
+        notice = ""
+        if coverage:
+            items = "".join(
+                f"<li>{html.escape(issue.source_file or '')} {html.escape(issue.message)}</li>"
+                for issue in coverage
+            )
+            notice = (
+                '<details class="coverage-notice"><summary>Карта неполная. Ошибок покрытия: '
+                f'{len(coverage)}</summary><ul>{items}</ul></details>'
+            )
+        html_output = html_template.replace("__COVERAGE_NOTICE__", notice)
+        html_output = html_output.replace("/* __STYLES__ */", css_content)
         html_output = html_output.replace("/* __SCRIPTS__ */", js_content)
         html_output = html_output.replace("__DATA_JSON__", data_json)
 

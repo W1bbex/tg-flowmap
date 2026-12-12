@@ -196,9 +196,19 @@ class BotComparator:
         warnings = []
         for name, data in ((self.bot_a_name, self.bot_a_data), (self.bot_b_name, self.bot_b_data)):
             if not isinstance(data, dict):
-                continue
-            if data.get("skipped_files"):
-                warnings.append(f"> Неполный анализ {name} — пропущено файлов: {data['skipped_files']}.")
+                data = {"issues": getattr(data, "issues", [])}
+            issue_types = [
+                i.get("issue_type") if isinstance(i, dict) else getattr(i, "issue_type", None)
+                for i in data.get("issues") or []
+            ]
+            skipped = data.get("skipped_files", issue_types.count("syntax_error"))
+            if skipped:
+                warnings.append(f"> Неполный анализ {name} — пропущено файлов: {skipped}.")
+            skipped_dirs = data.get("skipped_directories", issue_types.count("directory_error"))
+            if skipped_dirs:
+                warnings.append(f"> Неполный анализ {name} — недоступно каталогов: {skipped_dirs}, число файлов неизвестно.")
+            if "no_sources" in issue_types:
+                warnings.append(f"> Неполный анализ {name} — исходные файлы Python не найдены.")
             crawl_meta = data.get("crawl_meta")
             if isinstance(crawl_meta, dict):
                 complete = crawl_meta.get("complete")

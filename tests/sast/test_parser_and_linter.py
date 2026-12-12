@@ -203,7 +203,7 @@ def test_parse_dir_missing_path_and_parse_file_phase_isolation(tmp_path: Path, m
     with caplog.at_level("WARNING"):
         parser.parse_dir(missing)
     assert parser.nodes == {}
-    assert any(p == missing and "DirectoryNotFound" in msg for p, msg in parser.skipped_files)
+    assert any(p == missing and "DirectoryNotFound" in msg for p, msg in parser.skipped_directories)
 
     sample = tmp_path / "sample.py"
     sample.write_text("x = 1\n", encoding="utf-8")

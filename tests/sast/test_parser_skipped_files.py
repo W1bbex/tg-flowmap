@@ -139,12 +139,14 @@ async def cmd_start(msg):
     parser.parse_dir(tmp_path)
     assert any(
         p == restricted_dir and "PermissionError" in msg
-        for p, msg in parser.skipped_files
+        for p, msg in parser.skipped_directories
     )
+    assert parser.skipped_files == []
     assert run_analysis(tmp_path, strict=True) == 1
     loaded = load_target_data(str(tmp_path), tmp_path / "out")
     assert loaded is not None
-    assert loaded["skipped_files"] == 1
+    assert loaded["skipped_files"] == 0
+    assert loaded["skipped_directories"] == 1
 
 
 

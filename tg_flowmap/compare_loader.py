@@ -29,15 +29,19 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
             parser.parse_dir(p)
 
         skipped_count = len({filepath for filepath, _ in parser.skipped_files})
-        if skipped_count:
-            first_file, first_error = parser.skipped_files[0]
-            if not parser.parsed_files:
-                logger.error("Не удалось разобрать исходники %s (%s: %s)", p, first_file.name, first_error)
-                return None
-            logger.warning("Неполный анализ %s: пропущено файлов: %d", p, skipped_count)
-        elif not parser.parsed_files:
-            logger.error("В %s не найдено Python-файлов (.py) для анализа.", p)
+        skipped_dirs = len({path for path, _ in parser.skipped_directories})
+        if not parser.parsed_files:
+            errors = parser.skipped_files + parser.skipped_directories
+            if errors:
+                first_path, first_error = errors[0]
+                logger.error("Не удалось разобрать исходники %s (%s: %s)", p, first_path.name, first_error)
+            else:
+                logger.error("В %s не найдено Python-файлов (.py) для анализа.", p)
             return None
+        if skipped_count:
+            logger.warning("Неполный анализ %s: пропущено файлов: %d", p, skipped_count)
+        if skipped_dirs:
+            logger.warning("Неполный анализ %s: недоступно каталогов: %d", p, skipped_dirs)
 
         analyzer = GraphAnalyzer(
             parser.nodes,
@@ -47,10 +51,12 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
             registered_commands=parser.registered_menu_commands,
             has_set_my_commands=parser.has_set_my_commands,
             skipped_files=parser.skipped_files,
+            skipped_directories=parser.skipped_directories,
         )
         bot_map = analyzer.build_map()
         return {
             "skipped_files": skipped_count,
+            "skipped_directories": skipped_dirs,
             "metrics": BotComparator.extract_metrics_from_bot_map(bot_map),
             "screens": [
                 {

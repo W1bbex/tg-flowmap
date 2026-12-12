@@ -33,6 +33,7 @@ class AstParseState:
     registered_menu_commands: Set[str] = field(default_factory=set)
     has_set_my_commands: bool = False
     ambiguous_menu_commands: bool = False
+    skipped_directories: List[Tuple[Path, str]] = field(default_factory=list)
     skipped_files: List[Tuple[Path, str]] = field(default_factory=list)
     parsed_files: Set[Path] = field(default_factory=set)
     file_frameworks: Dict[str, str] = field(default_factory=dict)

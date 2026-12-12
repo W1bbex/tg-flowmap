@@ -18,6 +18,7 @@ from tg_flowmap.sast.linter import (
     lint_no_sources,
     lint_orphan_commands,
     lint_skipped_files,
+    lint_skipped_directories,
 )
 
 _BACK_TEXT_KEYWORDS = (
@@ -59,6 +60,7 @@ class GraphAnalyzer:
         ambiguous_menu_commands: bool = False,
         no_python_sources: bool = False,
         target_path: Optional[Path] = None,
+        skipped_directories: Optional[List[Tuple[Path, str]]] = None,
     ):
         self.nodes = nodes
         self.keyboards = keyboards
@@ -67,6 +69,7 @@ class GraphAnalyzer:
         self.registered_commands = set(registered_commands) if registered_commands else set()
         self.has_set_my_commands = has_set_my_commands
         self.skipped_files = skipped_files or []
+        self.skipped_directories = skipped_directories or []
         self.ambiguous_menu_commands = ambiguous_menu_commands
         self.no_python_sources = no_python_sources
         self.target_path = target_path
@@ -249,6 +252,7 @@ class GraphAnalyzer:
         self.edges.clear()
         self.issues.clear()
         self.issues.extend(lint_skipped_files(self.skipped_files))
+        self.issues.extend(lint_skipped_directories(self.skipped_directories))
         self.issues.extend(lint_no_sources(self.no_python_sources, self.target_path))
 
         root_keyboards = self._collect_root_keyboard_names()

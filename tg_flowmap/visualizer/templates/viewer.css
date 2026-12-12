@@ -752,3 +752,14 @@
         width: 160px;
       }
     }
+
+.coverage-notice {
+  flex: 0 0 auto;
+  padding: 6px 16px;
+  color: #fed7aa;
+  background: #422006;
+  max-height: 30vh;
+  overflow: auto;
+}
+
+.coverage-notice ul { padding-inline-start: 24px; }

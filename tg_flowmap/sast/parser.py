@@ -176,6 +176,10 @@ class AstParser:
         self.state.skipped_files = value
 
     @property
+    def skipped_directories(self) -> List[Tuple[Path, str]]:
+        return self.state.skipped_directories
+
+    @property
     def parsed_files(self) -> Set[Path]:
         return self.state.parsed_files
 
@@ -247,7 +251,7 @@ class AstParser:
         self.reset()
         if not dirpath.exists() or not dirpath.is_dir():
             logger.warning("Target directory does not exist: %s", dirpath)
-            self.state.skipped_files.append((dirpath, "DirectoryNotFound: path does not exist"))
+            self.state.skipped_directories.append((dirpath, "DirectoryNotFound: path does not exist"))
             return
         ignored_dirs = {
             ".git",
@@ -265,7 +269,7 @@ class AstParser:
 
         def _on_walk_error(exc: OSError) -> None:
             bad_path = Path(exc.filename) if exc.filename else dirpath
-            self.state.skipped_files.append((bad_path, f"{type(exc).__name__}: {exc}"))
+            self.state.skipped_directories.append((bad_path, f"{type(exc).__name__}: {exc}"))
 
         py_files: List[Path] = []
         for root, dirs, files in os.walk(dirpath, onerror=_on_walk_error):
