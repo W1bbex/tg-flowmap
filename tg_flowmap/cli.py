@@ -67,14 +67,15 @@ def resolve_sast_output_stem(target_path: Path, out_dir: Path) -> tuple[str, boo
 
     def _conflicts(stem: str) -> bool:
         data_file = out_dir / f"{stem}_data.json"
-        if not data_file.is_file():
+        artifacts = [data_file, out_dir / f"{stem}_report.md", out_dir / f"{stem}_map.html"]
+        if not any(path.exists() or path.is_symlink() for path in artifacts):
             return False
         try:
             payload = json.loads(data_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return False
+            return True
         prev_src = payload.get("source_path") if isinstance(payload, dict) else None
-        return isinstance(prev_src, str) and bool(prev_src) and prev_src != resolved_target
+        return prev_src != resolved_target
 
     if not _conflicts(base_stem):
         return base_stem, False
@@ -87,7 +88,12 @@ def resolve_sast_output_stem(target_path: Path, out_dir: Path) -> tuple[str, boo
             return parent_stem, True
 
     short_hash = hashlib.sha1(resolved_target.encode("utf-8")).hexdigest()[:6]
-    return f"{base_stem}_{short_hash}", True
+    hashed_stem = f"{base_stem}_{short_hash}"
+    stem, suffix = hashed_stem, 2
+    while _conflicts(stem):
+        stem = f"{hashed_stem}_{suffix}"
+        suffix += 1
+    return stem, True
 
 
 def _print_sast_summary(parser: AstParser, bot_map: BotMap, target_path: Path) -> None:

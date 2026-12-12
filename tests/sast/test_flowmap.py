@@ -461,3 +461,22 @@ def test_sast_and_compare_reject_non_python_single_file(tmp_path: Path, capsys):
     assert load_target_data(str(notes), tmp_path / "out") is None
 
 
+
+
+def test_sast_reports_without_owner_metadata_are_preserved(tmp_path: Path):
+    from tg_flowmap.cli import resolve_sast_output_stem, run_analysis
+
+    source = tmp_path / "bot.py"
+    source.write_text('@dp.message(Command("start"))\nasync def start(m): await m.answer("New")\n', encoding="utf-8")
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    original = reports / "bot_report.md"
+    original.write_text("Old project", encoding="utf-8")
+    (reports / "bot_data.json").write_text("{", encoding="utf-8")
+
+    stem, renamed = resolve_sast_output_stem(source, reports)
+    assert renamed
+    exported = reports / f"{stem}_report.md"
+    assert run_analysis(source, output_md=exported) == 0
+    assert exported.is_file()
+    assert original.read_text(encoding="utf-8") == "Old project"
