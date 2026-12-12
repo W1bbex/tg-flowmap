@@ -200,3 +200,26 @@ async def start_cmd(msg):
         assert "v2/bot.py [B]" in doc
     assert "| Тупиковые кнопки (Dead-ends) | 1 | 0 | v2/bot.py [B] (меньше = лучше) |" in comp_md
 
+
+
+@pytest.mark.parametrize("selected_snapshot", ["{", '{"nodes": []}', None])
+def test_compare_fallback_is_reserved_for_absent_snapshots_and_is_disclosed(selected_snapshot, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for folder in (tmp_path / "output" / "alpha_bot", tmp_path / "chosen" / "alpha_bot"):
+        folder.mkdir(parents=True)
+    (tmp_path / "output" / "alpha_bot" / "graph.json").write_text(
+        '{"nodes": [{"id": "stale", "text": "OLDER SNAPSHOT"}]}', encoding="utf-8",
+    )
+    selected = tmp_path / "chosen" / "alpha_bot" / "graph.json"
+    if selected_snapshot is not None:
+        selected.write_text(selected_snapshot, encoding="utf-8")
+    source = tmp_path / "bot.py"
+    source.write_text("x = 0\n", encoding="utf-8")
+
+    assert run_compare("@alpha_bot", str(source), tmp_path / "chosen") == (1 if selected_snapshot == "{" else 0)
+    for name in ("comparison.md", "llm_prompt.md"):
+        report = tmp_path / "chosen" / name
+        if selected_snapshot == "{":
+            assert not report.exists()
+        else:
+            assert ("резервного каталога" in report.read_text(encoding="utf-8")) is (selected_snapshot is None)

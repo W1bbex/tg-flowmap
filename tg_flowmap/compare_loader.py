@@ -15,7 +15,7 @@ from tg_flowmap.sast.parser import AstParser
 logger = logging.getLogger(__name__)
 
 
-def load_target_data(target: str, out_dir: Path) -> dict | None:
+def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = None) -> dict | None:
     """Загружает метрики и список экранов из исходников бота или из DAST `graph.json`."""
     p = Path(target)
     if p.exists():
@@ -73,14 +73,29 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
     norm_bot = normalize_bot_username(target)
     safe_bot = safe_bot_slug(norm_bot)
     cand = out_dir / safe_bot / "graph.json"
-    if not cand.exists():
-        legacy_clean = target.lstrip("@").strip()
-        if legacy_clean:
-            base_resolved = out_dir.resolve()
-            legacy_cand = (out_dir / legacy_clean / "graph.json").resolve()
-            if legacy_cand.is_relative_to(base_resolved) and legacy_cand.exists():
-                cand = legacy_cand
-    if cand.exists():
+    try:
+        try:
+            cand.lstat()
+        except FileNotFoundError:
+            legacy_clean = target.lstrip("@").strip()
+            if legacy_clean:
+                legacy_cand = out_dir / legacy_clean / "graph.json"
+                if legacy_cand.resolve().is_relative_to(out_dir.resolve()):
+                    legacy_cand.lstat()
+                    cand = legacy_cand
+                else:
+                    raise
+            else:
+                raise
+        if not cand.resolve().is_relative_to(out_dir.resolve()):
+            logger.error("Снимок %s находится вне каталога отчётов %s.", cand, out_dir)
+            return None
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("Не удалось проверить снимок %s: %s", cand, exc)
+        return None
+    else:
         try:
             graph_data = json.loads(cand.read_text(encoding="utf-8"))
             if not isinstance(graph_data, dict):
@@ -100,7 +115,11 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
                 if isinstance(nodes_data, dict)
                 else list(nodes_data)
             )
-            edges = graph_data.get("edges") or []
+            raw_edges = graph_data.get("edges")
+            edges = [] if raw_edges is None else raw_edges
+            if (not isinstance(edges, list) or not all(isinstance(edge, dict) for edge in edges)
+                or not all(isinstance(node, dict) for node in nodes)):
+                raise ValueError("ожидались списки объектов для экранов и переходов")
             screens_list = [
                 {
                     "screen_id": n.get("id") or n.get("screen_id"),
@@ -126,9 +145,14 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
                 "screens": screens_list,
                 "crawl_meta": crawl_meta,
             }
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError) as e:
             logger.warning("Ошибка загрузки данных графа из %s: %s", cand, e)
             return None
 
+    if fallback_dir is not None:
+        data = load_target_data(target, fallback_dir)
+        if data is not None:
+            data["fallback_snapshot"] = str(fallback_dir.resolve())
+        return data
     logger.error("Источник для сравнения не найден: %s (ожидался путь или %s)", target, cand)
     return None

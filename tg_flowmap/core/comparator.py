@@ -209,6 +209,8 @@ class BotComparator:
                 warnings.append(f"> Неполный анализ {name} — недоступно каталогов: {skipped_dirs}, число файлов неизвестно.")
             if "no_sources" in issue_types:
                 warnings.append(f"> Неполный анализ {name} — исходные файлы Python не найдены.")
+            if data.get("fallback_snapshot"):
+                warnings.append(f"> Для {name} использован снимок из резервного каталога `{data['fallback_snapshot']}`.")
             crawl_meta = data.get("crawl_meta")
             if isinstance(crawl_meta, dict):
                 complete = crawl_meta.get("complete")

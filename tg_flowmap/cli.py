@@ -352,21 +352,15 @@ def run_compare(
     print(f"Бот B (Конкурент):  {target_b}")
     print("-" * 60)
 
-    path_a = Path(target_a)
-    path_b = Path(target_b)
     default_output = Path("output")
-    can_fallback = out_dir.resolve() != default_output.resolve()
-    data_a = load_target_data(target_a, out_dir)
-    if data_a is None and can_fallback and not path_a.exists():
-        data_a = load_target_data(target_a, default_output)
-    data_b = load_target_data(target_b, out_dir)
-    if data_b is None and can_fallback and not path_b.exists():
-        data_b = load_target_data(target_b, default_output)
+    fallback = default_output if out_dir.resolve() != default_output.resolve() else None
+    data_a = load_target_data(target_a, out_dir, fallback_dir=fallback)
+    data_b = load_target_data(target_b, out_dir, fallback_dir=fallback)
     if data_a is None or data_b is None:
         print("[ERROR] Не удалось загрузить данные для сравнения.", file=sys.stderr)
         return 1
 
-    name_a, name_b = _resolve_compare_display_names(target_a, path_a, target_b, path_b)
+    name_a, name_b = _resolve_compare_display_names(target_a, Path(target_a), target_b, Path(target_b))
     comparator = BotComparator(
         bot_a_name=name_a,
         bot_a_data=data_a,
