@@ -223,3 +223,18 @@ def test_compare_fallback_is_reserved_for_absent_snapshots_and_is_disclosed(sele
             assert not report.exists()
         else:
             assert ("резервного каталога" in report.read_text(encoding="utf-8")) is (selected_snapshot is None)
+
+
+@pytest.mark.parametrize("summary", [{"screens": 0, "buttons": 12, "max_depth": 0}, {}])
+def test_compare_loader_preserves_known_metrics_or_uses_node_depth(summary, tmp_path):
+    bot = tmp_path / "sample_bot"
+    bot.mkdir()
+    (bot / "graph.json").write_text(json.dumps({
+        "summary": summary, "nodes": [{"id": "a", "depth": 3}], "edges": [],
+    }), encoding="utf-8")
+    data = load_target_data("@sample_bot", tmp_path)
+    assert data is not None
+    metrics = data["metrics"]
+    assert (metrics["screens_count"], metrics["buttons_count"], metrics["max_depth"]) == (
+        (0, 12, 0) if summary else (1, 0, 3)
+    )

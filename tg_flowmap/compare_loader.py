@@ -6,7 +6,7 @@ import json
 import logging
 from pathlib import Path
 
-from tg_flowmap.core.comparator import BotComparator, count_dast_buttons
+from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.sast.analyzer import GraphAnalyzer
@@ -132,16 +132,10 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
                 }
                 for n in nodes
             ]
-            summary = graph_data.get("summary") or {}
             raw_meta = graph_data.get("crawl_meta")
             crawl_meta = raw_meta if isinstance(raw_meta, dict) else {"status": "unknown", "complete": None}
             return {
-                "metrics": {
-                    "screens_count": len(nodes),
-                    "buttons_count": count_dast_buttons(nodes, edges),
-                    "dead_ends": summary.get("dead_ends"),
-                    "missing_back": summary.get("missing_back"),
-                },
+                "metrics": BotComparator.extract_metrics_from_dast_graph(graph_data, nodes, edges),
                 "screens": screens_list,
                 "crawl_meta": crawl_meta,
             }

@@ -125,13 +125,22 @@ class BotComparator:
         nodes_seq = raw_nodes.values() if isinstance(raw_nodes, dict) else (raw_nodes or [])
         nodes = [n for n in nodes_seq if isinstance(n, dict)]
         edges = data.get("edges") or []
-        summary = data.get("summary") or {}
+        return BotComparator.extract_metrics_from_dast_graph(data, nodes, edges)
+
+    @staticmethod
+    def extract_metrics_from_dast_graph(data: dict, nodes: list[dict], edges: list) -> dict:
+        raw_summary = data.get("summary")
+        summary = raw_summary if isinstance(raw_summary, dict) else {}
+        buttons = _first_not_none(summary, "buttons_count", "total_buttons", "buttons")
+        depth = summary.get("max_depth")
+        if depth is None:
+            depth = max((n["depth"] for n in nodes if type(n.get("depth")) is int and n["depth"] >= 0), default=None)
         return {
-            "screens_count": len(nodes),
-            "buttons_count": count_dast_buttons(nodes, edges),
+            "screens_count": _first_not_none(summary, "screens_count", "total_screens", "screens", default=len(nodes)),
+            "buttons_count": count_dast_buttons(nodes, edges) if buttons is None else buttons,
             "dead_ends": summary.get("dead_ends"),
             "missing_back": summary.get("missing_back"),
-            "max_depth": summary.get("max_depth"),
+            "max_depth": depth,
         }
 
     @staticmethod
@@ -165,6 +174,10 @@ class BotComparator:
             if isinstance(data, dict):
                 if "metrics" in data and isinstance(data["metrics"], dict):
                     return data["metrics"]
+                if isinstance(data.get("nodes"), list) or isinstance(data.get("screens"), list) or (
+                    "crawl_meta" in data and isinstance(data.get("nodes", data.get("screens")), dict)
+                ):
+                    return self._extract_metrics_from_dast_graph(data)
                 if "summary" in data and isinstance(data["summary"], dict):
                     summary = data["summary"]
                     s_screens = _first_not_none(summary, "screens_count", "total_screens", "screens", default=None)
