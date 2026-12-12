@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -163,6 +164,42 @@ def build_graph(state: State, bot: str) -> dict:
     }
 
 
+def build_callbacks_json(state: State, bot: str) -> list[dict]:
+    trans_by_btn_action = state.transitions_by_button_and_action_id(bot)
+    trans_unkeyed_by_btn = state.transitions_unkeyed_by_button_rowid(bot)
+    out = []
+    for c in state.callbacks_all(bot):
+        row = {
+            "bot": bot,
+            "from_screen": c.get("from_screen_id"),
+            "button": c.get("label"),
+            "callback_data_b64": c.get("callback_b64"),
+            "callback_data_hex": c.get("callback_hex"),
+            "action_id": c["action_id"],
+            "answer": c["answer_message"],
+            "alert": bool(c["is_alert"]),
+            "url": c["url"],
+            "cache_time": c["cache_time"],
+            "duration_ms": c["duration_ms"],
+            "exception": c["exception"],
+        }
+        if c["raw_json"]:
+            try:
+                row["raw"] = json.loads(c["raw_json"])
+            except json.JSONDecodeError:
+                row["raw"] = None
+        aid = str(c.get("action_id") or "").strip()
+        btn_rowid = c.get("button_rowid")
+        t = trans_by_btn_action.get((int(btn_rowid), aid)) if (btn_rowid is not None and aid) else None
+        if t is None and btn_rowid is not None:
+            t = trans_unkeyed_by_btn.get(int(btn_rowid))
+        if t:
+            row["next_screen"] = t["to_screen"]
+            row["result"] = t["result_type"]
+        out.append(row)
+    return out
+
+
 def build_report_md(cfg: Config, state: State, bot: str) -> str:
     screens = state.screens_all(bot)
     transitions = state.transitions_all(bot)
@@ -194,7 +231,9 @@ def build_report_md(cfg: Config, state: State, bot: str) -> str:
     )
 
 
-def write_previews(cfg: Config, state: State, bot: str, bot_dir: Path) -> None:
+def write_previews(
+    cfg: Config, state: State, bot: str, bot_dir: Path, *, previous_ids: frozenset[str] = frozenset()
+) -> None:
     preview_dir = bot_dir / "screenshots_or_previews"
     preview_dir.mkdir(parents=True, exist_ok=True)
     texts = state.screen_texts_map(bot)
@@ -209,8 +248,11 @@ def write_previews(cfg: Config, state: State, bot: str, bot_dir: Path) -> None:
             blocked_reason=b["blocked_reason"],
         )
         buttons_by_screen[b["screen_id"]][b_ref.row].append(b_ref)
+    preview_names = set()
     for s in state.screens_all(bot):
         sid = s["screen_id"]
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
+            raise ValueError(f"Недопустимый идентификатор экрана: {sid!r}")
         html_doc = render_screen_preview_html(
             bot=bot,
             screen_id=sid,
@@ -219,6 +261,12 @@ def write_previews(cfg: Config, state: State, bot: str, bot_dir: Path) -> None:
             button_rows=buttons_by_screen.get(sid, {}),
         )
         atomic_write_text(preview_dir / f"{sid}.html", html_doc)
+        preview_names.add(f"{sid}.html")
+    for path in preview_dir.glob("*.html"):
+        if path.name not in preview_names and (
+            path.stem in previous_ids or re.fullmatch(r"s_[0-9a-f]{16}", path.stem)
+        ):
+            path.unlink(missing_ok=True)
 
 
 def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
@@ -226,7 +274,17 @@ def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
     bot_dir = cfg.output_dir / safe_bot
     bot_dir.mkdir(parents=True, exist_ok=True)
 
-    _write_json(bot_dir / "graph.json", build_graph(state, bot))
+    graph_path = bot_dir / "graph.json"
+    try:
+        previous_graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        previous_graph = None
+    previous_nodes = previous_graph.get("nodes") if isinstance(previous_graph, dict) else None
+    previous_ids = frozenset(
+        node["id"] for node in previous_nodes
+        if isinstance(node, dict) and isinstance(node.get("id"), str)
+    ) if isinstance(previous_nodes, list) else frozenset()
+    graph = build_graph(state, bot)
     _write_json(bot_dir / "messages.json", state.messages_all(bot))
     _write_json(bot_dir / "callbacks.json", build_callbacks_json(state, bot))
     _write_json(bot_dir / "premium_emojis.json", {
@@ -242,6 +300,8 @@ def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
             except (json.JSONDecodeError, TypeError):
                 row["payload"] = raw_payload
         _write_json(bot_dir / "timeline.json", timeline)
+    else:
+        (bot_dir / "timeline.json").unlink(missing_ok=True)
 
     atomic_write_text(bot_dir / "report.md", build_report_md(cfg, state, bot))
 
@@ -257,8 +317,9 @@ def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
     ]
     atomic_write_text(bot_dir / "errors.log", "\n".join(err_lines))
 
-    write_previews(cfg, state, bot, bot_dir)
+    write_previews(cfg, state, bot, bot_dir, previous_ids=previous_ids)
     maps = generate_maps(state, bot, bot_dir)
+    _write_json(graph_path, graph)
 
     return {
         "graph": bot_dir / "graph.json",

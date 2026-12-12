@@ -746,23 +746,6 @@ def test_dast_map_separates_parallel_edges_between_same_nodes(state, tmp_path):
         assert "act_first" in data["firstInspector"]
         assert "act_second" in data["secondInspector"]
 
-def test_partial_dast_export_shows_depth_limit_in_markdown_and_html(cfg, state):
-    state.register_bot(BOT)
-    state.set_bot_status(BOT, "done")
-    state.progress_set(BOT, "limit_reason", "max_depth")
-    outputs = generate_reports(cfg, state, BOT)
-    for output in (outputs["report"], outputs["map_html"]):
-        assert "достигнут предел глубины" in output.read_text(encoding="utf-8")
-
-def test_dast_export_marks_non_root_screen_without_route(cfg, state):
-    state.register_bot(BOT)
-    state.upsert_screen(BOT, "root", "f0", 0, "Root", False)
-    state.upsert_screen(BOT, "orphan", "f1", 2, "Unlinked", False)
-    outputs = generate_reports(cfg, state, BOT)
-    report = outputs["report"].read_text(encoding="utf-8")
-
-    assert "**Полный путь:** /start" in report.split("## Экран "+chr(96)+"root")[1].split("## Экран")[0]
-    assert "**Полный путь:** маршрут не найден" in report.split("## Экран "+chr(96)+"orphan")[1]
 
 def test_static_svg_preserves_parallel_edges_and_visible_loop(state, tmp_path):
     import xml.etree.ElementTree as ET
@@ -789,3 +772,55 @@ def test_graph_retains_same_label_for_distinct_actions(state):
         state.add_transition(BOT, "s1", "s2", "Same", "callback", "edit", None, None, None, None, action_id=action_id)
 
     assert [edge["action_id"] for edge in build_graph(state, BOT)["edges"]] == ["first", "second"]
+
+
+def test_partial_dast_export_shows_depth_limit_in_markdown_and_html(cfg, state):
+    state.register_bot(BOT)
+    state.set_bot_status(BOT, "done")
+    state.progress_set(BOT, "limit_reason", "max_depth")
+    outputs = generate_reports(cfg, state, BOT)
+    for output in (outputs["report"], outputs["map_html"]):
+        assert "достигнут предел глубины" in output.read_text(encoding="utf-8")
+
+
+def test_dast_export_marks_non_root_screen_without_route(cfg, state):
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "root", "f0", 0, "Root", False)
+    state.upsert_screen(BOT, "orphan", "f1", 2, "Unlinked", False)
+    outputs = generate_reports(cfg, state, BOT)
+    report = outputs["report"].read_text(encoding="utf-8")
+
+    assert "**Полный путь:** /start" in report.split("## Экран "+chr(96)+"root")[1].split("## Экран")[0]
+    assert "**Полный путь:** маршрут не найден" in report.split("## Экран "+chr(96)+"orphan")[1]
+
+
+def test_dast_reexport_removes_stale_previews(cfg, state, tmp_path):
+    from contextlib import closing
+
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "old", "old_fp", 0, "Old", False)
+    outputs = generate_reports(cfg, state, BOT)
+    preview_dir = outputs["graph"].parent / "screenshots_or_previews"
+    assert (preview_dir / "old.html").exists()
+    (preview_dir / "personal.html").write_text("Personal file", encoding="utf-8")
+
+    with closing(State(tmp_path / "replacement.db")) as replacement:
+        replacement.register_bot(BOT)
+        replacement.upsert_screen(BOT, "new", "new_fp", 0, "New", False)
+        generate_reports(cfg, replacement, BOT)
+
+    assert not (preview_dir / "old.html").exists()
+    assert (preview_dir / "new.html").exists()
+    assert (preview_dir / "personal.html").exists()
+
+
+def test_dast_reexport_removes_timeline_when_disabled(cfg, state):
+    state.register_bot(BOT)
+    outputs = generate_reports(cfg, state, BOT)
+    timeline = outputs["graph"].parent / "timeline.json"
+    assert timeline.exists()
+    cfg.export_timeline_json = False
+
+    generate_reports(cfg, state, BOT)
+
+    assert not timeline.exists()
