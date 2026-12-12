@@ -413,10 +413,31 @@
     const maxUtilY = utilLayout.maxY;
 
     // 7. Place Remaining Handlers in a Dynamic Multi-Row Deck below
-    const unvisited = Object.keys(rawData.nodes).filter(k => !nodePositions.has(k));
+    const remaining = Object.keys(rawData.nodes).filter(k => !nodePositions.has(k));
+    const commandReachable = new Set(visitedNodes);
+    const commandQueue = Object.entries(rawData.nodes)
+      .filter(([id, node]) => id.startsWith("cmd:") || node.trigger_type === "command" ||
+        (node.command_aliases || node.aliases || []).some(alias => alias.startsWith("/")))
+      .map(([id]) => id);
+    const edgeTargets = new Map();
+    for (const edge of rawData.edges) {
+      if (!["ok", "dynamic"].includes(edge.status) || !rawData.nodes[edge.to_node_id]) continue;
+      if (!edgeTargets.has(edge.from_node_id)) edgeTargets.set(edge.from_node_id, []);
+      edgeTargets.get(edge.from_node_id).push(edge.to_node_id);
+    }
+    const expandedCommands = new Set(commandQueue);
+    for (const id of commandQueue) {
+      commandReachable.add(id);
+      for (const to of edgeTargets.get(id) || []) {
+        if (expandedCommands.has(to)) continue;
+        expandedCommands.add(to);
+        commandQueue.push(to);
+      }
+    }
+    const unvisited = remaining.filter(id => !commandReachable.has(id));
     const remStartX = mainTreeWidth + 120;
     const remStartY = Math.max(maxCmdY, maxUtilY) + 80;
-    const remLayout = layoutDeck(unvisited, 4, remStartX, remStartY, 60, 50);
+    const remLayout = layoutDeck(remaining, 4, remStartX, remStartY, 60, 50);
     const remBox = remLayout.box;
 
     // Render Canvas Zone Boxes

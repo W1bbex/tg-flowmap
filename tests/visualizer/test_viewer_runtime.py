@@ -767,3 +767,16 @@ def test_reply_hover_and_click_ignore_partial_button_label(tmp_path):
         return {validArrow, invalidArrow, targetHighlighted: nodeElements.get("cmd:/start").classList.contains("highlighted")};
     """)
     assert result == {"validArrow": True, "invalidArrow": False, "targetHighlighted": False}
+
+
+def test_secondary_command_descendants_stay_visible_after_hiding_orphans(tmp_path):
+    nodes = {
+        node: MessageNode(id=node, title=label)
+        for node, label in (("cmd:/start", "Start"), ("cmd:/help", "Help"), ("txt:FAQ", "FAQ"), ("txt:orphan", "Orphan"))
+    }
+    bot_map = BotMap(nodes=nodes, edges=[Edge("cmd:/help", "txt:FAQ", "FAQ", "FAQ")])
+    result = run_viewer_probe(bot_map, tmp_path, """
+        document.getElementById("btn-orphans").dispatchEvent("click");
+        return {faqHidden: isCardHidden("txt:FAQ"), orphanHidden: isCardHidden("txt:orphan")};
+    """)
+    assert result == {"faqHidden": False, "orphanHidden": True}
