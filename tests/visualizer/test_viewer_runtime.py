@@ -744,3 +744,26 @@ def test_search_input_matches_visible_command_alias(tmp_path: Path):
     )
 
     assert data["aliasHighlighted"] is True
+
+
+def test_reply_hover_and_click_ignore_partial_button_label(tmp_path):
+    keyboard = Keyboard(name="menu", keyboard_type="reply", rows=[[Button(text="Back"), Button(text="Back to list")]])
+    bot_map = BotMap(
+        nodes={
+            "cmd:/start": MessageNode(id="cmd:/start", title="Start"),
+            "cb:profile": MessageNode(id="cb:profile", title="Profile", keyboard=keyboard),
+        },
+        edges=[Edge("cb:profile", "cmd:/start", "Back", "Back", is_back=True)],
+    )
+    result = run_viewer_probe(bot_map, tmp_path, """
+        const valid = document.getElementById("btn-cb:profile-0-0");
+        const invalid = document.getElementById("btn-cb:profile-0-1");
+        valid.dispatchEvent("mouseenter");
+        const validArrow = Boolean(tempReturnPath);
+        valid.dispatchEvent("mouseleave");
+        invalid.dispatchEvent("mouseenter");
+        const invalidArrow = Boolean(tempReturnPath);
+        invalid.dispatchEvent("click");
+        return {validArrow, invalidArrow, targetHighlighted: nodeElements.get("cmd:/start").classList.contains("highlighted")};
+    """)
+    assert result == {"validArrow": True, "invalidArrow": False, "targetHighlighted": False}

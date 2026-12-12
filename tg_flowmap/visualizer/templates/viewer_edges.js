@@ -308,16 +308,7 @@
         return;
       }
       const matchingEdges = rawData.edges.filter(e => e.from_node_id === fromId);
-      let edge = matchingEdges.find(e => edgeMatchesButton(e, btnText, callbackData, btnKind));
-      if (!edge && !callbackData) {
-        edge = matchingEdges.find(e =>
-          e.status !== "url" &&
-          e.status !== "web_app" &&
-          btnText &&
-          e.button_text &&
-          btnText.includes(e.button_text)
-        );
-      }
+      const edge = matchingEdges.find(e => edgeMatchesButton(e, btnText, callbackData, btnKind));
       if (!edge || !edge.to_node_id) return;
       const fromPos = nodePositions.get(edge.from_node_id);
       const toPos = nodePositions.get(edge.to_node_id);
