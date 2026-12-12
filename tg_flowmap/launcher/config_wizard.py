@@ -254,7 +254,7 @@ def run_telegram_config_wizard(cfg_path: Path) -> bool:
 
 def handle_config_action() -> None:
     cfg_file = get_config_path()
-    configured = is_telethon_configured(cfg_file)
+    can_reset = cfg_file.is_file()
 
     if HAS_RICH_UI:
         badge, _ = get_telethon_status_summary(cfg_file)
@@ -266,7 +266,7 @@ def handle_config_action() -> None:
             Choice("⚡ Настроить ключи (api_id и api_hash)", value="wizard"),
             Choice("📝 Открыть config.json в блокноте", value="open"),
         ]
-        if configured:
+        if can_reset:
             choices.append(Choice("🗑️  Сбросить настройки", value="reset"))
         choices.append(Separator())
         choices.append(Choice("⬅️  Назад", value="back"))
@@ -275,7 +275,7 @@ def handle_config_action() -> None:
     else:
         print("[1] Настроить ключи")
         print("[2] Открыть в блокноте")
-        if configured:
+        if can_reset:
             print("[3] Сбросить настройки")
         print("[0] Назад")
         raw = input("Выбор [1]: ").strip()
@@ -285,7 +285,7 @@ def handle_config_action() -> None:
             else "open"
             if raw == "2"
             else "reset"
-            if (raw == "3" and configured)
+            if (raw == "3" and can_reset)
             else "back"
         )
 

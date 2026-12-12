@@ -457,3 +457,19 @@ def test_run_interrupted_sast_exits_130_without_pause(tmp_path, monkeypatch):
         run.main()
     assert exc.value.code == 130
     wait.assert_not_called()
+
+
+def test_config_reset_can_remove_invalid_file_after_confirmation(tmp_path, monkeypatch):
+    from tg_flowmap.launcher import config_wizard
+
+    cfg = tmp_path / "config.json"
+    cfg.write_bytes(b"\xff")
+    monkeypatch.setattr(config_wizard, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_wizard, "is_interactive", lambda: False)
+    with patch("builtins.input", side_effect=["3", "no"]):
+        config_wizard.handle_config_action()
+    assert cfg.exists()
+
+    with patch("builtins.input", side_effect=["3", "yes"]):
+        config_wizard.handle_config_action()
+    assert not cfg.exists()
