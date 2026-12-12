@@ -291,6 +291,25 @@ def _format_screen_section(
     return lines
 
 
+def crawl_coverage_notice(meta: dict | None) -> str:
+    if meta is None or meta.get("complete") is not False:
+        return ""
+    details = []
+    status = meta.get("status")
+    if status in {"error", "failed", "running", "paused", "pending", "limit_reached", "interrupted"}:
+        details.append(f"статус: {status}")
+    limit = meta.get("limit_reason")
+    if meta.get("depth_limited_actions") or limit == "max_depth":
+        details.append("достигнут предел глубины")
+    elif limit in {"max_actions_per_bot", "max_restarts_per_bot"}:
+        details.append(f"достигнут лимит {limit}")
+    if meta.get("run_started") is False:
+        details.append("новый обход не запускался")
+    if meta.get("frontier_remaining"):
+        details.append(f"осталось в очереди: {meta['frontier_remaining']}")
+    return "Карта неполная" + (f" ({', '.join(details)})." if details else ".")
+
+
 def format_report_markdown(
     bot: str,
     screens: list[dict],
@@ -305,6 +324,7 @@ def format_report_markdown(
     versions_by_screen: dict[str, list[dict]],
     media_by_screen: dict[str, list[dict]],
     price_re: Any,
+    crawl_meta: dict | None = None,
 ) -> str:
     """Formats full crawl audit Markdown report from pre-loaded data DTOs."""
     by_screen: dict[str, list[dict]] = defaultdict(list)
@@ -327,6 +347,9 @@ def format_report_markdown(
         actions_total=actions_total,
         starts_total=starts_total,
     )
+    notice = crawl_coverage_notice(crawl_meta)
+    if notice:
+        lines[2:2] = [f"> {notice}", ""]
     for s in sorted(screens, key=lambda x: (x["depth_min"], x["id"])):
         sid = s["screen_id"]
         lines.extend(

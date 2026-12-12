@@ -10,6 +10,8 @@ import re
 from typing import Any
 
 from tg_flowmap.core.fs_utils import atomic_write_text
+from .crawl_metadata import build_crawl_metadata
+from .report_formatters import crawl_coverage_notice
 from .state import State
 
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "dast_map.html"
@@ -102,12 +104,14 @@ def build_map_payload(state: State, bot: str) -> tuple[list[dict], list[dict]]:
     return nodes, graph_edges
 
 
-def _render_map_html(bot: str, nodes: list[dict], edges: list[dict]) -> str:
+def _render_map_html(bot: str, nodes: list[dict], edges: list[dict], crawl_meta: dict | None = None) -> str:
     """Renders offline interactive HTML diagram using external dast_map.html template."""
     safe_bot = html.escape(bot)
     escaped_data = _escape_js_json({"nodes": nodes, "edges": edges, "bot": bot})
     template = _TEMPLATE_PATH.read_text(encoding="utf-8")
+    notice = crawl_coverage_notice(crawl_meta)
     replacements = {
+        "__CRAWL_NOTICE__": f'<p role="status">{html.escape(notice)}</p>' if notice else "",
         "__BOT_TITLE__": safe_bot,
         "__BOT_HEADING__": safe_bot,
         "__ESCAPED_DATA__": escaped_data,
@@ -212,7 +216,7 @@ def generate_maps(state: State, bot: str, output_dir: Path) -> dict[str, Path]:
     svg_path = output_dir / "map.svg"
     mmd_path = output_dir / "map.mmd"
 
-    atomic_write_text(html_path, _render_map_html(bot, nodes, graph_edges))
+    atomic_write_text(html_path, _render_map_html(bot, nodes, graph_edges, build_crawl_metadata(state, bot)))
     atomic_write_text(svg_path, _render_map_svg(bot, nodes, graph_edges))
     atomic_write_text(mmd_path, _render_map_mmd(bot, nodes, graph_edges))
 

@@ -745,3 +745,11 @@ def test_dast_map_separates_parallel_edges_between_same_nodes(state, tmp_path):
         assert {data["a0"], data["a1"]} == {"act_first", "act_second"}
         assert "act_first" in data["firstInspector"]
         assert "act_second" in data["secondInspector"]
+
+def test_partial_dast_export_shows_depth_limit_in_markdown_and_html(cfg, state):
+    state.register_bot(BOT)
+    state.set_bot_status(BOT, "done")
+    state.progress_set(BOT, "limit_reason", "max_depth")
+    outputs = generate_reports(cfg, state, BOT)
+    for output in (outputs["report"], outputs["map_html"]):
+        assert "достигнут предел глубины" in output.read_text(encoding="utf-8")

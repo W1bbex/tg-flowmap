@@ -9,6 +9,7 @@ from typing import Any
 
 from tg_flowmap.core.fs_utils import atomic_write_text, safe_bot_slug
 from .config import Config
+from .crawl_metadata import build_crawl_metadata
 from .map_render import generate_maps
 from .models import ButtonRef
 from .report_formatters import (
@@ -149,84 +150,12 @@ def build_graph(state: State, bot: str) -> dict:
             "action_type": t["action_type"],
             "result_type": t["result_type"],
         })
-    info = state.bot_info(bot) or {}
-    crawl_status = str(info.get("status") or "unknown")
-    frontier_remaining = state.frontier_active_count(bot)
-    raw_depth_limited = state.progress_get(bot, "depth_limited_actions", "0").strip()
-    depth_limited_actions = (
-        int(raw_depth_limited)
-        if raw_depth_limited.isascii() and raw_depth_limited.isdigit()
-        else 0
-    )
-    limit_reason = state.progress_get(bot, "limit_reason", "").strip()
-    raw_run_started = state.progress_get(bot, "run_started", "").strip()
-    raw_run_actions = state.progress_get(bot, "run_actions", "").strip()
-    truncated_by_depth = depth_limited_actions > 0 or limit_reason == "max_depth"
-    aborted_by_limit = limit_reason in ("max_actions_per_bot", "max_restarts_per_bot")
-    run_not_started = raw_run_started == "0"
-    crawl_meta: dict[str, Any] = {
-        "status": crawl_status,
-        "complete": (
-            crawl_status == "done"
-            and frontier_remaining == 0
-            and not truncated_by_depth
-            and not aborted_by_limit
-            and not run_not_started
-        ),
-        "frontier_remaining": frontier_remaining,
-        "depth_limited_actions": depth_limited_actions,
-    }
-    if raw_run_started in ("0", "1"):
-        crawl_meta["run_started"] = raw_run_started == "1"
-    if raw_run_actions.isascii() and raw_run_actions.isdigit():
-        crawl_meta["run_actions"] = int(raw_run_actions)
-    if limit_reason:
-        crawl_meta["limit_reason"] = limit_reason
-    if info.get("last_error"):
-        crawl_meta["error"] = str(info["last_error"])
-
     return {
         "nodes": nodes,
         "edges": edges,
         "routes": _routes_export(state, bot),
-        "crawl_meta": crawl_meta,
+        "crawl_meta": build_crawl_metadata(state, bot),
     }
-
-
-def build_callbacks_json(state: State, bot: str) -> list[dict]:
-    trans_by_btn_action = state.transitions_by_button_and_action_id(bot)
-    trans_unkeyed_by_btn = state.transitions_unkeyed_by_button_rowid(bot)
-    out = []
-    for c in state.callbacks_all(bot):
-        row = {
-            "bot": bot,
-            "from_screen": c.get("from_screen_id"),
-            "button": c.get("label"),
-            "callback_data_b64": c.get("callback_b64"),
-            "callback_data_hex": c.get("callback_hex"),
-            "action_id": c["action_id"],
-            "answer": c["answer_message"],
-            "alert": bool(c["is_alert"]),
-            "url": c["url"],
-            "cache_time": c["cache_time"],
-            "duration_ms": c["duration_ms"],
-            "exception": c["exception"],
-        }
-        if c["raw_json"]:
-            try:
-                row["raw"] = json.loads(c["raw_json"])
-            except json.JSONDecodeError:
-                row["raw"] = None
-        aid = str(c.get("action_id") or "").strip()
-        btn_rowid = c.get("button_rowid")
-        t = trans_by_btn_action.get((int(btn_rowid), aid)) if (btn_rowid is not None and aid) else None
-        if t is None and btn_rowid is not None:
-            t = trans_unkeyed_by_btn.get(int(btn_rowid))
-        if t:
-            row["next_screen"] = t["to_screen"]
-            row["result"] = t["result_type"]
-        out.append(row)
-    return out
 
 
 def build_report_md(cfg: Config, state: State, bot: str) -> str:
@@ -256,6 +185,7 @@ def build_report_md(cfg: Config, state: State, bot: str) -> str:
         versions_by_screen=versions_by_screen,
         media_by_screen=media_by_screen,
         price_re=cfg.compiled_price(),
+        crawl_meta=build_crawl_metadata(state, bot),
     )
 
 
