@@ -19,23 +19,29 @@
       const q = e.target.value.toLowerCase().trim();
       if (!q) return;
 
+      let partialId = null;
       for (const [id, node] of Object.entries(rawData.nodes)) {
         if (isCardHidden(id)) continue;
+        const aliases = Array.isArray(node.aliases)
+          ? node.aliases.filter(a => typeof a === "string").map(a => a.toLowerCase())
+          : [];
+        const exactNames = [id.toLowerCase(), (node.title || "").toLowerCase(), ...aliases];
+        if (exactNames.includes(q)) {
+          focusOnCard(id, 700);
+          return;
+        }
         const titleMatch = (node.title || "").toLowerCase().includes(q) || id.toLowerCase().includes(q);
-        const aliasMatch = Boolean(
-          Array.isArray(node.aliases) &&
-          node.aliases.some(a => typeof a === "string" && a.toLowerCase().includes(q))
-        );
+        const aliasMatch = aliases.some(a => a.includes(q));
         const btnMatch = Boolean(
           node.keyboard &&
           Array.isArray(node.keyboard.rows) &&
           node.keyboard.rows.some(r => Array.isArray(r) && r.some(b => (b.text || "").toLowerCase().includes(q) || (b.callback_data && b.callback_data.toLowerCase().includes(q))))
         );
-        if (titleMatch || aliasMatch || btnMatch) {
-          focusOnCard(id, 700);
-          break;
+        if (partialId === null && (titleMatch || aliasMatch || btnMatch)) {
+          partialId = id;
         }
       }
+      if (partialId !== null) focusOnCard(partialId, 700);
     });
 
     // Type Filters Engine

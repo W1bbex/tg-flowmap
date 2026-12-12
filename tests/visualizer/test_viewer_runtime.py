@@ -780,3 +780,24 @@ def test_secondary_command_descendants_stay_visible_after_hiding_orphans(tmp_pat
         return {faqHidden: isCardHidden("txt:FAQ"), orphanHidden: isCardHidden("txt:orphan")};
     """)
     assert result == {"faqHidden": False, "orphanHidden": True}
+
+
+def test_search_prefers_exact_command_alias_to_earlier_partial_match(tmp_path):
+    bot_map = BotMap(
+        nodes={
+            "cmd:/start": MessageNode(id="cmd:/start", title="Start"),
+            "cmd:/prefs_extra": MessageNode(id="cmd:/prefs_extra", title="Extra"),
+            "cb:settings": MessageNode(id="cb:settings", title="Settings", aliases=["/prefs"]),
+        },
+        edges=[],
+    )
+    result = run_viewer_probe(bot_map, tmp_path, """
+        const search = document.getElementById("search-input");
+        search.value = "/prefs";
+        search.dispatchEvent("input");
+        return {
+          exact: nodeElements.get("cb:settings").classList.contains("highlighted"),
+          partial: nodeElements.get("cmd:/prefs_extra").classList.contains("highlighted")
+        };
+    """)
+    assert result == {"exact": True, "partial": False}
