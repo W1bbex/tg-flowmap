@@ -440,3 +440,20 @@ def test_execute_sast_scan_and_run_analysis_reject_non_py_file(tmp_path: Path):
 
     assert run_analysis(notes, output_html=out_dir / "map.html", parser=AstParser()) == 1
     assert not out_dir.exists()
+
+
+def test_run_interrupted_sast_exits_130_without_pause(tmp_path, monkeypatch):
+    import pytest
+    import run
+
+    source = tmp_path / "bot.py"
+    source.touch()
+    monkeypatch.setattr(run.sys, "argv", ["run.py", str(source)])
+    with (
+        patch("run.execute_sast_scan", side_effect=KeyboardInterrupt),
+        patch("run.wait_for_exit") as wait,
+        pytest.raises(SystemExit) as exc,
+    ):
+        run.main()
+    assert exc.value.code == 130
+    wait.assert_not_called()

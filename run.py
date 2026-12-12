@@ -44,8 +44,8 @@ def main() -> None:
                 exit_code = execute_sast_scan(target_path)
             except (KeyboardInterrupt, EOFError):
                 print("\nПрервано пользователем.")
-            finally:
-                wait_for_exit()
+                sys.exit(130)
+            wait_for_exit()
             if isinstance(exit_code, int) and exit_code != 0:
                 sys.exit(exit_code)
         else:
