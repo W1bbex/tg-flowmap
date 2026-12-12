@@ -146,3 +146,16 @@ async def cmd_start(msg):
     assert loaded is not None
     assert loaded["skipped_files"] == 1
 
+
+
+def test_directory_and_direct_analysis_accept_uppercase_python_suffix(tmp_path):
+    source = tmp_path / "entry.PY"
+    source.write_text(
+        '@dp.message(Command("start"))\nasync def start(msg): await msg.answer("Start")\n',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    assert "cmd:/start" in parser.nodes
+    parser.parse_file(source, reset=True)
+    assert "cmd:/start" in parser.nodes

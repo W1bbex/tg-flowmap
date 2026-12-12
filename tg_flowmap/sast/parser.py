@@ -274,7 +274,7 @@ class AstParser:
                 dirs.clear()
             for file in sorted(files):
                 # Exclude tests and mocks from production bot mapping
-                if file.endswith(".py") and not file.startswith("test_") and not file.endswith("_test.py"):
+                if file.lower().endswith(".py") and not file.startswith("test_") and not file.lower().endswith("_test.py"):
                     py_files.append(Path(root) / file)
         py_files.sort()
 
