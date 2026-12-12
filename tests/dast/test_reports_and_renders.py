@@ -753,3 +753,13 @@ def test_partial_dast_export_shows_depth_limit_in_markdown_and_html(cfg, state):
     outputs = generate_reports(cfg, state, BOT)
     for output in (outputs["report"], outputs["map_html"]):
         assert "достигнут предел глубины" in output.read_text(encoding="utf-8")
+
+def test_dast_export_marks_non_root_screen_without_route(cfg, state):
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "root", "f0", 0, "Root", False)
+    state.upsert_screen(BOT, "orphan", "f1", 2, "Unlinked", False)
+    outputs = generate_reports(cfg, state, BOT)
+    report = outputs["report"].read_text(encoding="utf-8")
+
+    assert "**Полный путь:** /start" in report.split("## Экран "+chr(96)+"root")[1].split("## Экран")[0]
+    assert "**Полный путь:** маршрут не найден" in report.split("## Экран "+chr(96)+"orphan")[1]

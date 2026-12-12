@@ -212,7 +212,10 @@ def _format_screen_section(
     price_re: Any,
 ) -> list[str]:
     sid = screen["screen_id"]
-    path_str = " → ".join(["/start"] + [step["action"] for step in (route["path"] if route else [])]) or "/start"
+    if route is not None:
+        path_str = " → ".join(["/start", *(step["action"] for step in route["path"])])
+    else:
+        path_str = "/start" if screen["depth_min"] == 0 else "маршрут не найден"
     stale_note = " *(устаревший маршрут: stale)*" if (route and route.get("status") == "stale") else ""
     lines = [
         f"## Экран `{sid}` (depth {screen['depth_min']})",
