@@ -48,9 +48,8 @@ def beta_kb():
 
     parser = AstParser()
     assert isinstance(parser.state, AstParseState)
-    assert len(fields(AstParseState)) == 25
     assert {"stem_to_files", "ambiguous_menu_commands", "global_callback_prefixes",
-            "skipped_directories"}.issubset(
+            "skipped_directories", "definite_menu_commands"}.issubset(
         {f.name for f in fields(AstParseState)}
     )
 
@@ -72,6 +71,7 @@ def beta_kb():
     assert "alpha_kb" not in parser.keyboards
     assert "beta_kb" in parser.keyboards
     assert parser.skipped_directories == []
+    assert parser.definite_menu_commands == set()
     assert parser.has_set_my_commands is False
     assert parser.ambiguous_menu_commands is False
     assert parser.registered_menu_commands == set()

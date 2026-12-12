@@ -229,6 +229,7 @@ def run_analysis(
         skipped_files=parser.skipped_files,
         skipped_directories=parser.skipped_directories,
         ambiguous_menu_commands=parser.ambiguous_menu_commands,
+        definite_menu_commands=parser.definite_menu_commands,
         no_python_sources=no_python_sources,
         target_path=target_path,
     )

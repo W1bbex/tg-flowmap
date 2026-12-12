@@ -30,6 +30,7 @@ class AstParseState:
     bootstrap_constant_keys: Set[str] = field(default_factory=set)
     current_filepath: Optional[Path] = None
     custom_emoji_ids: Set[str] = field(default_factory=set)
+    definite_menu_commands: Set[str] = field(default_factory=set)
     registered_menu_commands: Set[str] = field(default_factory=set)
     has_set_my_commands: bool = False
     ambiguous_menu_commands: bool = False

@@ -61,6 +61,7 @@ class GraphAnalyzer:
         no_python_sources: bool = False,
         target_path: Optional[Path] = None,
         skipped_directories: Optional[List[Tuple[Path, str]]] = None,
+        definite_menu_commands: Optional[Set[str]] = None,
     ):
         self.nodes = nodes
         self.keyboards = keyboards
@@ -71,6 +72,7 @@ class GraphAnalyzer:
         self.skipped_files = skipped_files or []
         self.skipped_directories = skipped_directories or []
         self.ambiguous_menu_commands = ambiguous_menu_commands
+        self.definite_menu_commands = set(definite_menu_commands or ())
         self.no_python_sources = no_python_sources
         self.target_path = target_path
         self.edges: List[Edge] = []
@@ -268,6 +270,7 @@ class GraphAnalyzer:
                 self.registered_commands,
                 self.has_set_my_commands,
                 ambiguous_menu_commands=self.ambiguous_menu_commands,
+                definite_menu_commands=self.definite_menu_commands,
             )
         )
 

@@ -50,6 +50,8 @@ def load_target_data(target: str, out_dir: Path) -> dict | None:
             hub_return_nodes=parser.hub_return_nodes,
             registered_commands=parser.registered_menu_commands,
             has_set_my_commands=parser.has_set_my_commands,
+            ambiguous_menu_commands=parser.ambiguous_menu_commands,
+            definite_menu_commands=parser.definite_menu_commands,
             skipped_files=parser.skipped_files,
             skipped_directories=parser.skipped_directories,
         )

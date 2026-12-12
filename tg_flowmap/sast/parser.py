@@ -144,6 +144,10 @@ class AstParser:
         self.state.custom_emoji_ids = value
 
     @property
+    def definite_menu_commands(self) -> Set[str]:
+        return self.state.definite_menu_commands
+
+    @property
     def registered_menu_commands(self) -> Set[str]:
         return self.state.registered_menu_commands
 

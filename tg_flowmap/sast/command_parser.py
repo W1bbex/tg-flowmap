@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
@@ -18,18 +20,47 @@ def _merge_bindings(target: _BindingsMap, branch: _BindingsMap) -> None:
                 bucket.append(expr)
 
 
+class _FreezeBindings(ast.NodeTransformer):
+    """Captures values used by an assignment before the name can be rebound."""
+
+    def __init__(self, bindings: _BindingsMap):
+        self.bindings = bindings
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        if not isinstance(node.ctx, ast.Load) or node.id not in self.bindings:
+            return node
+        choices = self.bindings[node.id]
+        return choices[0] if len(choices) == 1 else ast.Constant(None)
+
+    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        return node
+
+    def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
+        return node
+
+    def visit_SetComp(self, node: ast.SetComp) -> ast.AST:
+        return node
+
+    def visit_DictComp(self, node: ast.DictComp) -> ast.AST:
+        return node
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> ast.AST:
+        return node
+
+
 def _record_assign(stmt: ast.Assign | ast.AnnAssign, bindings: _BindingsMap, *, append: bool) -> None:
     if stmt.value is None:
         return
     targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+    value = _FreezeBindings(bindings).visit(deepcopy(stmt.value))
     for tgt in targets:
         if isinstance(tgt, ast.Name):
             if append:
                 bucket = bindings.setdefault(tgt.id, [])
-                if stmt.value not in bucket:
-                    bucket.append(stmt.value)
+                if value not in bucket:
+                    bucket.append(value)
             else:
-                bindings[tgt.id] = [stmt.value]
+                bindings[tgt.id] = [value]
 
 
 def _iter_branch_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
@@ -163,10 +194,16 @@ class CommandParser:
         definitely_assigned: set[str] = set()
         for stmt in stmts:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                child_scope = _clone_bindings(scope_bindings)
+                args = stmt.args
+                params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+                params.extend(p for p in (args.vararg, args.kwarg) if p is not None)
+                for param in params:
+                    child_scope[param.arg] = []
                 self._scan_block(
                     list(stmt.body),
                     tree=tree,
-                    scope_bindings={},
+                    scope_bindings=child_scope,
                     module_bindings=module_bindings,
                     active_constants=active_constants,
                 )
@@ -188,6 +225,24 @@ class CommandParser:
                 for tgt in targets:
                     if isinstance(tgt, ast.Name):
                         definitely_assigned.add(tgt.id)
+                continue
+
+            if isinstance(stmt, ast.Try) or type(stmt).__name__ == "TryStar":
+                try_node = getattr(stmt, "body")
+                success = _clone_bindings(scope_bindings)
+                scan = partial(self._scan_block, tree=tree, module_bindings=module_bindings, active_constants=active_constants)
+                scan(try_node, scope_bindings=success)
+                scan(getattr(stmt, "orelse"), scope_bindings=success)
+                merged = _clone_bindings(success)
+                for handler in getattr(stmt, "handlers"):
+                    recovered = _clone_bindings(scope_bindings)
+                    _merge_bindings(recovered, success)
+                    if handler.name:
+                        recovered[handler.name] = []
+                    scan(handler.body, scope_bindings=recovered)
+                    _merge_bindings(merged, recovered)
+                scope_bindings.update(merged)
+                definitely_assigned.update(scan(getattr(stmt, "finalbody"), scope_bindings=scope_bindings))
                 continue
 
             branch_blocks = _iter_branch_blocks(stmt)
@@ -266,8 +321,9 @@ class CommandParser:
         active_constants: dict[str, Any],
         scope_bindings: _BindingsMap,
         module_bindings: _BindingsMap,
+        definite: bool,
     ) -> None:
-        if len(exprs) > 1:
+        if not exprs or len(exprs) > 1:
             self.state.ambiguous_menu_commands = True
         for expr in exprs:
             self.parse_commands_list(
@@ -277,7 +333,14 @@ class CommandParser:
                 active_constants=active_constants,
                 scope_bindings=scope_bindings,
                 module_bindings=module_bindings,
+                definite=definite and len(exprs) == 1,
             )
+
+    def _record_command(self, command: str, definite: bool) -> None:
+        name = command.strip().lstrip("/")
+        self.state.registered_menu_commands.add(name)
+        if definite:
+            self.state.definite_menu_commands.add(name)
 
     def parse_commands_list(
         self,
@@ -287,6 +350,7 @@ class CommandParser:
         active_constants: Optional[dict] = None,
         scope_bindings: Optional[_BindingsMap] = None,
         module_bindings: Optional[_BindingsMap] = None,
+        definite: bool = True,
     ) -> None:
         """Parses a list/tuple/concatenation of BotCommand objects or variable reference."""
         consts = active_constants if active_constants is not None else get_constants_for_file(self.state)
@@ -300,6 +364,7 @@ class CommandParser:
                         active_constants=consts,
                         scope_bindings=scope_bindings,
                         module_bindings=module_bindings,
+                        definite=definite,
                     )
                     continue
                 cmd_name = self._extract_single_bot_command(
@@ -309,7 +374,7 @@ class CommandParser:
                     module_bindings=module_bindings,
                 )
                 if cmd_name:
-                    self.state.registered_menu_commands.add(str(cmd_name).strip().lstrip("/"))
+                    self._record_command(cmd_name, definite)
                 else:
                     self.state.ambiguous_menu_commands = True
             return
@@ -323,6 +388,7 @@ class CommandParser:
                 active_constants=consts,
                 scope_bindings=scope_bindings,
                 module_bindings=module_bindings,
+                definite=definite,
             )
             self.parse_commands_list(
                 node.right,
@@ -331,6 +397,7 @@ class CommandParser:
                 active_constants=consts,
                 scope_bindings=scope_bindings,
                 module_bindings=module_bindings,
+                definite=definite,
             )
             return
 
@@ -344,10 +411,10 @@ class CommandParser:
                 s_map = scope_bindings or {}
                 m_map = module_bindings or {}
                 if node.id in s_map:
-                    self._resolve_bound_exprs(node.id, s_map[node.id], tree, visited, consts, s_map, m_map)
+                    self._resolve_bound_exprs(node.id, s_map[node.id], tree, visited, consts, s_map, m_map, definite)
                     return
                 if node.id in m_map:
-                    self._resolve_bound_exprs(node.id, m_map[node.id], tree, visited, consts, s_map, m_map)
+                    self._resolve_bound_exprs(node.id, m_map[node.id], tree, visited, consts, s_map, m_map, definite)
                     return
 
             var_val = consts.get(node.id)
@@ -356,10 +423,10 @@ class CommandParser:
             if isinstance(var_val, list):
                 for item in var_val:
                     if isinstance(item, str):
-                        self.state.registered_menu_commands.add(item.strip().lstrip("/"))
+                        self._record_command(item, definite)
                         found_any = True
                     elif isinstance(item, dict) and "command" in item:
-                        self.state.registered_menu_commands.add(str(item["command"]).strip().lstrip("/"))
+                        self._record_command(str(item["command"]), definite)
                         found_any = True
                     else:
                         has_unresolved = True

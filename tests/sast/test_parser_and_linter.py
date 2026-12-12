@@ -730,3 +730,66 @@ async def setup_dynamic(bot, dyn_cmd):
     assert parser.registered_menu_commands == {"start"}
     assert parser.ambiguous_menu_commands is True
     assert run_analysis(bot_file, strict=True) == 0
+
+
+def test_set_my_commands_else_sees_successful_try(tmp_path):
+    source = tmp_path / "bot.py"
+    source.write_text("""
+async def setup(bot):
+    try:
+        menu = [BotCommand(command="expected", description="Expected")]
+    except RuntimeError:
+        return
+    else:
+        await bot.set_my_commands(menu)
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    assert parser.registered_menu_commands == {"expected"}
+
+
+def test_set_my_commands_reads_closure_and_respects_parameter_shadowing(tmp_path):
+    source = tmp_path / "bot.py"
+    source.write_text("""
+name = "global"
+async def setup(bot, name):
+    await bot.set_my_commands([BotCommand(command=name, description="Unknown")])
+    menu = [BotCommand(command="outer", description="Outer")]
+
+    async def nested():
+        await bot.set_my_commands(menu)
+
+    await nested()
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    assert parser.registered_menu_commands == {"outer"}
+    assert parser.ambiguous_menu_commands is True
+
+
+def test_set_my_commands_retains_assignment_time_values_after_reassignment(tmp_path):
+    source = tmp_path / "bot.py"
+    source.write_text("""
+async def setup(bot):
+    name = "first"
+    command = BotCommand(command=name, description="Description")
+    menu = [command]
+    name = "wrong"
+    menu = menu + [BotCommand(command="second", description="Second")]
+    await bot.set_my_commands(menu)
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    assert parser.registered_menu_commands == {"first", "second"}
+
+
+def test_dynamic_menu_entry_does_not_hide_definite_ghost_command(tmp_path):
+    from tg_flowmap.cli import run_analysis
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+async def setup(bot):
+    await bot.set_my_commands([BotCommand(command="missing", description="Missing"), make_command()])
+""", encoding="utf-8")
+
+    assert run_analysis(source, strict=True) == 1

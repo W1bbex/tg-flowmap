@@ -222,7 +222,7 @@ def lint_dangling_handlers(
 
 
 def lint_duplicate_screens(nodes: dict[str, MessageNode]) -> list[Issue]:
-    kb_groups: dict[str, list[MessageNode]] = defaultdict(list)
+    kb_groups: dict[tuple[str, str, int | None], list[MessageNode]] = defaultdict(list)
     for n in nodes.values():
         if not n.keyboard or not n.keyboard.rows or not n.keyboard.name:
             continue
@@ -238,10 +238,10 @@ def lint_duplicate_screens(nodes: dict[str, MessageNode]) -> list[Issue]:
             continue
         if n_id_low.startswith("cmd:/exit"):
             continue
-        kb_groups[n.keyboard.name].append(n)
+        kb_groups[(n.keyboard.name, n.keyboard.source_file, n.keyboard.line_number)].append(n)
 
     issues: list[Issue] = []
-    for kb_name, group_nodes in kb_groups.items():
+    for (kb_name, _, _), group_nodes in kb_groups.items():
         if len(group_nodes) <= 1:
             continue
         first = group_nodes[0]
@@ -269,6 +269,7 @@ def lint_orphan_commands(
     registered_commands: set[str],
     has_set_my_commands: bool,
     ambiguous_menu_commands: bool = False,
+    definite_menu_commands: set[str] | None = None,
 ) -> list[Issue]:
     if not has_set_my_commands:
         return []
@@ -313,10 +314,11 @@ def lint_orphan_commands(
 
     for reg_cmd in sorted(registered_commands):
         if reg_cmd not in handled_commands:
-            severity = "warning" if ambiguous_menu_commands else "error"
+            uncertain = ambiguous_menu_commands and reg_cmd not in (definite_menu_commands or set())
+            severity = "warning" if uncertain else "error"
             suffix = (
                 " (список команд в set_my_commands определён частично/условно)."
-                if ambiguous_menu_commands
+                if uncertain
                 else " (вызовет тупик у пользователя при клике в меню)."
             )
             issues.append(
