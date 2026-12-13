@@ -15,6 +15,20 @@ from tg_flowmap.sast.parser import AstParser
 logger = logging.getLogger(__name__)
 
 
+def _looks_like_source_path(target: str) -> bool:
+    """Returns True when target syntactically refers to a filesystem path rather than a bot username."""
+    stripped = target.strip()
+    low = stripped.lower()
+    if not stripped or stripped.startswith("@") or low.startswith(("https://", "http://", "tg://", "t.me/", "telegram.me/")):
+        return False
+    return (
+        "/" in stripped
+        or "\\" in stripped
+        or stripped in (".", "..")
+        or Path(stripped).suffix.lower() in (".py", ".json", ".txt", ".md")
+    )
+
+
 def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = None) -> dict | None:
     """Загружает метрики и список экранов из исходников бота или из DAST `graph.json`."""
     p = Path(target)
@@ -70,6 +84,10 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
             ],
         }
 
+    if _looks_like_source_path(target):
+        logger.error("Путь для сравнения не найден: %s", target)
+        return None
+
     norm_bot = normalize_bot_username(target)
     safe_bot = safe_bot_slug(norm_bot)
     cand = out_dir / safe_bot / "graph.json"
@@ -120,6 +138,17 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
             if (not isinstance(edges, list) or not all(isinstance(edge, dict) for edge in edges)
                 or not all(isinstance(node, dict) for node in nodes)):
                 raise ValueError("ожидались списки объектов для экранов и переходов")
+            owners: set[str] = set()
+            top_bot = graph_data.get("bot")
+            if isinstance(top_bot, str) and top_bot.strip():
+                owners.add(normalize_bot_username(top_bot))
+            for n in nodes:
+                nbot = n.get("bot")
+                if isinstance(nbot, str) and nbot.strip():
+                    owners.add(normalize_bot_username(nbot))
+            if owners and owners != {norm_bot}:
+                logger.error("Снимок %s принадлежит другому боту (%s вместо %s).", cand, ", ".join(sorted(owners)), norm_bot)
+                return None
             screens_list = [
                 {
                     "screen_id": n.get("id") or n.get("screen_id"),

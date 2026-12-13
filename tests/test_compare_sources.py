@@ -238,3 +238,19 @@ def test_compare_loader_preserves_known_metrics_or_uses_node_depth(summary, tmp_
     assert (metrics["screens_count"], metrics["buttons_count"], metrics["max_depth"]) == (
         (0, 12, 0) if summary else (1, 0, 3)
     )
+
+
+def test_compare_rejects_missing_source_path_and_mismatched_snapshot_owner(tmp_path):
+    rogue_dir = tmp_path / "alpha_bot_py"
+    rogue_dir.mkdir()
+    (rogue_dir / "graph.json").write_text('{"nodes": [{"id": "s1", "text": "Rogue"}], "edges": []}', encoding="utf-8")
+    assert load_target_data(str(tmp_path / "alpha_bot.py"), tmp_path) is None
+    assert load_target_data("alpha_bot.py", tmp_path) is None
+
+    mismatch_dir = tmp_path / "missing_bot"
+    mismatch_dir.mkdir()
+    (mismatch_dir / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "s1", "bot": "@different_bot", "text": "Other"}], "edges": []}),
+        encoding="utf-8",
+    )
+    assert load_target_data("@missing_bot", tmp_path) is None
