@@ -5,9 +5,32 @@ import re
 from typing import Any
 
 from tg_flowmap.core.models import Button
-from tg_flowmap.sast.evaluator import _ast_to_value
+from tg_flowmap.sast.evaluator import _ast_to_value, _StaticRecord
 
 _IGNORED_CALLBACK_FACTORY_NAMES = ("str", "int", "float", "len", "bool", "range", "pack")
+_BUTTON_CTOR_NAMES = frozenset(
+    {"inlinekeyboardbutton", "keyboardbutton", "inline_keyboard_button", "keyboard_button"}
+)
+_ACTION_KWARG_NAMES = (
+    "callback_data",
+    "url",
+    "web_app",
+    "switch_inline_query",
+    "switch_inline_query_current_chat",
+    "switch_inline_query_chosen_chat",
+    "copy_text",
+    "login_url",
+    "callback_game",
+    "pay",
+)
+
+
+def is_button_constructor_call(call_node: ast.Call) -> bool:
+    """Returns True if `call_node` invokes a Telegram button constructor or builder `.button()`."""
+    func_name = (getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "") or "").lower()
+    if func_name in _BUTTON_CTOR_NAMES:
+        return True
+    return isinstance(call_node.func, ast.Attribute) and func_name == "button"
 
 
 def deduplicate_rows(rows: list[list[Button]]) -> list[list[Button]]:
@@ -25,6 +48,7 @@ def deduplicate_rows(rows: list[list[Button]]) -> list[list[Button]]:
                 btn.switch_inline_query,
                 btn.switch_inline_query_current_chat,
                 btn.callback_dynamic,
+                btn.unverified,
                 btn.switch_inline_query_chosen_chat,
                 btn.copy_text,
                 btn.login_url,
@@ -150,6 +174,9 @@ def _build_button_from_fields(
     active_constants: dict[str, Any],
     custom_emoji_ids: set[str],
     lineno: int | None,
+    *,
+    callback_structured_route: bool = False,
+    unverified: bool = False,
 ) -> Button:
     icon_emoji = fields.get("icon_custom_emoji_id")
     if icon_emoji:
@@ -167,11 +194,23 @@ def _build_button_from_fields(
     switch_inline_val = fields.get("switch_inline_query")
     switch_current_val = fields.get("switch_inline_query_current_chat")
     callback_expr = raw_fields.get("callback_data")
-    callback_dynamic = (
-        not isinstance(callback_expr, ast.Constant)
-        and isinstance(cb, str)
-        and ("*" in cb or re.search(r"\$[A-Za-z_][A-Za-z0-9_]*", cb) is not None)
-    )
+    callback_dynamic = False
+    if not isinstance(callback_expr, ast.Constant) and isinstance(cb, str):
+        has_var_placeholder = re.search(r"\$[A-Za-z_][A-Za-z0-9_]*", cb) is not None
+        if has_var_placeholder:
+            callback_dynamic = True
+        elif "*" in cb:
+            if isinstance(callback_expr, ast.JoinedStr):
+                callback_dynamic = any(
+                    (
+                        (v := _ast_to_value(part.value, local_vars, active_constants)) is None
+                        or (isinstance(v, str) and (v.startswith("$") or "*" in v))
+                    )
+                    for part in callback_expr.values
+                    if isinstance(part, ast.FormattedValue)
+                )
+            else:
+                callback_dynamic = True
     switch_chosen_val = _extract_action_field_value(
         raw_fields.get("switch_inline_query_chosen_chat"),
         fields.get("switch_inline_query_chosen_chat"),
@@ -193,6 +232,8 @@ def _build_button_from_fields(
         text=text,
         callback_data=cb,
         callback_dynamic=callback_dynamic,
+        callback_structured_route=callback_structured_route,
+        unverified=unverified,
         url=url,
         web_app=web_app_val,
         switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
@@ -208,22 +249,41 @@ def _build_button_from_fields(
     )
 
 
+def _resolve_var_call(expr: ast.AST, local_vars: dict[str, Any]) -> ast.Call | None:
+    if isinstance(expr, ast.Call):
+        return expr
+    if isinstance(expr, ast.Name) and expr.id in local_vars:
+        bound = local_vars[expr.id]
+        items = bound if isinstance(bound, list) else [bound]
+        for item in reversed(items):
+            if isinstance(item, ast.Call):
+                return item
+    return None
+
+
 def parse_button_dict(
     elt_node: ast.Dict,
     local_vars: dict[str, Any],
     active_constants: dict[str, Any],
     custom_emoji_ids: set[str],
+    callback_prefixes: dict[str, str] | None = None,
+    callback_fields: dict[str, tuple[str, ...]] | None = None,
 ) -> Button:
     """Parses a dict literal button representation like `{'text': '...', 'callback_data': '...'}`."""
     d: dict[str, Any] = {}
     raw_nodes: dict[str, ast.AST] = {}
+    structured_cb = False
     for k, v in zip(elt_node.keys, elt_node.values):
         if isinstance(k, ast.Constant):
             key_name = str(k.value)
             raw_nodes[key_name] = v
             val = _ast_to_value(v, local_vars, active_constants)
-            if val is None and key_name == "callback_data" and isinstance(v, ast.Call):
-                val = _extract_callback_factory_value(v, local_vars, active_constants)
+            if val is None and key_name == "callback_data":
+                cb_call = _resolve_var_call(v, local_vars)
+                if cb_call is not None:
+                    val, structured_cb = extract_callback_factory_info(
+                        cb_call, local_vars, active_constants, callback_prefixes, callback_fields
+                    )
             d[key_name] = val
     return _build_button_from_fields(
         fields=d,
@@ -235,27 +295,112 @@ def parse_button_dict(
         active_constants=active_constants,
         custom_emoji_ids=custom_emoji_ids,
         lineno=getattr(elt_node, "lineno", None),
+        callback_structured_route=structured_cb,
     )
+
+
+def _is_static_field_val(val: Any) -> bool:
+    if val is None or val == "":
+        return False
+    if isinstance(val, str):
+        return not val.startswith("$") and "*" not in val
+    return True
+
+
+def extract_callback_factory_info(
+    value_node: ast.Call,
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+    callback_prefixes: dict[str, str] | None = None,
+    callback_fields: dict[str, tuple[str, ...]] | None = None,
+) -> tuple[str | None, bool]:
+    """Serializes an aiogram `CallbackData(...).pack()` / `.create(...)` call and reports static action certainty."""
+    call_node: ast.Call = value_node
+    via_pack = isinstance(call_node.func, ast.Attribute) and call_node.func.attr == "pack"
+    if via_pack and isinstance(call_node.func, ast.Attribute):
+        inner = _resolve_var_call(call_node.func.value, local_vars)
+        if inner is None:
+            return None, False
+        call_node = inner
+    via_create = False
+    if isinstance(call_node.func, ast.Attribute) and call_node.func.attr == "create":
+        owner_name = getattr(call_node.func.value, "id", None) or getattr(call_node.func.value, "attr", "")
+        if owner_name and (
+            owner_name in (callback_prefixes or {}) or owner_name in (callback_fields or {})
+        ):
+            call_name = owner_name
+            via_create = True
+        else:
+            call_name = ""
+    else:
+        call_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "")
+    if not call_name or call_name in _IGNORED_CALLBACK_FACTORY_NAMES:
+        return None, False
+
+    prefix = (callback_prefixes or {}).get(call_name)
+    fields = (callback_fields or {}).get(call_name)
+    if not via_pack and not via_create and prefix is None and not fields:
+        return None, False
+    effective_prefix = prefix or call_name
+
+    if fields:
+        bound_nodes: dict[str, ast.AST] = {}
+        for idx, arg_node in enumerate(call_node.args):
+            if idx < len(fields):
+                bound_nodes[fields[idx]] = arg_node
+        for kw in call_node.keywords:
+            if kw.arg and kw.arg in fields:
+                bound_nodes[kw.arg] = kw.value
+
+        parts: list[str] = []
+        has_action_field = False
+        action_static = True
+        for fname in fields:
+            if fname not in bound_nodes:
+                parts.append("*")
+                if fname in ("action", "act", "type"):
+                    has_action_field = True
+                    action_static = False
+                continue
+            bound_expr = bound_nodes[fname]
+            val = _ast_to_value(bound_expr, local_vars, active_constants)
+            if val is not None and str(val) != "":
+                part_str = str(val)
+                is_static = _is_static_field_val(val)
+            else:
+                part_str = _fallback_dynamic_action(bound_expr) or "$dynamic"
+                is_static = False
+            parts.append(part_str)
+            if fname in ("action", "act", "type"):
+                has_action_field = True
+                if not is_static:
+                    action_static = False
+
+        structured_static = (prefix is not None or bool(fields)) and (not has_action_field or action_static)
+        return f"{effective_prefix}:{':'.join(parts)}", structured_static
+
+    action_val = ""
+    action_static = False
+    for inner_kw in call_node.keywords:
+        if inner_kw.arg in ("action", "act", "type"):
+            inner_v = _ast_to_value(inner_kw.value, local_vars, active_constants)
+            if inner_v is not None and inner_v != "":
+                action_val = f":{inner_v}"
+                action_static = _is_static_field_val(inner_v)
+    return f"{effective_prefix}{action_val}", bool(prefix is not None and action_static)
 
 
 def _extract_callback_factory_value(
     value_node: ast.Call,
     local_vars: dict[str, Any],
     active_constants: dict[str, Any],
+    callback_prefixes: dict[str, str] | None = None,
+    callback_fields: dict[str, tuple[str, ...]] | None = None,
 ) -> str | None:
-    call_node = value_node
-    if isinstance(call_node.func, ast.Attribute) and call_node.func.attr == "pack":
-        if isinstance(call_node.func.value, ast.Call):
-            call_node = call_node.func.value
-    call_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "")
-    if not call_name or call_name in _IGNORED_CALLBACK_FACTORY_NAMES:
-        return None
-    action_val = ""
-    for inner_kw in call_node.keywords:
-        if inner_kw.arg in ("action", "act", "type"):
-            inner_v = _ast_to_value(inner_kw.value, local_vars, active_constants)
-            action_val = f":{inner_v}" if (inner_v is not None and inner_v != "") else ""
-    return f"{call_name}{action_val}"
+    packed, _ = extract_callback_factory_info(
+        value_node, local_vars, active_constants, callback_prefixes, callback_fields
+    )
+    return packed
 
 
 def parse_button_call(
@@ -264,17 +409,33 @@ def parse_button_call(
     active_constants: dict[str, Any],
     custom_emoji_ids: set[str],
     framework: str = "",
+    callback_prefixes: dict[str, str] | None = None,
+    callback_fields: dict[str, tuple[str, ...]] | None = None,
+    scalar_helper_resolver: Any = None,
 ) -> Button:
     """Parses `InlineKeyboardButton(...)` / `KeyboardButton(...)` / `CallbackData.pack()`."""
+    is_ctor = is_button_constructor_call(elt_node)
     kwargs: dict[str, Any] = {}
     raw_kwargs: dict[str, ast.AST] = {}
+    structured_cb = False
     for kw in elt_node.keywords:
         if not kw.arg:
             continue
         raw_kwargs[kw.arg] = kw.value
         val = _ast_to_value(kw.value, local_vars, active_constants)
-        if val is None and kw.arg == "callback_data" and isinstance(kw.value, ast.Call):
-            val = _extract_callback_factory_value(kw.value, local_vars, active_constants)
+        if isinstance(val, _StaticRecord):
+            val = None
+        if val is None and kw.arg == "callback_data":
+            cb_call = _resolve_var_call(kw.value, local_vars)
+            if cb_call is not None:
+                val, structured_cb = extract_callback_factory_info(
+                    cb_call, local_vars, active_constants, callback_prefixes, callback_fields
+                )
+                if val is None and scalar_helper_resolver is not None:
+                    val = scalar_helper_resolver(cb_call, local_vars)
+        elif kw.arg == "callback_data" and isinstance(val, str) and not val.startswith("$"):
+            if isinstance(kw.value, ast.Name) and local_vars.get(f"__structured_{kw.value.id}"):
+                structured_cb = True
         kwargs[kw.arg] = val
 
     text_val = kwargs.get("text")
@@ -286,7 +447,7 @@ def parse_button_call(
     is_reply_btn = "keyboardbutton" in func_name and "inline" not in func_name
     cb_val = kwargs.get("callback_data")
     url_val = kwargs.get("url")
-    if not is_reply_btn and len(elt_node.args) >= 3:
+    if is_ctor and not is_reply_btn and len(elt_node.args) >= 3:
         if url_val is None:
             pos_url = _ast_to_value(elt_node.args[1], local_vars, active_constants)
             if isinstance(pos_url, str) and pos_url != "":
@@ -295,19 +456,36 @@ def parse_button_call(
                 raw_kwargs.setdefault("url", elt_node.args[1])
         if cb_val is None:
             pos_cb = _ast_to_value(elt_node.args[2], local_vars, active_constants)
+            if isinstance(pos_cb, _StaticRecord):
+                pos_cb = None
             if isinstance(pos_cb, str) and pos_cb != "":
                 cb_val = pos_cb
-            elif pos_cb is None and isinstance(elt_node.args[2], ast.Call):
-                cb_val = _extract_callback_factory_value(elt_node.args[2], local_vars, active_constants)
+                if isinstance(elt_node.args[2], ast.Name) and local_vars.get(f"__structured_{elt_node.args[2].id}"):
+                    structured_cb = True
+            elif pos_cb is None:
+                cb_call = _resolve_var_call(elt_node.args[2], local_vars)
+                if cb_call is not None:
+                    cb_val, structured_cb = extract_callback_factory_info(
+                        cb_call, local_vars, active_constants, callback_prefixes, callback_fields
+                    )
+                    if cb_val is None and scalar_helper_resolver is not None:
+                        cb_val = scalar_helper_resolver(cb_call, local_vars)
             raw_kwargs.setdefault("callback_data", elt_node.args[2])
-    elif not is_reply_btn and len(elt_node.args) == 2:
+    elif is_ctor and not is_reply_btn and len(elt_node.args) == 2:
         second_arg = elt_node.args[1]
         second_val = _ast_to_value(second_arg, local_vars, active_constants)
-        second_factory = (
-            _extract_callback_factory_value(second_arg, local_vars, active_constants)
-            if second_val is None and isinstance(second_arg, ast.Call)
-            else None
-        )
+        if isinstance(second_val, _StaticRecord):
+            second_val = None
+        second_structured = False
+        second_factory: str | None = None
+        if second_val is None:
+            cb_call = _resolve_var_call(second_arg, local_vars)
+            if cb_call is not None:
+                second_factory, second_structured = extract_callback_factory_info(
+                    cb_call, local_vars, active_constants, callback_prefixes, callback_fields
+                )
+                if second_factory is None and scalar_helper_resolver is not None:
+                    second_factory = scalar_helper_resolver(cb_call, local_vars)
         is_str_second = isinstance(second_val, str)
         is_url_literal = is_str_second and second_val.strip().lower().startswith(
             ("http://", "https://", "tg://")
@@ -320,9 +498,17 @@ def parse_button_call(
         elif cb_val is None:
             if is_str_second:
                 cb_val = second_val
+                if isinstance(second_arg, ast.Name) and local_vars.get(f"__structured_{second_arg.id}"):
+                    structured_cb = True
             elif second_factory is not None:
                 cb_val = second_factory
+                structured_cb = second_structured
             raw_kwargs.setdefault("callback_data", second_arg)
+
+    is_unverified = not is_ctor and not any(name in raw_kwargs for name in _ACTION_KWARG_NAMES)
+    if is_unverified and (text_val is None or text_val == ""):
+        raw_name = getattr(elt_node.func, "attr", None) or getattr(elt_node.func, "id", "")
+        text_val = raw_name or "Button"
 
     return _build_button_from_fields(
         fields=kwargs,
@@ -334,6 +520,8 @@ def parse_button_call(
         active_constants=active_constants,
         custom_emoji_ids=custom_emoji_ids,
         lineno=getattr(elt_node, "lineno", None),
+        callback_structured_route=structured_cb,
+        unverified=is_unverified,
     )
 
 
@@ -343,11 +531,30 @@ def parse_button_element(
     active_constants: dict[str, Any],
     custom_emoji_ids: set[str],
     framework: str = "",
+    callback_prefixes: dict[str, str] | None = None,
+    callback_fields: dict[str, tuple[str, ...]] | None = None,
+    scalar_helper_resolver: Any = None,
 ) -> Button | None:
-    """Parses a button AST node from dict literal or constructor call."""
+    """Parses a button AST node dict literal or constructor call."""
     vars_map = local_vars or {}
     if isinstance(elt_node, ast.Dict):
-        return parse_button_dict(elt_node, vars_map, active_constants, custom_emoji_ids)
+        return parse_button_dict(
+            elt_node,
+            vars_map,
+            active_constants,
+            custom_emoji_ids,
+            callback_prefixes=callback_prefixes,
+            callback_fields=callback_fields,
+        )
     if isinstance(elt_node, ast.Call):
-        return parse_button_call(elt_node, vars_map, active_constants, custom_emoji_ids, framework=framework)
+        return parse_button_call(
+            elt_node,
+            vars_map,
+            active_constants,
+            custom_emoji_ids,
+            framework=framework,
+            callback_prefixes=callback_prefixes,
+            callback_fields=callback_fields,
+            scalar_helper_resolver=scalar_helper_resolver,
+        )
     return None

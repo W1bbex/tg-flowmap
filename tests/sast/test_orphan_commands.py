@@ -324,3 +324,154 @@ async def setup(bot):
     assert run_analysis(bot_file, strict=True) == 0
 
 
+def test_ambiguous_menu_skips_orphan_command_warnings(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+
+    dyn_bot = tmp_path / "dyn_menu.py"
+    dyn_bot.write_text(
+        '''
+from aiogram import Router
+from aiogram.filters import Command
+
+router = Router()
+
+@router.message(Command("start"))
+async def h_start(m):
+    await m.answer("Start")
+
+@router.message(Command("help"))
+async def h_help(m):
+    await m.answer("Help")
+
+async def setup(bot):
+    await bot.set_my_commands(get_dynamic_from_db())
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(dyn_bot)
+    assert parser.ambiguous_menu_commands is True
+    bmap = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+        ambiguous_menu_commands=parser.ambiguous_menu_commands,
+        definite_menu_commands=parser.definite_menu_commands,
+    ).build_map()
+    assert [i for i in bmap.issues if i.issue_type == "orphan_command"] == []
+    assert any(i.issue_type == "incomplete_menu_analysis" and i.severity == "info" for i in bmap.issues)
+    assert run_analysis(dyn_bot, strict=True) == 0
+
+    static_bot = tmp_path / "static_menu.py"
+    static_bot.write_text(
+        '''
+from aiogram import Router
+from aiogram.filters import Command
+from aiogram.types import BotCommand
+
+router = Router()
+
+@router.message(Command("start"))
+async def h_start(m):
+    await m.answer("Start")
+
+@router.message(Command("secret"))
+async def h_secret(m):
+    await m.answer("Secret")
+
+async def setup(bot):
+    await bot.set_my_commands([BotCommand(command="start", description="Start")])
+''',
+        encoding="utf-8",
+    )
+    parser2 = AstParser()
+    parser2.parse_file(static_bot)
+    assert parser2.ambiguous_menu_commands is False
+    bmap2 = GraphAnalyzer(
+        parser2.nodes,
+        parser2.keyboards,
+        registered_commands=parser2.registered_menu_commands,
+        has_set_my_commands=parser2.has_set_my_commands,
+        ambiguous_menu_commands=parser2.ambiguous_menu_commands,
+        definite_menu_commands=parser2.definite_menu_commands,
+    ).build_map()
+    assert any(i.issue_type == "orphan_command" and "/secret" in i.message for i in bmap2.issues)
+
+
+def test_command_helpers_dict_loops_and_list_comprehensions(tmp_path: Path):
+    proj = tmp_path / "helpers_and_loops"
+    proj.mkdir()
+    (proj / "menus.py").write_text(
+        '''
+from aiogram.types import BotCommand
+
+CLIENT_CMDS = [BotCommand(command="start", description="Start")]
+
+def build_commands():
+    return [*CLIENT_CMDS, BotCommand(command="menu", description="Menu")]
+
+DEFAULT_COMMANDS = {
+    "help": "Help",
+    "language": "Language",
+}
+
+COMMANDS_BY_LOCALE = {
+    "en": [BotCommand(command="about", description="About")],
+    "ru": [BotCommand(command="about", description="О боте")],
+}
+''',
+        encoding="utf-8",
+    )
+    (proj / "app.py").write_text(
+        '''
+from aiogram import Router
+from aiogram.filters import Command
+from aiogram.types import BotCommand
+from menus import COMMANDS_BY_LOCALE, DEFAULT_COMMANDS, build_commands
+
+router = Router()
+
+for cmd_name in ("start", "menu", "help", "language", "about"):
+    pass
+
+@router.message(Command("start"))
+async def h_start(m): await m.answer("S")
+
+@router.message(Command("menu"))
+async def h_menu(m): await m.answer("M")
+
+@router.message(Command("help"))
+async def h_help(m): await m.answer("H")
+
+@router.message(Command("language"))
+async def h_lang(m): await m.answer("L")
+
+@router.message(Command("about"))
+async def h_about(m): await m.answer("A")
+
+async def setup(bot):
+    await bot.set_my_commands(build_commands())
+    await bot.set_my_commands(
+        [BotCommand(command=cmd, description=desc) for cmd, desc in DEFAULT_COMMANDS.items()]
+    )
+    for lang, cmds in COMMANDS_BY_LOCALE.items():
+        await bot.set_my_commands(cmds, language_code=lang)
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(proj)
+    assert parser.registered_menu_commands == {"start", "menu", "help", "language", "about"}
+    assert parser.ambiguous_menu_commands is False
+    bmap = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+        ambiguous_menu_commands=parser.ambiguous_menu_commands,
+        definite_menu_commands=parser.definite_menu_commands,
+    ).build_map()
+    assert [i for i in bmap.issues if i.issue_type in ("orphan_command", "ghost_command")] == []
+
+

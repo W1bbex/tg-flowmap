@@ -7,6 +7,59 @@ from typing import Any, Callable, Dict, Optional
 MAX_EVAL_STRING_LENGTH = 4096
 
 
+_MAX_COMPREHENSION_ITERS = 128
+_NON_STRUCT_CTORS = frozenset(
+    {
+        "InlineKeyboardButton",
+        "KeyboardButton",
+        "InlineKeyboardMarkup",
+        "ReplyKeyboardMarkup",
+        "BotCommand",
+        "BotCommandScopeDefault",
+        "BotCommandScopeAllPrivateChats",
+        "BotCommandScopeAllGroupChats",
+        "BotCommandScopeAllChatAdministrators",
+        "BotCommandScopeChat",
+        "Command",
+        "CommandStart",
+        "WebAppInfo",
+        "CopyTextButton",
+        "SwitchInlineQueryChosenChat",
+        "LoginUrl",
+        "CallbackGame",
+    }
+)
+
+
+class _StaticRecord:
+    """Internal representation of an evaluated keyword constructor (e.g. dataclass entry)."""
+
+    __slots__ = ("fields",)
+
+    def __init__(self, fields: Dict[str, Any]) -> None:
+        self.fields = fields
+
+
+class _StaticEnumMember:
+    """Internal representation of an Enum member supporting `.value` and scalar conversion."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _StaticEnumMember):
+            return self.value == other.value
+        return bool(self.value == other)
+
+    def __hash__(self) -> int:
+        return hash(self.value)
+
+
 def _is_unresolved(val: Any) -> bool:
     return val is None or (isinstance(val, str) and val.startswith("$"))
 
@@ -350,6 +403,14 @@ def _eval_attribute(
     max_depth: int,
 ) -> Any:
     parent_val = evaluate_ast_node(node.value, local_vars, global_vars, depth + 1, max_depth)
+    if isinstance(parent_val, _StaticRecord):
+        return parent_val.fields.get(node.attr)
+    if isinstance(parent_val, _StaticEnumMember):
+        if node.attr == "value":
+            return parent_val.value
+        if node.attr == "name":
+            return str(parent_val.value)
+        return None
     if parent_val and isinstance(parent_val, str) and parent_val.startswith("$"):
         return f"{parent_val}.{node.attr}"
     return f"${node.attr}"
@@ -390,7 +451,64 @@ def _eval_call(
         if isinstance(arg_val, dict):
             return dict(arg_val)
 
-    # Support str(x), int(x), float(x), len(x)
+    # Support dict.keys(), dict.values(), dict.items()
+    if (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("keys", "values", "items")
+        and not node.args
+        and not node.keywords
+    ):
+        obj = evaluate_ast_node(node.func.value, local_vars, global_vars, depth + 1, max_depth)
+        if isinstance(obj, dict):
+            if node.func.attr == "keys":
+                return list(obj.keys())
+            if node.func.attr == "values":
+                return list(obj.values())
+            return list(obj.items())
+
+    # Support list/tuple/set/frozenset conversion on bounded sequences
+    if (
+        isinstance(node.func, ast.Name)
+        and node.func.id in ("list", "tuple", "set", "frozenset")
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        seq_val = evaluate_ast_node(node.args[0], local_vars, global_vars, depth + 1, max_depth)
+        if isinstance(seq_val, (list, tuple, set, frozenset)):
+            if node.func.id == "tuple":
+                return tuple(seq_val)
+            if node.func.id == "set":
+                try:
+                    return set(seq_val)
+                except TypeError:
+                    return None
+            if node.func.id == "frozenset":
+                try:
+                    return frozenset(seq_val)
+                except TypeError:
+                    return None
+            return list(seq_val)
+
+    # Support str(x), int(x), float(x), len(x), range(...), map(str, ...)
+    if isinstance(node.func, ast.Name) and node.func.id == "range" and not node.keywords and 1 <= len(node.args) <= 3:
+        range_args = [evaluate_ast_node(a, local_vars, global_vars, depth + 1, max_depth) for a in node.args]
+        if all(type(x) is int for x in range_args):
+            try:
+                rng = range(*range_args)
+                if len(rng) <= 64:
+                    return list(rng)
+            except (ValueError, TypeError, OverflowError):
+                return None
+        return None
+
+    if isinstance(node.func, ast.Name) and node.func.id == "map" and not node.keywords and len(node.args) == 2:
+        fn_arg, iter_arg = node.args
+        if isinstance(fn_arg, ast.Name) and fn_arg.id == "str":
+            seq_val = evaluate_ast_node(iter_arg, local_vars, global_vars, depth + 1, max_depth)
+            if isinstance(seq_val, (list, tuple)) and len(seq_val) <= 64:
+                return [_safe_to_str(item, "str") for item in seq_val]
+        return None
+
     if isinstance(node.func, ast.Name) and node.func.id == "len" and len(node.args) == 1:
         arg_val = evaluate_ast_node(node.args[0], local_vars, global_vars, depth + 1, max_depth)
         if not _is_unresolved(arg_val) and isinstance(arg_val, (str, list, tuple, dict, set)):
@@ -413,6 +531,21 @@ def _eval_call(
             return _safe_to_str(arg_val, "str")
         arg_id = getattr(node.args[0], "id", "") or getattr(node.args[0], "attr", "")
         return f"${arg_id}" if arg_id else "$expr"
+
+    # Support keyword dataclass / record constructors (e.g. GameConfig(code=..., cmds=[...]))
+    ctor_name = getattr(node.func, "attr", None) or getattr(node.func, "id", "") or ""
+    if (
+        ctor_name[:1].isupper()
+        and ctor_name not in _NON_STRUCT_CTORS
+        and not node.args
+        and node.keywords
+        and all(kw.arg is not None for kw in node.keywords)
+    ):
+        fields: Dict[str, Any] = {}
+        for kw in node.keywords:
+            assert kw.arg is not None
+            fields[kw.arg] = evaluate_ast_node(kw.value, local_vars, global_vars, depth + 1, max_depth)
+        return _StaticRecord(fields)
 
     return None
 
@@ -507,6 +640,126 @@ def _eval_subscript(
     return None
 
 
+def _bind_comp_target(target: ast.AST, value: Any, scope: Dict[str, Any]) -> bool:
+    if isinstance(target, ast.Name):
+        scope[target.id] = value
+        return True
+    if (
+        isinstance(target, (ast.Tuple, ast.List))
+        and isinstance(value, (list, tuple))
+        and len(target.elts) == len(value)
+    ):
+        for elt, item in zip(target.elts, value):
+            if not _bind_comp_target(elt, item, scope):
+                return False
+        return True
+    return False
+
+
+def _iter_comp_bindings(
+    generators: list[ast.comprehension],
+    idx: int,
+    cur_locals: Dict[str, Any],
+    global_vars: Dict[str, Any],
+    depth: int,
+    max_depth: int,
+    budget: list[int],
+) -> list[Dict[str, Any]]:
+    if idx >= len(generators):
+        return [cur_locals]
+    gen = generators[idx]
+    if getattr(gen, "is_async", 0):
+        return []
+    seq = evaluate_ast_node(gen.iter, cur_locals, global_vars, depth + 1, max_depth)
+    if not isinstance(seq, (list, tuple, set, frozenset, dict)):
+        return []
+    items = list(seq.keys()) if isinstance(seq, dict) else list(seq)
+    if len(items) > _MAX_COMPREHENSION_ITERS:
+        return []
+    results: list[Dict[str, Any]] = []
+    for item in items:
+        budget[0] -= 1
+        if budget[0] < 0:
+            return []
+        next_locals = dict(cur_locals)
+        if not _bind_comp_target(gen.target, item, next_locals):
+            return []
+        cond_ok = True
+        for cond in gen.ifs:
+            cv = evaluate_ast_node(cond, next_locals, global_vars, depth + 1, max_depth)
+            if _is_unresolved(cv) or not bool(cv):
+                cond_ok = False
+                break
+        if cond_ok:
+            sub = _iter_comp_bindings(generators, idx + 1, next_locals, global_vars, depth, max_depth, budget)
+            results.extend(sub)
+            if len(results) > _MAX_COMPREHENSION_ITERS:
+                return []
+    return results
+
+
+def _eval_list_comp(
+    node: ast.ListComp,
+    local_vars: Dict[str, Any],
+    global_vars: Dict[str, Any],
+    depth: int,
+    max_depth: int,
+) -> Any:
+    if not node.generators or len(node.generators) > 3:
+        return None
+    budget = [_MAX_COMPREHENSION_ITERS]
+    envs = _iter_comp_bindings(node.generators, 0, dict(local_vars), global_vars, depth, max_depth, budget)
+    if not envs and budget[0] < 0:
+        return None
+    return [evaluate_ast_node(node.elt, env, global_vars, depth + 1, max_depth) for env in envs]
+
+
+def _eval_set_comp(
+    node: ast.SetComp,
+    local_vars: Dict[str, Any],
+    global_vars: Dict[str, Any],
+    depth: int,
+    max_depth: int,
+) -> Any:
+    if not node.generators or len(node.generators) > 3:
+        return None
+    budget = [_MAX_COMPREHENSION_ITERS]
+    envs = _iter_comp_bindings(node.generators, 0, dict(local_vars), global_vars, depth, max_depth, budget)
+    if not envs and budget[0] < 0:
+        return None
+    res: set[Any] = set()
+    for env in envs:
+        val = evaluate_ast_node(node.elt, env, global_vars, depth + 1, max_depth)
+        try:
+            res.add(val)
+        except TypeError:
+            pass
+    return res
+
+
+def _eval_dict_comp(
+    node: ast.DictComp,
+    local_vars: Dict[str, Any],
+    global_vars: Dict[str, Any],
+    depth: int,
+    max_depth: int,
+) -> Any:
+    if not node.generators or len(node.generators) > 3:
+        return None
+    budget = [_MAX_COMPREHENSION_ITERS]
+    envs = _iter_comp_bindings(node.generators, 0, dict(local_vars), global_vars, depth, max_depth, budget)
+    if not envs and budget[0] < 0:
+        return None
+    out: dict[Any, Any] = {}
+    for env in envs:
+        k = evaluate_ast_node(node.key, env, global_vars, depth + 1, max_depth)
+        v = evaluate_ast_node(node.value, env, global_vars, depth + 1, max_depth)
+        k_str = _safe_to_str(k) if k is not None else None
+        if k_str is not None:
+            out[k_str] = v
+    return out
+
+
 NODE_EVALUATORS: Dict[type, Callable[..., Any]] = {
     ast.Constant: _eval_constant,
     ast.UnaryOp: _eval_unary_op,
@@ -522,6 +775,9 @@ NODE_EVALUATORS: Dict[type, Callable[..., Any]] = {
     ast.List: _eval_list,
     ast.Tuple: _eval_tuple,
     ast.Set: _eval_set,
+    ast.ListComp: _eval_list_comp,
+    ast.SetComp: _eval_set_comp,
+    ast.DictComp: _eval_dict_comp,
     ast.Subscript: _eval_subscript,
 }
 
@@ -568,8 +824,30 @@ def extract_module_constants(tree: ast.AST) -> Dict[str, Any]:
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     constants[target.id] = val
+                elif (
+                    isinstance(target, (ast.Tuple, ast.List))
+                    and target.elts
+                    and all(isinstance(elt, ast.Name) for elt in target.elts)
+                    and isinstance(val, (list, tuple))
+                    and len(target.elts) == len(val)
+                ):
+                    for elt, item in zip(target.elts, val):
+                        assert isinstance(elt, ast.Name)
+                        constants[elt.id] = item
         elif isinstance(node, ast.AnnAssign):
             if node.value and isinstance(node.target, ast.Name):
                 val = evaluate_ast_node(node.value, global_vars=constants)
                 constants[node.target.id] = val
+        elif isinstance(node, ast.ClassDef) and any(
+            (getattr(b, "id", None) or getattr(b, "attr", None) or "") in ("Enum", "IntEnum", "StrEnum")
+            for b in node.bases
+        ):
+            enum_fields: Dict[str, Any] = {}
+            for stmt in node.body:
+                if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant):
+                    for target in stmt.targets:
+                        if isinstance(target, ast.Name):
+                            enum_fields[target.id] = _StaticEnumMember(stmt.value.value)
+            if enum_fields:
+                constants[node.name] = _StaticRecord(enum_fields)
     return constants

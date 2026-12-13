@@ -22,10 +22,12 @@ class Button:
     pay: Optional[bool] = None
     line_number: Optional[int] = None
     callback_dynamic: Optional[bool] = None
+    callback_structured_route: bool = False
+    unverified: bool = False
     switch_inline_query_current_chat: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        res: Dict[str, Any] = {
             "text": self.text,
             "callback_data": self.callback_data,
             "url": self.url,
@@ -41,6 +43,9 @@ class Button:
             "style": self.style,
             "line_number": self.line_number,
         }
+        if self.unverified:
+            res["unverified"] = True
+        return res
 
 
 @dataclass
@@ -81,6 +86,9 @@ class MessageNode:
     popup_text: Optional[str] = None
     callback_aliases: Optional[List[str]] = None
     routes: Optional[List[RoutePattern]] = None
+    has_partial_filter: bool = False
+    state_scope: Optional[str] = None
+    handler_id: Optional[str] = None
 
     def route_patterns(self, kind: RouteKind) -> List[RoutePattern]:
         if self.routes is not None:
@@ -120,6 +128,7 @@ class MessageNode:
             "aliases": self.aliases,
             **({"command_aliases": [route.value for route in self.routes if route.kind == "command"]}
                if self.routes is not None else {}),
+            **({"has_partial_filter": True} if self.has_partial_filter else {}),
             "node_type": self.node_type,
             "is_alert": self.is_alert,
             "popup_text": self.popup_text,
