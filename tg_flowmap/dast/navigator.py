@@ -21,6 +21,40 @@ from .timeline_log import ActionLogger
 from .tl_serial import clean
 
 
+_LOADING_HINTS = (
+    "загрузка",
+    "загружаю",
+    "подождите",
+    "минуточку",
+    "секунду",
+    "обработка",
+    "обрабатываю",
+    "loading",
+    "please wait",
+    "processing",
+    "working",
+    "fetching",
+    "⏳",
+    "⌛",
+    "🔄",
+)
+
+
+def _is_ready_interactive_message(msg: object) -> bool:
+    markup = getattr(msg, "reply_markup", None)
+    rows = getattr(markup, "rows", None) if markup is not None else None
+    has_buttons = bool(rows and any(getattr(row, "buttons", None) for row in rows))
+    if not has_buttons:
+        return False
+    raw_text = getattr(msg, "raw_text", None)
+    if not isinstance(raw_text, str):
+        raw_text = getattr(msg, "message", None)
+    if not isinstance(raw_text, str):
+        raw_text = getattr(msg, "text", None)
+    low = (raw_text or "").strip().lower()
+    return not any(hint in low for hint in _LOADING_HINTS)
+
+
 def _is_callback_timeout_error(err: str) -> bool:
     low = err.lower()
     return (
@@ -32,8 +66,9 @@ def _is_callback_timeout_error(err: str) -> bool:
 class EventRouter:
     """Per-bot очередь входящих new/edit событий чата."""
 
-    def __init__(self):
+    def __init__(self, *, adaptive: bool = True):
         self._queue: asyncio.Queue = asyncio.Queue()
+        self.adaptive = adaptive
 
     def feed(self, kind: str, message) -> None:
         self._queue.put_nowait((kind, message))
@@ -45,9 +80,10 @@ class EventRouter:
             except Exception:  # noqa: BLE001
                 break
 
-    async def wait_result(self, timeout: float, stabilization: float):
+    async def wait_result(self, timeout: float, stabilization: float, *, adaptive: bool | None = None):
         """(primary(kind, message) | None, extras). После первичного события
-        ждёт тишины stabilization секунд (собирая доп. сообщения в виде [(kind, msg), ...])."""
+        ждёт тишины stabilization секунд (или сокращённое окно, если пришло готовое меню)."""
+        use_adaptive = self.adaptive if adaptive is None else adaptive
         primary = None
         extras: list = []
         start = time.monotonic()
@@ -63,13 +99,20 @@ class EventRouter:
         if primary is None:
             return None, extras
         hard_deadline = start + timeout * 2
+        latest_msg = primary[1]
         while True:
-            remain = min(stabilization, hard_deadline - time.monotonic())
+            eff_stab = (
+                min(stabilization, max(0.15, stabilization * 0.25))
+                if (use_adaptive and stabilization > 0 and _is_ready_interactive_message(latest_msg))
+                else stabilization
+            )
+            remain = min(eff_stab, hard_deadline - time.monotonic())
             if remain <= 0:
                 break
             try:
                 kind, msg = await asyncio.wait_for(self._queue.get(), timeout=remain)
                 extras.append((kind, msg))
+                latest_msg = msg
             except asyncio.TimeoutError:
                 break  # тишина stabilization секунд — стабилизировалось
         return primary, extras
@@ -159,8 +202,11 @@ class Navigator:
             delivered = True
             if mark_start_ts:
                 self._last_start_ts = time.monotonic()
+            if hasattr(self.router, "adaptive"):
+                self.router.adaptive = getattr(self.cfg, "adaptive_stabilization", True)
             primary, extras = await self.router.wait_result(
-                self.cfg.wait_response_timeout, self.cfg.wait_stabilization,
+                self.cfg.wait_response_timeout,
+                self.cfg.wait_stabilization,
             )
             duration_ms = int((time.monotonic() - t0) * 1000)
             if primary is None:
@@ -224,13 +270,16 @@ class Navigator:
         t0 = time.monotonic()
         cb: CallbackResult | None = None
         err: str | None = None
+        delivered = False
         try:
             await self._through_limiters()
             self.router.drain()
             if button.button_type == "callback" and button.callback_data is not None:
                 cb, err = await self._press_callback(button, message_id)
+                delivered = err is None or _is_callback_timeout_error(err)
             elif button.button_type == "reply" and self.cfg.press_reply_keyboard:
                 await self.client.send_message(self.chat, button.label)
+                delivered = True
             else:
                 await self.logger.finish_action(
                     action_id, self.bot, "blocked",
@@ -240,8 +289,12 @@ class Navigator:
             if err is not None and not _is_callback_timeout_error(err):
                 primary, extras = None, []
             else:
+                if hasattr(self.router, "adaptive"):
+                    self.router.adaptive = getattr(self.cfg, "adaptive_stabilization", True)
                 primary, extras = await self.router.wait_result(
-                    self.cfg.wait_response_timeout, self.cfg.wait_stabilization)
+                    self.cfg.wait_response_timeout,
+                    self.cfg.wait_stabilization,
+                )
             duration_ms = int((time.monotonic() - t0) * 1000)
             if primary is not None:
                 kind, message = primary
@@ -260,12 +313,12 @@ class Navigator:
             return PressOutcome(
                 kind=kind, message=message, callback=cb,
                 duration_ms=duration_ms, extra_messages=extras, error=err,
-                action_id=action_id)
+                action_id=action_id, delivered=delivered)
         except asyncio.CancelledError:
             await self.logger.finish_action(action_id, self.bot, "interrupted", error="cancelled")
             raise
         except Exception as e:  # noqa: BLE001
-            return await self._handle_action_exception(action_id, t0, e)
+            return await self._handle_action_exception(action_id, t0, e, delivered=delivered)
 
     async def _press_callback(
         self, button: ButtonRef, message_id: int,

@@ -412,3 +412,53 @@ def test_press_button_skips_wait_result_on_floodwait_and_rpc_error_but_waits_on_
     finally:
         writer.close()
         state.close()
+
+
+def test_event_router_adaptive_stabilization_fast_exit_vs_loading_stub():
+    import time
+    from conftest import FakeMessage, inline_markup
+
+    async def scenario():
+        router = EventRouter()
+
+        # 1. Ready interactive message (buttons + non-loading text) exits early (~0.15-0.25s instead of 0.8s)
+        ready_msg = FakeMessage(1, "Главное меню", reply_markup=inline_markup([[("Каталог", b"cat")]]))
+        router.feed("new", ready_msg)
+        t0 = time.monotonic()
+        primary, extras = await router.wait_result(2.0, 0.8, adaptive=True)
+        elapsed_ready = time.monotonic() - t0
+        assert primary == ("new", ready_msg)
+        assert extras == []
+        assert elapsed_ready < 0.45
+
+        # 2. Loading placeholder holds full stabilization window and captures delayed menu
+        loading_msg = FakeMessage(2, "⏳ Загрузка каталога...", reply_markup=inline_markup([[("Отмена", b"c")]]))
+        actual_menu = FakeMessage(3, "Каталог", reply_markup=inline_markup([[("Товар", b"p1")]]))
+        router.feed("new", loading_msg)
+
+        async def push_delayed():
+            await asyncio.sleep(0.28)
+            router.feed("new", actual_menu)
+
+        feeder = asyncio.create_task(push_delayed())
+        primary2, extras2 = await router.wait_result(2.0, 0.5, adaptive=True)
+        await feeder
+        assert primary2 == ("new", loading_msg)
+        assert extras2 == [("new", actual_menu)]
+
+        # 3. Buttonless text holds full stabilization window too
+        bare_msg = FakeMessage(4, "Готово", reply_markup=None)
+        followup = FakeMessage(5, "Выберите раздел:", reply_markup=inline_markup([[("Ок", b"ok")]]))
+        router.feed("new", bare_msg)
+
+        async def push_bare_followup():
+            await asyncio.sleep(0.28)
+            router.feed("new", followup)
+
+        feeder_real = asyncio.create_task(push_bare_followup())
+        primary3, extras3 = await router.wait_result(2.0, 0.5, adaptive=True)
+        await feeder_real
+        assert primary3 == ("new", bare_msg)
+        assert extras3 == [("new", followup)]
+
+    asyncio.run(scenario())

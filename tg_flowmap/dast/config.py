@@ -51,6 +51,34 @@ DEFAULT_SAFE_NAV_WORDS = [
     "language", "язык", "about", "о нас", "отзывы", "reviews", "rules", "правила",
 ]
 
+SPEED_PROFILES: dict[str, dict[str, float]] = {
+    "safe": {
+        "delay_min": 2.0,
+        "delay_max": 5.0,
+        "wait_stabilization": 3.0,
+        "wait_response_timeout": 15.0,
+        "start_cooldown": 20.0,
+        "global_min_interval": 1.0,
+    },
+    "balanced": {
+        "delay_min": 0.3,
+        "delay_max": 0.7,
+        "wait_stabilization": 0.9,
+        "wait_response_timeout": 15.0,
+        "start_cooldown": 6.0,
+        "global_min_interval": 1.0,
+    },
+    "fast": {
+        "delay_min": 0.1,
+        "delay_max": 0.2,
+        "wait_stabilization": 0.9,
+        "wait_response_timeout": 10.0,
+        "start_cooldown": 5.0,
+        "global_min_interval": 1.0,
+    },
+}
+_BALANCED_TIMING = SPEED_PROFILES["balanced"]
+
 
 @dataclass
 class Config:
@@ -59,18 +87,20 @@ class Config:
     session_name: str = "market_research"
     bots: list[str] = field(default_factory=list)
     language: str = "ru"
-    delay_min: float = 2.0
-    delay_max: float = 5.0
+    speed_profile: str = "balanced"               # "safe" | "balanced" | "fast"
+    adaptive_stabilization: bool = True
+    delay_min: float = _BALANCED_TIMING["delay_min"]
+    delay_max: float = _BALANCED_TIMING["delay_max"]
     max_depth: int = 8
     max_actions_per_bot: int = 300
     max_parallel_bots: int = 1
-    wait_response_timeout: float = 15.0
-    wait_stabilization: float = 3.0
-    start_cooldown: float = 20.0
+    wait_response_timeout: float = _BALANCED_TIMING["wait_response_timeout"]
+    wait_stabilization: float = _BALANCED_TIMING["wait_stabilization"]
+    start_cooldown: float = _BALANCED_TIMING["start_cooldown"]
     max_restarts_per_bot: int = 15
     max_consecutive_errors: int = 10
     max_same_screen_visits: int = 5
-    global_min_interval: float = 1.0
+    global_min_interval: float = _BALANCED_TIMING["global_min_interval"]
     press_reply_keyboard: bool = True
     download_media: bool = True
     media_max_size_mb: float = 25.0
@@ -94,10 +124,7 @@ class Config:
     root: Path = field(default_factory=Path.cwd, repr=False, compare=False)
     custom_output_dir: Path | None = field(default=None, repr=False, compare=False)
 
-    def __post_init__(self) -> None:
-        self.root = Path(self.root)
-        if self.custom_output_dir is not None:
-            self.custom_output_dir = Path(self.custom_output_dir)
+    def _clamp_runtime_bounds(self) -> None:
         # max_parallel_bots: default 1, максимум 2 (вручную)
         self.max_parallel_bots = min(2, max(1, int(self.max_parallel_bots)))
         self.max_depth = max(1, int(self.max_depth))
@@ -115,6 +142,29 @@ class Config:
         self.progress_interval_seconds = max(0.5, float(self.progress_interval_seconds))
         self.telethon_log_max_mb = max(0.5, float(self.telethon_log_max_mb))
         self.telethon_log_backups = max(1, int(self.telethon_log_backups))
+
+    def apply_speed_profile(self, profile: str) -> None:
+        raw_profile = (str(profile) if profile else "balanced").strip().lower()
+        norm_profile = raw_profile if raw_profile in SPEED_PROFILES else "balanced"
+        self.speed_profile = norm_profile
+        preset = SPEED_PROFILES[norm_profile]
+        for key, value in preset.items():
+            setattr(self, key, float(value))
+        self._clamp_runtime_bounds()
+
+    def __post_init__(self) -> None:
+        self.root = Path(self.root)
+        if self.custom_output_dir is not None:
+            self.custom_output_dir = Path(self.custom_output_dir)
+        self.adaptive_stabilization = bool(self.adaptive_stabilization)
+        raw_profile = (str(self.speed_profile) if self.speed_profile else "balanced").strip().lower()
+        self.speed_profile = raw_profile if raw_profile in SPEED_PROFILES else "balanced"
+        if self.speed_profile != "balanced" and all(
+            getattr(self, key) == _BALANCED_TIMING[key] for key in _BALANCED_TIMING
+        ):
+            for key, value in SPEED_PROFILES[self.speed_profile].items():
+                setattr(self, key, float(value))
+        self._clamp_runtime_bounds()
         self.bots = _clean_bots(self.bots)
 
         # Мягкая миграция и нормализация navigation_mode: "graph" (default) и "legacy"
@@ -241,10 +291,17 @@ def load_config(path: Path | str | None = None) -> Config:
         raise ValueError("Конфиг должен быть JSON-объектом")
     known = {f.name for f in fields(Config)}
     nullable_fields = {"custom_output_dir"}
-    payload = {
+    payload: dict = {}
+    raw_profile = data.get("speed_profile")
+    if isinstance(raw_profile, str):
+        norm_profile = raw_profile.strip().lower()
+        if norm_profile in SPEED_PROFILES:
+            payload.update(SPEED_PROFILES[norm_profile])
+            payload["speed_profile"] = norm_profile
+    payload.update({
         k: v for k, v in data.items()
         if k in known and (v is not None or k in nullable_fields)
-    }
+    })
     cfg = Config(**payload)
     cfg.root = path.parent
     return cfg
