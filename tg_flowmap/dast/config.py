@@ -28,7 +28,7 @@ DEFAULT_CHECKOUT_WORDS = [
     "подтверждение заказа", "confirm order", "реквизиты", "пополнение баланса", "счёт на оплату",
 ]
 
-DEFAULT_PRICE_REGEX = r"(?i)([$€£₽]\s?\d|\d+([.,]\d+)?\s?(USD|EUR|RUB|руб|₽|\$|uah|тенге))"
+DEFAULT_PRICE_REGEX = r"(?i)([$€£₽]\s?\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s?(USD|EUR|RUB|руб|₽|\$|uah|тенге))"
 
 DEFAULT_BACK_WORDS = ["back", "назад", "⬅", "◀", "←"]
 

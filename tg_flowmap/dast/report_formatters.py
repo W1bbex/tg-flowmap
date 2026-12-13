@@ -100,8 +100,6 @@ def render_tree(screens: list[dict], transitions: list[dict], routes: list[dict]
         roots = [screens_by_id[sid] for sid in dict.fromkeys(root_sids) if sid in screens_by_id]
     else:
         roots = [s for s in screens if s["depth_min"] == 0]
-    if not roots and screens:
-        roots = [screens[0]]
 
     lines: list[str] = []
     expanded: set[str] = set()
@@ -134,7 +132,8 @@ def render_tree(screens: list[dict], transitions: list[dict], routes: list[dict]
 
     isolated = [s for s in screens if s["screen_id"] not in expanded]
     if isolated:
-        lines.append("")
+        if lines:
+            lines.append("")
         lines.append("Несвязанные экраны (не достигнуты от корней):")
         for s in isolated:
             lines.append(f"  - {s['screen_id']} (depth {s['depth_min']})")
@@ -230,11 +229,17 @@ def _format_screen_section(
         lines.append("**requires_input:** бот запросил ввод текста")
     if premium_emojis:
         lines.append(f"**Premium emoji:** {', '.join(sorted(premium_emojis))}")
+    if text and len(text) > 4000:
+        text_header = f"**Текст сообщения (последняя версия, усечено до 4000 из {len(text)} симв., полный текст в messages.json):**"
+        text_body = text[:4000] + "\n… [усечено]"
+    else:
+        text_header = "**Текст сообщения (последняя версия, без изменений):**"
+        text_body = text or "(пусто)"
     lines.extend([
         "",
-        "**Текст сообщения (последняя версия, без изменений):**",
+        text_header,
         "",
-        *_md_fenced_block(text[:4000] if text else "(пусто)"),
+        *_md_fenced_block(text_body),
     ])
     if buttons:
         lines.extend([

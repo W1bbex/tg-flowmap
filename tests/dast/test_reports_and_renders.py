@@ -844,6 +844,16 @@ def _make_capture(msg_id: int, raw_text: str, *, version: int = 1, event_type: s
     )
 
 
+def test_markdown_captures_full_currency_prefixed_price(cfg, state):
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "s0", "fp0", 0, "Price $123.45 and 500 ₽", False)
+    state.insert_message(_make_capture(10, "Price $123.45 and 500 ₽"), "s0")
+    outputs = generate_reports(cfg, state, BOT)
+    report = outputs["report"].read_text(encoding="utf-8")
+
+    assert "**Цена:** $123.45, 500 ₽" in report
+
+
 def test_crawl_meta_captures_error_column_and_svg_mmd_show_depth_notice(cfg, state):
     state.register_bot(BOT)
     state.set_bot_status(BOT, "error", "test-local-error")
@@ -853,3 +863,16 @@ def test_crawl_meta_captures_error_column_and_svg_mmd_show_depth_notice(cfg, sta
     outputs = generate_reports(cfg, state, BOT)
     for key in ("report", "map_html", "map_svg", "map_mmd"):
         assert "достигнут предел глубины" in outputs[key].read_text(encoding="utf-8")
+
+
+def test_render_tree_and_report_mark_unlinked_and_truncated_text(cfg, state):
+    long_text = "A" * 4040 + "TAIL_MARKER"
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "only_new", "fp1", 2, "Unlinked", False)
+    state.insert_message(_make_capture(20, long_text), "only_new")
+    report = generate_reports(cfg, state, BOT)["report"].read_text(encoding="utf-8")
+
+    assert "only_new (/start)" not in report
+    assert "Несвязанные экраны" in report and "only_new" in report
+    assert "маршрут не найден" in report
+    assert "4051" in report and "messages.json" in report and "… [усечено]" in report
