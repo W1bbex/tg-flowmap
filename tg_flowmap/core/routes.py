@@ -16,6 +16,8 @@ class RoutePattern:
     match: MatchKind = "exact"
     normalization: Normalization = ()
     constraints: tuple[RoutePattern, ...] = ()
+    regex_flags: int = 0
+    match_from_start: bool = False
 
     @property
     def label(self) -> str:
@@ -29,6 +31,8 @@ class RoutePattern:
         for method, argument in self.normalization:
             if method == "lower":
                 value = value.lower()
+            elif method == "upper":
+                value = value.upper()
             elif method == "casefold":
                 value = value.casefold()
             elif method == "capitalize":
@@ -50,7 +54,9 @@ class RoutePattern:
             if not self.value or len(self.value) > 256:
                 return False
             try:
-                return re.search(self.value, value) is not None
+                compiled = re.compile(self.value, self.regex_flags)
+                matched = compiled.match(value) if self.match_from_start else compiled.search(value)
+                return matched is not None
             except re.error:
                 return False
         return value == self.value
@@ -88,4 +94,12 @@ def intersect_routes(left: RoutePattern, right: RoutePattern) -> RoutePattern | 
         if not left.value.startswith(right.value) and not right.value.startswith(left.value):
             return None
     constraints = tuple(dict.fromkeys((*left.constraints, right)))
-    return RoutePattern(left.kind, left.value, left.match, left.normalization, constraints=constraints)
+    return RoutePattern(
+        left.kind,
+        left.value,
+        left.match,
+        left.normalization,
+        constraints=constraints,
+        regex_flags=left.regex_flags,
+        match_from_start=left.match_from_start,
+    )

@@ -581,3 +581,24 @@ async def open_menu(m):
         e.from_node_id == "cmd:/start" and e.button_text == "Main menu" and e.to_node_id == "txt:Main menu"
         for e in bot_map.edges
     )
+
+
+def test_text_startswith_slash_does_not_create_empty_command_node(tmp_path: Path):
+    source = tmp_path / "weather_like.py"
+    source.write_text(
+        '''
+async def on_message(message):
+    text = message.text
+    if text.startswith("/"):
+        if text == "/start":
+            await message.answer("Start")
+        elif text == "/weather":
+            await message.answer("Weather")
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(source)
+    assert "cmd:/" not in parser.nodes
+    assert "cmd:/start" in parser.nodes
+    assert "cmd:/weather" in parser.nodes

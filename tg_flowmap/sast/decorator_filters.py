@@ -43,28 +43,39 @@ def _is_classvar_annotation(annotation: ast.AST) -> bool:
 
 
 def extract_callback_factory_fields(tree: ast.AST) -> dict[str, tuple[str, ...]]:
-    """Collects declared field names for `class Name(CallbackData, ...)` factories."""
+    """Collects declared and inherited field names for `class Name(CallbackData, ...)` factories."""
     fields_map: dict[str, tuple[str, ...]] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ClassDef):
-            continue
-        base_names = {
-            (getattr(base, "id", None) or getattr(base, "attr", None) or "")
-            for base in node.bases
-        }
-        if "CallbackData" not in base_names and not any(b in fields_map for b in base_names):
-            continue
-        field_names: list[str] = []
-        for stmt in node.body:
-            if (
-                isinstance(stmt, ast.AnnAssign)
-                and isinstance(stmt.target, ast.Name)
-                and not stmt.target.id.startswith("_")
-                and not _is_classvar_annotation(stmt.annotation)
-            ):
-                field_names.append(stmt.target.id)
-        if field_names:
-            fields_map[node.name] = tuple(field_names)
+    class_nodes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
+    for _ in range(max(1, len(class_nodes))):
+        changed = False
+        for node in class_nodes:
+            base_names = [
+                (getattr(base, "id", None) or getattr(base, "attr", None) or "")
+                for base in node.bases
+            ]
+            if "CallbackData" not in base_names and not any(b in fields_map for b in base_names):
+                continue
+            own_fields: list[str] = [
+                stmt.target.id
+                for stmt in node.body
+                if (
+                    isinstance(stmt, ast.AnnAssign)
+                    and isinstance(stmt.target, ast.Name)
+                    and not stmt.target.id.startswith("_")
+                    and not _is_classvar_annotation(stmt.annotation)
+                )
+            ]
+            inherited: list[str] = []
+            for b_name in base_names:
+                for bf in fields_map.get(b_name, ()):
+                    if bf not in inherited and bf not in own_fields:
+                        inherited.append(bf)
+            combined = tuple([*inherited, *own_fields])
+            if combined and fields_map.get(node.name) != combined:
+                fields_map[node.name] = combined
+                changed = True
+        if not changed:
+            break
     return fields_map
 
 
@@ -74,44 +85,110 @@ def callback_is_dynamic(value: str, known: bool | None) -> bool:
     return re.search(r"\$[A-Za-z_][A-Za-z0-9_]*", value) is not None
 
 
+def _regexp_mode_from_start(call: ast.Call, active_constants: dict[str, Any]) -> bool:
+    for kw in call.keywords:
+        if kw.arg == "mode":
+            modes = _iter_eval_strings(kw.value, active_constants)
+            if modes:
+                return modes[0].lower() != "search"
+    return True
+
+
+def _regexp_specs_from_node(expr: ast.AST, active_constants: dict[str, Any]) -> list[tuple[str, int]]:
+    out: list[tuple[str, int]] = []
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "compile" and expr.args:
+        flags_expr = expr.args[1] if len(expr.args) >= 2 else next((kw.value for kw in expr.keywords if kw.arg == "flags"), None)
+        flags_val, _ = _eval_re_flags(flags_expr)
+        for pat in _iter_eval_strings(expr.args[0], active_constants):
+            out.append((pat, flags_val))
+        return out
+    for pat in _iter_eval_strings(expr, active_constants):
+        out.append((pat, 0))
+    return out
+
+
+def _eval_re_flags(expr: Optional[ast.AST]) -> tuple[int, bool]:
+    if expr is None:
+        return 0, True
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
+        return int(expr.value), True
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+        lf, lok = _eval_re_flags(expr.left)
+        rf, rok = _eval_re_flags(expr.right)
+        return lf | rf, lok and rok
+    name = ""
+    if isinstance(expr, ast.Attribute) and getattr(expr.func if hasattr(expr, "func") else expr.value, "id", None) == "re":
+        name = expr.attr
+    elif isinstance(expr, ast.Name):
+        name = expr.id
+    flag_map = {
+        "I": int(re.IGNORECASE),
+        "IGNORECASE": int(re.IGNORECASE),
+        "M": int(re.MULTILINE),
+        "MULTILINE": int(re.MULTILINE),
+        "S": int(re.DOTALL),
+        "DOTALL": int(re.DOTALL),
+        "A": int(re.ASCII),
+        "ASCII": int(re.ASCII),
+    }
+    if name in flag_map:
+        return flag_map[name], True
+    return 0, False
+
+
 def callback_matches_route(value: str, route: RoutePattern, dynamic: bool) -> bool:
     if route.matches(value):
         return True
     if not dynamic:
         return False
     if route.match == "regex" and not route.normalization:
-        return match_callback_regex(value, route.value)
+        if not match_callback_regex(
+            value,
+            route.value,
+            regex_flags=route.regex_flags,
+            match_from_start=route.match_from_start,
+        ):
+            return False
+        return all(callback_matches_route(value, c, dynamic) for c in route.constraints)
     for example in ("1", "abc", "2026-01-01"):
         if route.matches(_DYNAMIC_CB_PLACEHOLDER_RE.sub(example, value)):
             return True
     return False
 
 
-def match_callback_regex(cb: str, raw_regex: str) -> bool:
+def match_callback_regex(
+    cb: str,
+    raw_regex: str,
+    *,
+    regex_flags: int = 0,
+    match_from_start: bool = False,
+) -> bool:
     """Matches concrete or dynamic `$var`/`*` callback patterns against a callback regex."""
     if not cb or not raw_regex or len(raw_regex) > 256:
         return False
     try:
-        compiled = re.compile(raw_regex)
+        compiled = re.compile(raw_regex, regex_flags)
     except re.error:
         return False
+    def _matches(text: str) -> bool:
+        return (compiled.match(text) if match_from_start else compiled.search(text)) is not None
     if "$" not in cb and "*" not in cb:
-        return compiled.search(cb) is not None
+        return _matches(cb)
     if not _DYNAMIC_CB_PLACEHOLDER_RE.sub("", cb).strip(":_-"):
         return False
     matches = list(_DYNAMIC_CB_PLACEHOLDER_RE.finditer(cb))
-    samples = ("1", "abc", "2026-01-01")
+    samples = ("1", "abc", "2026-01-01", "r", "s", "p", "y", "n")
     if len(matches) == 2:
         m1, m2 = matches
         for v1 in samples:
             for v2 in samples:
                 candidate = cb[:m1.start()] + v1 + cb[m1.end():m2.start()] + v2 + cb[m2.end():]
-                if compiled.search(candidate) is not None:
+                if _matches(candidate):
                     return True
         return False
-    for sample in ("1", "123", "abc", "2026-01-01", "x_1"):
+    for sample in ("1", "123", "abc", "2026-01-01", "x_1", "r", "s", "p", "y", "n"):
         candidate = _DYNAMIC_CB_PLACEHOLDER_RE.sub(sample, cb)
-        if compiled.search(candidate) is not None:
+        if _matches(candidate):
             return True
     return False
 _TEXT_VAR_NAMES = (
@@ -129,9 +206,9 @@ _TEXT_VAR_NAMES = (
 
 
 def _unwrap_operand(node: ast.AST) -> ast.AST:
-    """Unwraps string normalization calls (.lower(), .strip(), .casefold(), etc.)."""
+    """Unwraps string normalization calls (.lower(), .upper(), .strip(), .casefold(), etc.)."""
     while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        if node.func.attr in ("lower", "strip", "lstrip", "rstrip", "casefold", "capitalize"):
+        if node.func.attr in ("lower", "upper", "strip", "lstrip", "rstrip", "casefold", "capitalize"):
             node = node.func.value
         else:
             break
@@ -167,7 +244,7 @@ def _normalization(node: ast.AST) -> Normalization:
             if not isinstance(raw, ast.Constant) or not isinstance(raw.value, str):
                 break
             argument = raw.value
-        elif operand.args or method not in ("lower", "casefold", "capitalize", "strip", "lstrip", "rstrip"):
+        elif operand.args or method not in ("lower", "upper", "casefold", "capitalize", "strip", "lstrip", "rstrip"):
             break
         if operand.keywords:
             break
@@ -180,7 +257,11 @@ def _operand_pattern(operand: ast.AST, value: str, mode: MatchKind) -> RoutePatt
     source = classify_operand_source(operand)
     if source is None:
         return None
-    kind: RouteKind = "callback" if source == "callback" else ("command" if value.startswith("/") else "text")
+    if source != "callback" and value.startswith("/"):
+        if not value.lstrip("/"):
+            return None
+        return RoutePattern("command", value, mode, _normalization(operand))
+    kind: RouteKind = "callback" if source == "callback" else "text"
     return RoutePattern(kind, value, mode, _normalization(operand))
 
 
@@ -275,6 +356,7 @@ def _expr_has_inversion(expr: ast.AST) -> bool:
 class CallbackRouteSpec:
     route: RoutePattern
     extra_aliases: tuple[str, ...] = ()
+    has_unknown_alternative: bool = False
 
     @property
     def pattern(self) -> str:
@@ -286,7 +368,8 @@ def _dedupe_callback_specs(specs: List[CallbackRouteSpec]) -> List[CallbackRoute
     for spec in specs:
         existing = by_route.get(spec.route)
         aliases = (*existing.extra_aliases, *spec.extra_aliases) if existing else spec.extra_aliases
-        by_route[spec.route] = CallbackRouteSpec(spec.route, tuple(dict.fromkeys(aliases)))
+        has_unknown = (existing.has_unknown_alternative if existing else False) or spec.has_unknown_alternative
+        by_route[spec.route] = CallbackRouteSpec(spec.route, tuple(dict.fromkeys(aliases)), has_unknown)
     return list(by_route.values())
 
 
@@ -300,7 +383,8 @@ def _intersect_callback_specs(
             route = intersect_routes(spec_a.route, spec_b.route)
             if route is not None:
                 aliases = tuple(a for a in spec_a.extra_aliases if a in spec_b.extra_aliases)
-                matched.append(CallbackRouteSpec(route, aliases))
+                has_unknown = spec_a.has_unknown_alternative or spec_b.has_unknown_alternative
+                matched.append(CallbackRouteSpec(route, aliases, has_unknown))
     return _dedupe_callback_specs(matched)
 
 
@@ -368,10 +452,12 @@ def _eval_callback_factory_filter(
     prefix = (callback_prefixes or {}).get(factory_name, factory_name)
     fields = (callback_fields or {}).get(factory_name)
     actions: Optional[List[str]] = None
+    action_field_name: Optional[str] = None
     for kw in node.keywords:
         if kw.arg in ("action", "act", "type"):
             vals = _iter_eval_strings(kw.value, active_constants)
             if vals:
+                action_field_name = kw.arg
                 actions = list(dict.fromkeys(vals)) if actions is None else [a for a in actions if a in vals]
                 if not actions:
                     return []
@@ -379,6 +465,12 @@ def _eval_callback_factory_filter(
         sub = _eval_action_filter_expr(arg, active_constants)
         if sub is None:
             continue
+        if action_field_name is None:
+            # Determine which action-like field is compared in arg
+            for cand_node in ast.walk(arg):
+                if isinstance(cand_node, ast.Attribute) and cand_node.attr in ("action", "act", "type"):
+                    action_field_name = cand_node.attr
+                    break
         actions = list(dict.fromkeys(sub)) if actions is None else [a for a in actions if a in sub]
         if not actions:
             return []
@@ -387,6 +479,15 @@ def _eval_callback_factory_filter(
             aliases = tuple(dict.fromkeys((prefix, f"{factory_name}:*", factory_name)))
             return [CallbackRouteSpec(RoutePattern("callback", f"{prefix}:", "prefix"), aliases)]
         return [CallbackRouteSpec(RoutePattern("callback", f"{factory_name}:", "prefix"), (factory_name,))]
+    if fields and action_field_name and action_field_name in fields:
+        action_idx = fields.index(action_field_name)
+        if action_idx > 0:
+            specs: List[CallbackRouteSpec] = []
+            for act in actions:
+                regex = rf"^{re.escape(prefix)}:(?:[^:]*:){{{action_idx}}}{re.escape(act)}(?::|$)"
+                aliases = (f"{factory_name}:{act}:*",) if prefix != factory_name else ()
+                specs.append(CallbackRouteSpec(RoutePattern("callback", regex, "regex"), aliases))
+            return specs
     has_trailing_fields = bool(fields and len(fields) > 1 and fields[0] in ("action", "act", "type"))
     if has_trailing_fields:
         if prefix != factory_name:
@@ -471,10 +572,20 @@ def _eval_callback_filter_expr(
                 pattern_nodes = list(expr.args[:1])
                 if not pattern_nodes:
                     pattern_nodes = [kw.value for kw in expr.keywords if kw.arg == "pattern"]
+                from_start = _regexp_mode_from_start(expr, active_constants)
                 specs = [
-                    CallbackRouteSpec(RoutePattern("callback", item, "regex", _normalization(expr.func.value)))
+                    CallbackRouteSpec(
+                        RoutePattern(
+                            "callback",
+                            item,
+                            "regex",
+                            _normalization(expr.func.value),
+                            regex_flags=rflags,
+                            match_from_start=from_start,
+                        )
+                    )
                     for p_node in pattern_nodes
-                    for item in _iter_eval_strings(p_node, active_constants)
+                    for item, rflags in _regexp_specs_from_node(p_node, active_constants)
                 ]
                 return _dedupe_callback_specs(specs) if specs else None
             if attr == "filter":
@@ -516,6 +627,7 @@ def _combine_callback_exprs(
     callback_fields: Optional[dict[str, tuple[str, ...]]] = None,
 ) -> Optional[List[CallbackRouteSpec]]:
     acc: Optional[List[CallbackRouteSpec]] = None
+    had_unknown = False
     for sub_node in nodes:
         sub = _eval_callback_filter_expr(
             sub_node,
@@ -533,8 +645,16 @@ def _combine_callback_exprs(
                 return []
         else:
             if sub is None:
-                return None
+                had_unknown = True
+                continue
+            if not sub:
+                continue
             acc = _dedupe_callback_specs([*(acc or []), *sub])
+    if not is_and and acc is not None and had_unknown:
+        acc = [
+            CallbackRouteSpec(spec.route, spec.extra_aliases, has_unknown_alternative=True)
+            for spec in acc
+        ]
     return acc
 
 
@@ -571,9 +691,24 @@ def extract_callback_decorator_specs_ast(
     """Extracts callback route specs from a decorator AST node."""
     if isinstance(dec, ast.Call):
         filter_nodes: List[ast.AST] = list(dec.args)
+        kw_specs: List[CallbackRouteSpec] = []
         for kw in dec.keywords:
             if kw.arg in ("func", "filter", "filters"):
                 filter_nodes.append(kw.value)
+            elif kw.arg in ("text", "text_startswith", "text_endswith", "text_contains", "regexp"):
+                match_kind: MatchKind = (
+                    "prefix"
+                    if kw.arg == "text_startswith"
+                    else "suffix"
+                    if kw.arg == "text_endswith"
+                    else "contains"
+                    if kw.arg == "text_contains"
+                    else "regex"
+                    if kw.arg == "regexp"
+                    else "exact"
+                )
+                for pat in _iter_eval_strings(kw.value, active_constants):
+                    kw_specs.append(CallbackRouteSpec(RoutePattern("callback", pat, match_kind)))
         if filter_nodes:
             evaluated = _combine_callback_exprs(
                 filter_nodes,
@@ -583,7 +718,11 @@ def extract_callback_decorator_specs_ast(
                 callback_fields=callback_fields,
             )
             if evaluated is not None:
+                if kw_specs:
+                    return _dedupe_callback_specs([*evaluated, *kw_specs])
                 return evaluated
+        if kw_specs:
+            return _dedupe_callback_specs(kw_specs)
     else:
         evaluated = _eval_callback_filter_expr(
             dec,
@@ -615,17 +754,18 @@ class CommandRouteSpec:
     pattern: str
     kind: str
     route: RoutePattern
+    has_unknown_alternative: bool = False
 
 
 def _dedupe_command_specs(specs: Sequence[CommandRouteSpec]) -> List[CommandRouteSpec]:
-    out: List[CommandRouteSpec] = []
-    seen: set[Tuple[str, str, RoutePattern]] = set()
+    by_key: dict[Tuple[str, str, RoutePattern], CommandRouteSpec] = {}
     for spec in specs:
         key = (spec.pattern, spec.kind, spec.route)
-        if spec.pattern and key not in seen:
-            seen.add(key)
-            out.append(spec)
-    return out
+        if spec.pattern:
+            existing = by_key.get(key)
+            has_unknown = (existing.has_unknown_alternative if existing else False) or spec.has_unknown_alternative
+            by_key[key] = CommandRouteSpec(spec.pattern, spec.kind, spec.route, has_unknown)
+    return list(by_key.values())
 
 
 def _intersect_command_specs(
@@ -635,6 +775,7 @@ def _intersect_command_specs(
     matched: List[CommandRouteSpec] = []
     for spec_a in left:
         for spec_b in right:
+            has_unknown = spec_a.has_unknown_alternative or spec_b.has_unknown_alternative
             route = intersect_routes(spec_a.route, spec_b.route)
             if route is not None:
                 if spec_a.kind == "command" or spec_b.kind == "command":
@@ -643,12 +784,12 @@ def _intersect_command_specs(
                 else:
                     pat = route.label
                     kind = "text" if route.match == "exact" else "text_pattern"
-                matched.append(CommandRouteSpec(pat, kind, route))
+                matched.append(CommandRouteSpec(pat, kind, route, has_unknown))
                 continue
             if spec_a.kind == "text_pattern" and spec_b.kind == "text" and spec_a.route.matches(spec_b.pattern):
-                matched.append(spec_b)
+                matched.append(CommandRouteSpec(spec_b.pattern, spec_b.kind, spec_b.route, has_unknown))
             elif spec_b.kind == "text_pattern" and spec_a.kind == "text" and spec_b.route.matches(spec_a.pattern):
-                matched.append(spec_a)
+                matched.append(CommandRouteSpec(spec_a.pattern, spec_a.kind, spec_a.route, has_unknown))
     return _dedupe_command_specs(matched)
 
 
@@ -657,6 +798,8 @@ def _eval_command_call_specs(
 ) -> Optional[List[CommandRouteSpec]]:
     call_name = getattr(node.func, "attr", None) or getattr(node.func, "id", "") or ""
     call_low = call_name.lower()
+    if call_low == "as_" and isinstance(node.func, ast.Attribute):
+        return _eval_command_filter_specs(node.func.value, active_constants)
     if call_low in ("and_f", "all_"):
         return _combine_command_specs(node.args, is_and=True, active_constants=active_constants)
     if call_low in ("or_f", "any_"):
@@ -669,21 +812,30 @@ def _eval_command_call_specs(
         specs.append(CommandRouteSpec("start", "command", RoutePattern("command", "/start")))
     elif call_name == "Command":
         for arg in node.args:
-            for cmd in _iter_eval_strings(arg, active_constants):
+            eval_arg = arg.value if isinstance(arg, ast.Starred) else arg
+            if isinstance(eval_arg, ast.Call) and (getattr(eval_arg.func, "attr", None) or getattr(eval_arg.func, "id", "")) == "compile" and eval_arg.args:
+                for pat in _iter_eval_strings(eval_arg.args[0], active_constants):
+                    clean_pat = pat if pat.startswith("/") else f"/{pat.lstrip('^')}"
+                    specs.append(CommandRouteSpec(f"re:{pat}", "command", RoutePattern("command", clean_pat, "regex")))
+                continue
+            for cmd in _iter_eval_strings(eval_arg, active_constants):
                 clean = cmd.lstrip("/")
-                specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}")))
+                if clean:
+                    specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}")))
         for kw in node.keywords:
             if kw.arg == "commands":
                 for cmd in _iter_eval_strings(kw.value, active_constants):
                     clean = cmd.lstrip("/")
-                    specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}")))
+                    if clean:
+                        specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}")))
     elif call_name == "in_" and isinstance(node.func, ast.Attribute) and node.args:
         if classify_operand_source(node.func.value) == "command":
             norm = _normalization(node.func.value)
             for item in _iter_eval_strings(node.args[0], active_constants):
                 if item.startswith("/"):
                     clean = item.lstrip("/")
-                    specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}", normalization=norm)))
+                    if clean:
+                        specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}", normalization=norm)))
                 else:
                     specs.append(CommandRouteSpec(item, "text", RoutePattern("text", item, normalization=norm)))
     elif (
@@ -698,6 +850,12 @@ def _eval_command_call_specs(
         if not pattern_nodes and call_name == "regexp":
             pattern_nodes = [kw.value for kw in node.keywords if kw.arg == "pattern"]
         for p_node in pattern_nodes:
+            if call_name == "regexp":
+                from_start = _regexp_mode_from_start(node, active_constants)
+                for item, rflags in _regexp_specs_from_node(p_node, active_constants):
+                    route = RoutePattern("text", item, "regex", norm, regex_flags=rflags, match_from_start=from_start)
+                    specs.append(CommandRouteSpec(f"re:{item}", "text_pattern", route))
+                continue
             for item in _iter_eval_strings(p_node, active_constants):
                 if call_name == "startswith":
                     route = RoutePattern("text", item, "prefix", norm)
@@ -708,15 +866,13 @@ def _eval_command_call_specs(
                 elif call_name == "contains":
                     route = RoutePattern("text", item, "contains", norm)
                     specs.append(CommandRouteSpec(f"*{item}*", "text_pattern", route))
-                elif call_name == "regexp":
-                    route = RoutePattern("text", item, "regex", norm)
-                    specs.append(CommandRouteSpec(f"re:{item}", "text_pattern", route))
     else:
         for kw in node.keywords:
             if kw.arg == "commands":
                 for cmd in _iter_eval_strings(kw.value, active_constants):
                     clean = cmd.lstrip("/")
-                    specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}")))
+                    if clean:
+                        specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}")))
     deduped = _dedupe_command_specs(specs)
     return deduped if deduped else None
 
@@ -758,6 +914,7 @@ def _combine_command_specs(
     active_constants: dict[str, Any],
 ) -> Optional[List[CommandRouteSpec]]:
     acc: Optional[List[CommandRouteSpec]] = None
+    had_unknown = False
     for sub_node in nodes:
         sub = _eval_command_filter_specs(sub_node, active_constants)
         if is_and:
@@ -770,9 +927,28 @@ def _combine_command_specs(
                 return []
         else:
             if sub is None:
-                return None
+                had_unknown = True
+                continue
+            if not sub:
+                continue
             acc = _dedupe_command_specs([*(acc or []), *sub])
+    if not is_and and acc is not None and had_unknown:
+        acc = [
+            CommandRouteSpec(spec.pattern, spec.kind, spec.route, has_unknown_alternative=True)
+            for spec in acc
+        ]
     return acc
+
+
+def _decorator_has_command_or_text_filter(dec: ast.AST) -> bool:
+    for node in ast.walk(dec):
+        if isinstance(node, ast.Call):
+            fn = getattr(node.func, "attr", None) or getattr(node.func, "id", "") or ""
+            if fn in ("Command", "CommandStart"):
+                return True
+        if isinstance(node, ast.keyword) and node.arg in ("commands", "regexp", "text"):
+            return True
+    return False
 
 
 def extract_command_decorator_patterns_ast(
@@ -790,6 +966,10 @@ def extract_command_decorator_patterns_ast(
                 for cmd in _iter_eval_strings(kw.value, active_constants):
                     clean = cmd.lstrip("/")
                     kw_specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}")))
+            elif kw.arg == "regexp":
+                pat_node = kw.value.args[0] if isinstance(kw.value, ast.Call) and getattr(kw.value.func, "attr", None) == "compile" and kw.value.args else kw.value
+                for pat in _iter_eval_strings(pat_node, active_constants):
+                    kw_specs.append(CommandRouteSpec(f"re:{pat}", "text_pattern", RoutePattern("text", pat, "regex")))
         if kw_specs:
             evaluated = _dedupe_command_specs(kw_specs)
         if filter_nodes:
@@ -806,7 +986,7 @@ def extract_command_decorator_patterns_ast(
     if evaluated is not None:
         return evaluated
 
-    if _decorator_has_state_filter(dec) or _expr_has_inversion(dec):
+    if _decorator_has_state_filter(dec) or _expr_has_inversion(dec) or _decorator_has_command_or_text_filter(dec):
         return []
 
     if func_name.startswith("cmd_") or func_name.startswith("command_"):
