@@ -4,8 +4,9 @@
   "session_name": "market_research",
   "bots": [],
   "language": "ru",
-  "delay_min": 2.0,
-  "delay_max": 5.0,
+  "speed_profile": "balanced",
+  "delay_min": 0.3,
+  "delay_max": 0.7,
   "max_depth": 8,
   "max_actions_per_bot": 300
 }
