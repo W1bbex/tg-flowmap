@@ -462,3 +462,24 @@ async def start(msg):
     assert "cmd:/start" in parser.nodes
     assert parser.nodes["cmd:/start"].text_template == "Hi from reply"
     assert parser.nodes["cmd:/start"].keyboard is not None
+
+
+def test_callback_data_with_trailing_fields_requires_full_segment(tmp_path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+    from tg_flowmap.sast.parser import AstParser
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+class Item(CallbackData, prefix="item"):
+    action: str
+    item_id: int
+
+@dp.callback_query(Item.filter(F.action == "show"))
+async def show_item(c):
+    await c.message.answer("Item")
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    analyzer = GraphAnalyzer(parser.nodes, parser.keyboards)
+    assert analyzer._resolve_targets("item:show:42") == [("cb:item:show:*", "dynamic")]
+    assert analyzer._resolve_targets("item:show") == [("unresolved:item:show", "dead_end")]

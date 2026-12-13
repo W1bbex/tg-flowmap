@@ -27,6 +27,9 @@ class AstParseState:
     global_callback_prefixes: Dict[str, str] = field(default_factory=dict)
     module_callback_prefixes: Dict[str, Dict[str, str]] = field(default_factory=dict)
     prefix_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
+    global_callback_fields: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
+    module_callback_fields: Dict[str, Dict[str, Tuple[str, ...]]] = field(default_factory=dict)
+    fields_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
     bootstrap_constant_keys: Set[str] = field(default_factory=set)
     current_filepath: Optional[Path] = None
     custom_emoji_ids: Set[str] = field(default_factory=set)
@@ -72,4 +75,20 @@ def get_callback_prefixes_for_file(state: AstParseState, filepath: Optional[Path
                 mod_prefixes = state.module_callback_prefixes.get(next(iter(stem_owners)))
         if mod_prefixes:
             res.update(mod_prefixes)
+    return res
+
+
+def get_callback_fields_for_file(state: AstParseState, filepath: Optional[Path] = None) -> Dict[str, Tuple[str, ...]]:
+    """Returns CallbackData class -> field names mapping scoped to the given file plus unambiguous globals."""
+    target = filepath or state.current_filepath
+    res = dict(state.global_callback_fields)
+    if target is not None:
+        file_str = str(target)
+        mod_fields = state.module_callback_fields.get(file_str)
+        if mod_fields is None:
+            stem_owners = state.stem_to_files.get(target.stem, set())
+            if len(stem_owners) == 1:
+                mod_fields = state.module_callback_fields.get(next(iter(stem_owners)))
+        if mod_fields:
+            res.update(mod_fields)
     return res

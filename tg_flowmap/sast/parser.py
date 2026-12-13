@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from tg_flowmap.core.routes import RoutePattern
 from tg_flowmap.core.models import Keyboard, MessageNode
 from tg_flowmap.sast.command_parser import CommandParser
-from tg_flowmap.sast.decorator_filters import extract_callback_prefixes
+from tg_flowmap.sast.decorator_filters import extract_callback_factory_fields, extract_callback_prefixes
 from tg_flowmap.sast.dispatch_parser import DispatchParser
 from tg_flowmap.sast.evaluator import extract_module_constants
 from tg_flowmap.sast.keyboard_parser import KeyboardParser
@@ -390,6 +390,21 @@ class AstParser:
                 filepath is not None and owners == {str(filepath)}
             ):
                 self.state.global_callback_prefixes[cls_name] = prefix
+
+        cb_fields = extract_callback_factory_fields(tree)
+        if filepath is not None:
+            file_str = str(filepath)
+            self.state.module_callback_fields.setdefault(file_str, {}).update(cb_fields)
+            for cls_name in cb_fields:
+                self.state.fields_source_modules.setdefault(cls_name, set()).add(file_str)
+        for cls_name, fields in cb_fields.items():
+            owners = self.state.fields_source_modules.get(cls_name, set())
+            if len(owners) > 1:
+                self.state.global_callback_fields.pop(cls_name, None)
+            elif cls_name not in self.state.global_callback_fields or (
+                filepath is not None and owners == {str(filepath)}
+            ):
+                self.state.global_callback_fields[cls_name] = fields
 
     def _get_constants_for_file(self, filepath: Optional[Path] = None) -> Dict[str, Any]:
         return get_constants_for_file(self.state, filepath)

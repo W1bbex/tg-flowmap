@@ -15,7 +15,12 @@ from tg_flowmap.sast.decorator_filters import (
 )
 from tg_flowmap.sast.dispatch_parser import DispatchParser
 from tg_flowmap.sast.evaluator import _ast_to_value
-from tg_flowmap.sast.parse_state import AstParseState, get_callback_prefixes_for_file, get_constants_for_file
+from tg_flowmap.sast.parse_state import (
+    AstParseState,
+    get_callback_fields_for_file,
+    get_callback_prefixes_for_file,
+    get_constants_for_file,
+)
 
 
 class RouteExtractor:
@@ -44,8 +49,11 @@ class RouteExtractor:
                 if decorators:
                     constants = get_constants_for_file(self.state, filepath)
                     prefixes = get_callback_prefixes_for_file(self.state, filepath)
+                    fields = get_callback_fields_for_file(self.state, filepath)
                     spec_groups = [
-                        extract_callback_decorator_specs_ast(d, constants, prefixes, allow_fallback=False)
+                        extract_callback_decorator_specs_ast(
+                            d, constants, prefixes, callback_fields=fields, allow_fallback=False
+                        )
                         for d in decorators
                     ]
                     if all(spec_groups):
@@ -227,12 +235,13 @@ class RouteExtractor:
         """Handles aiogram / telebot decorators: `@dp.callback_query(...)` or `@dp.message(Command(...))`."""
         active_constants = get_constants_for_file(self.state, filepath)
         callback_prefixes = get_callback_prefixes_for_file(self.state, filepath)
+        callback_fields = get_callback_fields_for_file(self.state, filepath)
         for dec in func_node.decorator_list:
             dec_kind = self._decorator_kind(dec)
 
             if dec_kind == "callback":
                 specs = extract_callback_decorator_specs_ast(
-                    dec, active_constants, callback_prefixes=callback_prefixes
+                    dec, active_constants, callback_prefixes=callback_prefixes, callback_fields=callback_fields
                 )
                 if not specs:
                     continue
