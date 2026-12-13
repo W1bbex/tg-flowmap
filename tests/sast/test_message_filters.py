@@ -237,3 +237,25 @@ async def dispatch(m):
     edges = json.loads(graph.read_text(encoding="utf-8"))["edges"]
 
     assert [(e["to_node_id"], e["status"]) for e in edges if e["button_text"] == "Order: 42"] == [("txt:All", "dynamic")]
+
+
+def test_slash_reply_matches_text_filter(tmp_path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+@dp.message(CommandStart())
+async def start(m):
+    menu = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="/help")]])
+    await m.answer("Start", reply_markup=menu)
+
+@dp.message(F.text.startswith("/help"))
+async def on_slash_text(m):
+    await m.answer("Slash text")
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    edge_map = {e.button_text: (e.to_node_id, e.status) for e in bot_map.edges}
+
+    assert edge_map["/help"] == ("txt:/help*", "dynamic")

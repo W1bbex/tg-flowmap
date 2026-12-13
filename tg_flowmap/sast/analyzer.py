@@ -92,16 +92,17 @@ class GraphAnalyzer:
             return False
         btn_is_back = _is_back_label(btn.text)
         text_target = btn.text.strip()
-        kind: RouteKind = "command" if text_target.startswith("/") else "text"
-        candidate = f"{'cmd' if kind == 'command' else 'txt'}:{text_target}"
+        kinds: tuple[RouteKind, ...] = ("command", "text") if text_target.startswith("/") else ("text",)
         targets = {
             nid: all(route.match != "exact" for route in matches)
             for nid, screen in self.nodes.items()
-            if (matches := [route for route in screen.route_patterns(kind) if route.matches(text_target)])
+            if (matches := [route for kind in kinds for route in screen.route_patterns(kind) if route.matches(text_target)])
         }
-        alias = self.screen_aliases.get(candidate)
-        if alias in self.nodes and alias not in targets:
-            targets[alias] = False
+        alias_candidates = (f"cmd:{text_target}", f"txt:{text_target}") if text_target.startswith("/") else (f"txt:{text_target}",)
+        for candidate in alias_candidates:
+            alias = self.screen_aliases.get(candidate)
+            if alias in self.nodes and alias not in targets:
+                targets[alias] = False
 
         ambiguous = len(targets) > 1
         if ambiguous:
