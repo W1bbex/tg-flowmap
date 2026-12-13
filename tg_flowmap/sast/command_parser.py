@@ -227,6 +227,59 @@ class CommandParser:
                         definitely_assigned.add(tgt.id)
                 continue
 
+            if isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name) and isinstance(stmt.op, ast.Add):
+                name = stmt.target.id
+                rhs = _FreezeBindings(scope_bindings).visit(deepcopy(stmt.value))
+                prev_exprs = scope_bindings.get(name) or module_bindings.get(name)
+                if prev_exprs and isinstance(rhs, ast.expr):
+                    combined: list[ast.AST] = [
+                        ast.BinOp(left=deepcopy(prev), op=ast.Add(), right=deepcopy(rhs))
+                        for prev in prev_exprs
+                        if isinstance(prev, ast.expr)
+                    ]
+                    scope_bindings[name] = combined if len(combined) == len(prev_exprs) else []
+                else:
+                    scope_bindings[name] = []
+                definitely_assigned.add(name)
+                continue
+
+            if (
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Attribute)
+                and isinstance(stmt.value.func.value, ast.Name)
+            ):
+                call = stmt.value
+                name = stmt.value.func.value.id
+                method = stmt.value.func.attr
+                if method == "clear" and not call.args and not call.keywords:
+                    scope_bindings[name] = [ast.List(elts=[], ctx=ast.Load())]
+                    definitely_assigned.add(name)
+                    continue
+                if method in ("append", "extend") and len(call.args) == 1 and not call.keywords:
+                    arg = _FreezeBindings(scope_bindings).visit(deepcopy(call.args[0]))
+                    rhs_node: Optional[ast.expr] = (
+                        ast.List(elts=[arg], ctx=ast.Load())
+                        if method == "append" and isinstance(arg, ast.expr)
+                        else (arg if isinstance(arg, ast.expr) else None)
+                    )
+                    prev_exprs = scope_bindings.get(name) or module_bindings.get(name)
+                    if prev_exprs and rhs_node is not None:
+                        combined_mut: list[ast.AST] = [
+                            ast.BinOp(left=deepcopy(prev), op=ast.Add(), right=deepcopy(rhs_node))
+                            for prev in prev_exprs
+                            if isinstance(prev, ast.expr)
+                        ]
+                        scope_bindings[name] = combined_mut if len(combined_mut) == len(prev_exprs) else []
+                    else:
+                        scope_bindings[name] = []
+                    definitely_assigned.add(name)
+                    continue
+                if method in ("pop", "remove", "insert") and (name in scope_bindings or name in module_bindings):
+                    scope_bindings[name] = []
+                    definitely_assigned.add(name)
+                    continue
+
             if isinstance(stmt, ast.Try) or type(stmt).__name__ == "TryStar":
                 try_node = getattr(stmt, "body")
                 success = _clone_bindings(scope_bindings)

@@ -793,3 +793,36 @@ async def setup(bot):
 """, encoding="utf-8")
 
     assert run_analysis(source, strict=True) == 1
+
+
+def test_set_my_commands_tracks_augassign_clear_and_append(tmp_path):
+    from tg_flowmap.cli import run_analysis
+
+    aug_file = tmp_path / "aug.py"
+    aug_file.write_text("""
+async def setup(bot):
+    menu = []
+    menu += [BotCommand(command="missing", description="M")]
+    await bot.set_my_commands(menu)
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(aug_file)
+    assert parser.registered_menu_commands == {"missing"}
+    assert run_analysis(aug_file, strict=True) == 1
+
+    mut_file = tmp_path / "mut.py"
+    mut_file.write_text("""
+@dp.message(Command("start"))
+async def start(m):
+    await m.answer("Start")
+
+async def setup(bot):
+    menu = [BotCommand(command="old", description="O")]
+    menu.clear()
+    menu.append(BotCommand(command="start", description="S"))
+    await bot.set_my_commands(menu)
+""", encoding="utf-8")
+    parser2 = AstParser()
+    parser2.parse_file(mut_file)
+    assert parser2.registered_menu_commands == {"start"}
+    assert run_analysis(mut_file, strict=True) == 0
