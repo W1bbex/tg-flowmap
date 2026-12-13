@@ -521,3 +521,113 @@ async def on_match(c):
     assert analyzer._resolve_targets("HELP") == [("cb:HE*", "dynamic")]
     assert analyzer._resolve_targets("HELLO") == [("unresolved:HELLO", "dead_end")]
     assert analyzer._resolve_targets("NORM_CMD") == [("cb:norm_cmd", "ok")]
+
+
+def test_callback_data_pack_matches_filter_and_detects_missing_handler(tmp_path: Path) -> None:
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+    from tg_flowmap.sast.parser import AstParser
+
+    bot_file = tmp_path / "booking_callbacks.py"
+    bot_file.write_text(
+        '''
+from aiogram import F, Router
+from aiogram.filters import CommandStart
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+router = Router()
+
+class HubCallback(CallbackData, prefix="hub"):
+    action: str
+
+class AppointmentCancelCallback(CallbackData, prefix="acancel"):
+    action: str
+    appointment_id: int
+
+class MasterRescheduleCallback(CallbackData, prefix="mrsc"):
+    action: str
+    booking_id: int
+    minutes: int = 0
+
+class MasterServiceNavCallback(CallbackData, prefix="msvcnav"):
+    action: str
+    service_id: int
+
+def _btn(text: str, cb: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=cb)
+
+@router.message(CommandStart())
+async def start(message, appt_id: int, bid: int, sid: int):
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [_btn("Dismiss", HubCallback(action="dismiss").pack())],
+        [InlineKeyboardButton(text="Skip", callback_data=AppointmentCancelCallback(action="skip_reason", appointment_id=appt_id).pack())],
+        [
+            InlineKeyboardButton(text="+15m", callback_data=MasterRescheduleCallback(action="shift", booking_id=bid, minutes=15).pack()),
+            InlineKeyboardButton(text="+30m", callback_data=MasterRescheduleCallback(action="shift", booking_id=bid, minutes=30).pack()),
+        ],
+        [InlineKeyboardButton(text="Back", callback_data=MasterRescheduleCallback(action="late_back", booking_id=bid).pack())],
+        [InlineKeyboardButton(text="Clear", callback_data=MasterServiceNavCallback(action="clear_photo", service_id=sid).pack())],
+        [InlineKeyboardButton(text="Cancel", callback_data=MasterServiceNavCallback(action="cancel", service_id=sid).pack())],
+    ])
+    await message.answer("Hub", reply_markup=kb)
+
+@router.callback_query(HubCallback.filter(F.action == "dismiss"))
+async def on_dismiss(c):
+    await c.answer("Dismissed")
+
+@router.callback_query(AppointmentCancelCallback.filter(F.action == "skip_reason"))
+async def on_skip(c):
+    await c.answer("Skipped")
+
+@router.callback_query(MasterRescheduleCallback.filter(F.action == "shift"))
+async def on_shift(c):
+    await c.answer("Shifted")
+
+@router.callback_query(MasterRescheduleCallback.filter(F.action == "late_back"))
+async def on_late_back(c):
+    await c.answer("Back")
+
+@router.callback_query(MasterServiceNavCallback.filter(F.action == "clear_photo"))
+async def on_clear_photo(c):
+    await c.answer("Cleared")
+
+@router.callback_query(MasterServiceNavCallback.filter(F.action == "cancel"))
+async def on_cancel_state_a(c):
+    await c.answer("Cancel A")
+
+@router.callback_query(MasterServiceNavCallback.filter(F.action == "cancel"))
+async def on_cancel_state_b(c):
+    await c.answer("Cancel B")
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+
+    assert not any(i.issue_type == "dead_end" for i in bmap.issues)
+    edges_by_text = [(e.button_text, e.callback_data, e.to_node_id, e.status) for e in bmap.edges]
+    assert ("Dismiss", "hub:dismiss", "cb:hub:dismiss", "ok") in edges_by_text
+    assert ("Skip", "acancel:skip_reason:$appt_id", "cb:acancel:skip_reason:*", "dynamic") in edges_by_text
+    assert ("+15m", "mrsc:shift:$bid:15", "cb:mrsc:shift:*", "dynamic") in edges_by_text
+    assert ("+30m", "mrsc:shift:$bid:30", "cb:mrsc:shift:*", "dynamic") in edges_by_text
+    assert ("Back", "mrsc:late_back:$bid:*", "cb:mrsc:late_back:*", "dynamic") in edges_by_text
+    assert ("Clear", "msvcnav:clear_photo:$sid", "cb:msvcnav:clear_photo:*", "dynamic") in edges_by_text
+    cancel_edges = [e for e in bmap.edges if e.button_text == "Cancel"]
+    assert len(cancel_edges) == 2
+    assert all(e.status == "dynamic" for e in cancel_edges)
+    assert run_analysis(bot_file, strict=True) == 0
+
+    missing_handler_bot = tmp_path / "missing_cb_handler.py"
+    missing_handler_bot.write_text(
+        bot_file.read_text(encoding="utf-8").replace(
+            '@router.callback_query(AppointmentCancelCallback.filter(F.action == "skip_reason"))\nasync def on_skip(c):\n    await c.answer("Skipped")',
+            "",
+        ),
+        encoding="utf-8",
+    )
+    parser2 = AstParser()
+    parser2.parse_file(missing_handler_bot)
+    bmap2 = GraphAnalyzer(parser2.nodes, parser2.keyboards).build_map()
+    assert any(i.issue_type == "dead_end" and "skip_reason" in i.message for i in bmap2.issues)
+    assert run_analysis(missing_handler_bot, strict=True) == 1

@@ -68,6 +68,68 @@ def lint_no_sources(no_python_sources: bool, target_path: Path | None = None) ->
     ]
 
 
+def lint_incomplete_coverage(
+    nodes: dict[str, MessageNode],
+    *,
+    has_bot_signals: bool = False,
+    unparsed_registrations: list[tuple[Path, int, str]] | None = None,
+    no_python_sources: bool = False,
+    target_path: Path | None = None,
+) -> list[Issue]:
+    if no_python_sources:
+        return []
+    unparsed = unparsed_registrations or []
+    if has_bot_signals and not nodes:
+        src_path = str(unparsed[0][0]) if unparsed else (str(target_path) if target_path is not None else "")
+        line_no = unparsed[0][1] if unparsed else None
+        extra = f" (обнаружено программных регистраций: {len(unparsed)})" if unparsed else ""
+        return [
+            Issue(
+                severity="warning",
+                issue_type="incomplete_coverage",
+                message=(
+                    f"Обнаружены признаки Telegram-бота, но извлечено 0 маршрутов{extra}: "
+                    f"покрытие статического анализа неполное."
+                ),
+                source_file=src_path,
+                line_number=line_no,
+            )
+        ]
+    if unparsed:
+        return [
+            Issue(
+                severity="warning",
+                issue_type="incomplete_coverage",
+                message=(
+                    f"Обнаружены нераспознанные программные регистрации обработчиков ({len(unparsed)}): "
+                    f"карта экранов и проверка команд могут быть неполными."
+                ),
+                source_file=str(unparsed[0][0]),
+                line_number=unparsed[0][1],
+            )
+        ]
+    return []
+
+
+_CALLBACK_PLACEHOLDER_RE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*|\*")
+_TRIVIAL_UTILITY_RE = re.compile(
+    r"(?:^|[:_-])(?:back|close|dismiss|cancel|return|exit)(?:$|[:_-])",
+    re.IGNORECASE,
+)
+
+
+def _is_trivial_utility_keyboard(kb: Keyboard) -> bool:
+    buttons = kb.all_buttons()
+    if len(buttons) != 1:
+        return False
+    btn = buttons[0]
+    cb = (btn.callback_data or "").strip()
+    txt = (btn.text or "").strip().lower()
+    if cb and _TRIVIAL_UTILITY_RE.search(cb):
+        return True
+    return any(tok in txt for tok in ("назад", "back", "отмена", "cancel", "закрыть", "close", "скрыть", "dismiss"))
+
+
 def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
     """Checks Telegram Bot API button constraints (custom emoji ID, missing action, >64B callback)."""
     issues: list[Issue] = []
@@ -102,7 +164,7 @@ def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
         True if btn.pay else None,
     )
     action_count = sum(action is not None for action in actions)
-    if not is_reply and action_count != 1:
+    if not is_reply and not btn.unverified and action_count != 1:
         issues.append(
             Issue(
                 severity="error",
@@ -115,20 +177,39 @@ def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
         )
 
     cb_str = str(btn.callback_data) if btn.callback_data is not None else ""
-    if cb_str and len(cb_str.encode("utf-8")) > 64:
-        issues.append(
-            Issue(
-                severity="error",
-                issue_type="callback_too_long",
-                message=(
-                    f"Кнопка '{btn.text}' имеет callback_data длиннее 64 байт "
-                    f"({len(cb_str.encode('utf-8'))} байт). Telegram API вернёт 400 BUTTON_DATA_INVALID!"
-                ),
-                node_id=node.id,
-                source_file=btn_source,
-                line_number=line_no,
+    raw_cb_bytes = len(cb_str.encode("utf-8")) if cb_str else 0
+    if raw_cb_bytes > 64:
+        has_placeholders = bool(_CALLBACK_PLACEHOLDER_RE.search(cb_str))
+        static_cb_bytes = len(_CALLBACK_PLACEHOLDER_RE.sub("", cb_str).encode("utf-8")) if has_placeholders else raw_cb_bytes
+        if has_placeholders and static_cb_bytes <= 64:
+            issues.append(
+                Issue(
+                    severity="warning",
+                    issue_type="callback_too_long",
+                    message=(
+                        f"Кнопка '{btn.text}' использует шаблон callback_data длиной {raw_cb_bytes} байт "
+                        f"с динамическими плейсхолдерами (статическая часть: {static_cb_bytes} байт); "
+                        f"при длинных значениях Telegram API может вернуть 400 BUTTON_DATA_INVALID."
+                    ),
+                    node_id=node.id,
+                    source_file=btn_source,
+                    line_number=line_no,
+                )
             )
-        )
+        else:
+            issues.append(
+                Issue(
+                    severity="error",
+                    issue_type="callback_too_long",
+                    message=(
+                        f"Кнопка '{btn.text}' имеет callback_data длиннее 64 байт "
+                        f"({raw_cb_bytes} байт). Telegram API вернёт 400 BUTTON_DATA_INVALID!"
+                    ),
+                    node_id=node.id,
+                    source_file=btn_source,
+                    line_number=line_no,
+                )
+            )
     return issues
 
 
@@ -187,14 +268,40 @@ def lint_dangling_handlers(
     nodes: dict[str, MessageNode],
     edges: list[Edge],
     keyboards: Mapping[str, Keyboard],
+    *,
+    discovered_callbacks: set[tuple[str, bool]] | None = None,
+    has_incomplete_coverage: bool = False,
 ) -> list[Issue]:
+    has_unverified_buttons = any(
+        btn.unverified
+        for kb in keyboards.values()
+        for btn in kb.all_buttons()
+    ) or any(
+        btn.unverified
+        for node in nodes.values()
+        if node.keyboard is not None
+        for btn in node.keyboard.all_buttons()
+    )
+    if has_incomplete_coverage or has_unverified_buttons:
+        return []
+
     called_targets = {e.to_node_id for e in edges}
-    all_project_callbacks = {
+    all_project_callbacks: set[tuple[str, bool]] = {
         (btn.callback_data, callback_is_dynamic(btn.callback_data, btn.callback_dynamic))
         for kb in keyboards.values()
         for btn in kb.all_buttons()
         if btn.callback_data
     }
+    for node in nodes.values():
+        if node.keyboard is None:
+            continue
+        for btn in node.keyboard.all_buttons():
+            if btn.callback_data:
+                all_project_callbacks.add(
+                    (btn.callback_data, callback_is_dynamic(btn.callback_data, btn.callback_dynamic))
+                )
+    if discovered_callbacks:
+        all_project_callbacks.update(discovered_callbacks)
 
     issues: list[Issue] = []
     for node_id, node in nodes.items():
@@ -227,6 +334,10 @@ def lint_duplicate_screens(nodes: dict[str, MessageNode]) -> list[Issue]:
     for n in nodes.values():
         if not n.keyboard or not n.keyboard.rows or not n.keyboard.name:
             continue
+        if getattr(n.keyboard, "keyboard_type", "inline") == "reply":
+            continue
+        if _is_trivial_utility_keyboard(n.keyboard):
+            continue
         total_btns = len(n.keyboard.all_buttons())
         kb_name_lower = n.keyboard.name.lower()
         is_generic_back = any(k in kb_name_lower for k in ("back", "cancel", "close", "nav", "назад", "отмена"))
@@ -243,12 +354,20 @@ def lint_duplicate_screens(nodes: dict[str, MessageNode]) -> list[Issue]:
 
     issues: list[Issue] = []
     for (kb_name, _, _), group_nodes in kb_groups.items():
-        if len(group_nodes) <= 1:
+        deduped_nodes: list[MessageNode] = []
+        seen_handlers: set[tuple[str, str | int]] = set()
+        for n in group_nodes:
+            handler_key = (n.source_file, n.line_number or n.id)
+            if handler_key in seen_handlers:
+                continue
+            seen_handlers.add(handler_key)
+            deduped_nodes.append(n)
+        if len(deduped_nodes) <= 1:
             continue
-        first = group_nodes[0]
-        others = ", ".join(f"'{n.title}'" for n in group_nodes[1:4])
-        if len(group_nodes) > 4:
-            others += f" и ещё {len(group_nodes) - 4}"
+        first = deduped_nodes[0]
+        others = ", ".join(f"'{n.title}'" for n in deduped_nodes[1:4])
+        if len(deduped_nodes) > 4:
+            others += f" и ещё {len(deduped_nodes) - 4}"
         issues.append(
             Issue(
                 severity="warning",
@@ -271,6 +390,8 @@ def lint_orphan_commands(
     has_set_my_commands: bool,
     ambiguous_menu_commands: bool = False,
     definite_menu_commands: set[str] | None = None,
+    unparsed_registrations: bool = False,
+    has_partial_handlers: bool = False,
 ) -> list[Issue]:
     if not has_set_my_commands:
         return []
@@ -304,33 +425,53 @@ def lint_orphan_commands(
                 handled_commands.setdefault(clean_alias, node)
 
     issues: list[Issue] = []
-    for cmd, node in sorted(handled_commands.items()):
-        if cmd not in registered_commands:
+    if ambiguous_menu_commands:
+        if any(cmd not in registered_commands for cmd in handled_commands):
             issues.append(
                 Issue(
-                    severity="warning",
-                    issue_type="orphan_command",
+                    severity="info",
+                    issue_type="incomplete_menu_analysis",
                     message=(
-                        f"Команда /{cmd} объявлена в коде бота, но не зарегистрирована в set_my_commands "
-                        f"(скрыта из системного меню Telegram)."
+                        "Состав команд в set_my_commands определён частично/динамически: "
+                        "проверка скрытых команд (ORPHAN_COMMAND) пропущена."
                     ),
-                    node_id=node.id,
-                    source_file=node.source_file,
-                    line_number=node.line_number,
                 )
             )
+    else:
+        for cmd, node in sorted(handled_commands.items()):
+            if cmd not in registered_commands:
+                issues.append(
+                    Issue(
+                        severity="warning",
+                        issue_type="orphan_command",
+                        message=(
+                            f"Команда /{cmd} объявлена в коде бота, но не зарегистрирована в set_my_commands "
+                            f"(скрыта из системного меню Telegram)."
+                        ),
+                        node_id=node.id,
+                        source_file=node.source_file,
+                        line_number=node.line_number,
+                    )
+                )
 
     for reg_cmd in sorted(registered_commands):
         if reg_cmd not in handled_commands and not any(
             p.matches(f"/{reg_cmd}") for p in handled_command_patterns
         ):
-            uncertain = ambiguous_menu_commands and reg_cmd not in (definite_menu_commands or set())
-            severity = "warning" if uncertain else "error"
-            suffix = (
-                " (список команд в set_my_commands определён частично/условно)."
-                if uncertain
-                else " (вызовет тупик у пользователя при клике в меню)."
-            )
+            if unparsed_registrations or has_partial_handlers:
+                severity = "warning"
+                suffix = (
+                    " (в проекте есть нераспознанные или частично разобранные фильтры обработчиков; "
+                    "отсутствие обработчика не доказано)."
+                )
+            else:
+                uncertain = ambiguous_menu_commands and reg_cmd not in (definite_menu_commands or set())
+                severity = "warning" if uncertain else "error"
+                suffix = (
+                    " (список команд в set_my_commands определён частично/условно)."
+                    if uncertain
+                    else " (вызовет тупик у пользователя при клике в меню)."
+                )
             issues.append(
                 Issue(
                     severity=severity,
@@ -350,8 +491,16 @@ def compute_map_stats(
     edges: list[Edge],
     issues: list[Issue],
 ) -> dict[str, int]:
+    all_buttons = [
+        btn
+        for node in nodes.values()
+        if node.keyboard is not None
+        for btn in node.keyboard.all_buttons()
+    ]
     return {
         "total_nodes": len(nodes),
+        "total_buttons": len(all_buttons),
+        "unverified_buttons": sum(1 for btn in all_buttons if btn.unverified),
         "total_edges": len(edges),
         "total_issues": len(issues),
         "dead_ends": sum(1 for i in issues if i.issue_type == "dead_end"),
@@ -361,4 +510,5 @@ def compute_map_stats(
         "ghost_commands": sum(1 for i in issues if i.issue_type == "ghost_command"),
         "duplicate_screens": sum(1 for i in issues if i.issue_type == "duplicate_screen"),
         "no_sources": sum(1 for i in issues if i.issue_type == "no_sources"),
+        "incomplete_coverage": sum(1 for i in issues if i.issue_type == "incomplete_coverage"),
     }

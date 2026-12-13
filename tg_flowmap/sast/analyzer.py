@@ -15,6 +15,7 @@ from tg_flowmap.sast.linter import (
     lint_button,
     lint_dangling_handlers,
     lint_duplicate_screens,
+    lint_incomplete_coverage,
     lint_no_sources,
     lint_orphan_commands,
     lint_skipped_files,
@@ -28,6 +29,22 @@ _BACK_TEXT_KEYWORDS = (
 
 _BACK_WORDS = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in _BACK_TEXT_KEYWORDS if k.isalnum()) + r")\b")
 _BACK_SYMBOLS = tuple(k for k in _BACK_TEXT_KEYWORDS if not k.isalnum())
+
+
+_BACK_CB_SEGMENT_RE = re.compile(
+    r"(?:^|[:_-])(?:back|close|dismiss|cancel|return|exit|home|main_menu|root_menu)(?:$|[:_-])"
+    r"|(?:^|[:_-])back_"
+    r"|(?:^|[:_-])no$"
+)
+_ROOT_KB_KEYWORDS = (
+    "main_menu",
+    "mainmenu",
+    "root_menu",
+    "start_menu",
+    "hub_root",
+    "root_kb",
+    "start_stop",
+)
 
 
 def _is_back_label(text: str) -> bool:
@@ -62,6 +79,9 @@ class GraphAnalyzer:
         target_path: Optional[Path] = None,
         skipped_directories: Optional[List[Tuple[Path, str]]] = None,
         definite_menu_commands: Optional[Set[str]] = None,
+        has_bot_signals: bool = False,
+        unparsed_registrations: Optional[List[Tuple[Path, int, str]]] = None,
+        discovered_callbacks: Optional[Set[Tuple[str, bool]]] = None,
     ):
         self.nodes = nodes
         self.keyboards = keyboards
@@ -75,12 +95,15 @@ class GraphAnalyzer:
         self.definite_menu_commands = set(definite_menu_commands or ())
         self.no_python_sources = no_python_sources
         self.target_path = target_path
+        self.has_bot_signals = has_bot_signals
+        self.unparsed_registrations = unparsed_registrations or []
+        self.discovered_callbacks = set(discovered_callbacks or ())
         self.edges: List[Edge] = []
         self.issues: List[Issue] = []
 
     def _collect_root_keyboard_names(self) -> Set[KeyboardKey]:
         root_kbs: Set[KeyboardKey] = set()
-        for root_id in ROOT_NODE_IDS:
+        for root_id in (*ROOT_NODE_IDS, "cb:hub:root"):
             node = self.nodes.get(root_id)
             kb_key = _keyboard_def_key(node.keyboard if node else None)
             if kb_key is not None:
@@ -91,20 +114,63 @@ class GraphAnalyzer:
         if not (node.keyboard and getattr(node.keyboard, "keyboard_type", "inline") == "reply" and btn.text):
             return False
         btn_is_back = _is_back_label(btn.text)
-        text_target = btn.text.strip()
-        kinds: tuple[RouteKind, ...] = ("command", "text") if text_target.startswith("/") else ("text",)
-        targets = {
-            nid: all(route.match != "exact" for route in matches)
-            for nid, screen in self.nodes.items()
-            if (matches := [route for kind in kinds for route in screen.route_patterns(kind) if route.matches(text_target)])
-        }
-        alias_candidates = (f"cmd:{text_target}", f"txt:{text_target}") if text_target.startswith("/") else (f"txt:{text_target}",)
-        for candidate in alias_candidates:
-            alias = self.screen_aliases.get(candidate)
-            if alias in self.nodes and alias not in targets:
-                targets[alias] = False
+        raw_text = btn.text
+        stripped_text = raw_text.strip()
 
-        ambiguous = len(targets) > 1
+        def _match_targets(text_val: str) -> dict[str, bool]:
+            if not text_val:
+                return {}
+            kinds: tuple[RouteKind, ...] = ("command", "text") if text_val.startswith("/") else ("text",)
+            found = {
+                nid: all(route.match != "exact" for route in matches)
+                for nid, screen in self.nodes.items()
+                if (matches := [route for kind in kinds for route in screen.route_patterns(kind) if route.matches(text_val)])
+            }
+            alias_cands = (f"cmd:{text_val}", f"txt:{text_val}") if text_val.startswith("/") else (f"txt:{text_val}",)
+            for candidate in alias_cands:
+                alias = self.screen_aliases.get(candidate)
+                if alias in self.nodes and alias not in found:
+                    found[alias] = False
+            return found
+
+        targets = _match_targets(raw_text)
+        if not targets and stripped_text != raw_text:
+            targets = _match_targets(stripped_text)
+
+        if not targets:
+            btn_source = (
+                node.keyboard.source_file
+                if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
+                else node.source_file
+            )
+            self.issues.append(
+                Issue(
+                    severity="warning",
+                    issue_type="dead_end",
+                    message=f"Reply-кнопка '{raw_text}' не имеет обработчика в коде.",
+                    node_id=node_id,
+                    source_file=btn_source,
+                    line_number=btn.line_number or node.line_number,
+                )
+            )
+            return False
+
+        unscoped_handlers: set[tuple[str, str | int]] = set()
+        handlers_by_scope: dict[str, set[tuple[str, str | int]]] = {}
+        for nid in targets:
+            screen = self.nodes.get(nid)
+            hkey = (
+                (screen.source_file, screen.handler_id or screen.line_number or nid)
+                if screen
+                else ("", nid)
+            )
+            scope = (screen.state_scope or "").strip() if screen else ""
+            if scope:
+                handlers_by_scope.setdefault(scope, set()).add(hkey)
+            else:
+                unscoped_handlers.add(hkey)
+
+        ambiguous = len(unscoped_handlers) > 1 or any(len(h) > 1 for h in handlers_by_scope.values())
         if ambiguous:
             self.issues.append(Issue(
                 severity="warning",
@@ -123,7 +189,13 @@ class GraphAnalyzer:
                 is_back=btn_is_back,
                 status="dynamic" if ambiguous or is_pattern else "ok",
             ))
-        return bool(targets) and not ambiguous and btn_is_back and base_route_id(node) not in ROOT_NODE_IDS
+        base_src_id = base_route_id(node)
+        has_non_self_target = any(
+            t != node_id and base_route_id(self.nodes[t]) != base_src_id
+            for t in targets
+            if t in self.nodes
+        )
+        return has_non_self_target and btn_is_back and base_src_id not in ROOT_NODE_IDS
 
     def _resolve_node_edges(self, node_id: str, node: MessageNode, root_keyboards: Set[KeyboardKey]) -> None:
         if not node.keyboard:
@@ -164,6 +236,8 @@ class GraphAnalyzer:
                 continue
 
             if not btn.callback_data:
+                if btn.unverified:
+                    continue
                 if self._resolve_reply_button_edge(node_id, node, btn):
                     has_back_button = True
                 continue
@@ -173,16 +247,22 @@ class GraphAnalyzer:
             btn_text = btn.text or ""
             is_back = (
                 _is_back_label(btn_text or "")
-                or cb_low in ("menu", "main")
+                or cb_low in ("menu", "main", "home", "root", "back", "close", "dismiss", "cancel", "exit")
                 or any(cb_low.endswith(s) for s in ("_close", "_cancel", "_back", "_exit", "_no"))
-                or re.search(r"(?:^|[:_-])cancel(?:$|[:_-])", cb_low) is not None
+                or _BACK_CB_SEGMENT_RE.search(cb_low) is not None
             )
-            for target_node_id, status in self._resolve_targets(cb, btn.callback_dynamic):
+            for target_node_id, status in self._resolve_targets(
+                cb,
+                btn.callback_dynamic,
+                structured_static_route=btn.callback_structured_route,
+            ):
                 if (
                     is_back
                     and base_node_id not in ("cb:menu", "cmd:/start", "cb:start")
                     and target_node_id is not None
+                    and target_node_id != node_id
                     and target_node_id in self.nodes
+                    and base_route_id(self.nodes[target_node_id]) != base_node_id
                 ):
                     has_back_button = True
                 self.edges.append(
@@ -216,9 +296,7 @@ class GraphAnalyzer:
         kb_key = _keyboard_def_key(node.keyboard)
         if kb_key is not None and node.keyboard is not None:
             kb_n = node.keyboard.name.lower()
-            is_root_kb = kb_key in root_keyboards or any(
-                k in kb_n for k in ("main_menu", "mainmenu", "root_menu", "start_menu")
-            )
+            is_root_kb = kb_key in root_keyboards or any(k in kb_n for k in _ROOT_KB_KEYWORDS)
         if not has_back_button and base_node_id not in ROOT_NODE_IDS and not is_root_kb:
             self.issues.append(
                 Issue(
@@ -257,13 +335,30 @@ class GraphAnalyzer:
         self.issues.extend(lint_skipped_files(self.skipped_files))
         self.issues.extend(lint_skipped_directories(self.skipped_directories))
         self.issues.extend(lint_no_sources(self.no_python_sources, self.target_path))
+        self.issues.extend(
+            lint_incomplete_coverage(
+                self.nodes,
+                has_bot_signals=self.has_bot_signals,
+                unparsed_registrations=self.unparsed_registrations,
+                no_python_sources=self.no_python_sources,
+                target_path=self.target_path,
+            )
+        )
 
         root_keyboards = self._collect_root_keyboard_names()
         for node_id, node in self.nodes.items():
             self._resolve_node_edges(node_id, node, root_keyboards)
 
         self._connect_hub_returns()
-        self.issues.extend(lint_dangling_handlers(self.nodes, self.edges, self.keyboards))
+        self.issues.extend(
+            lint_dangling_handlers(
+                self.nodes,
+                self.edges,
+                self.keyboards,
+                discovered_callbacks=self.discovered_callbacks,
+                has_incomplete_coverage=bool(self.unparsed_registrations),
+            )
+        )
         self.issues.extend(lint_duplicate_screens(self.nodes))
         self.issues.extend(
             lint_orphan_commands(
@@ -272,6 +367,8 @@ class GraphAnalyzer:
                 self.has_set_my_commands,
                 ambiguous_menu_commands=self.ambiguous_menu_commands,
                 definite_menu_commands=self.definite_menu_commands,
+                unparsed_registrations=bool(self.unparsed_registrations),
+                has_partial_handlers=any(getattr(n, "has_partial_filter", False) for n in self.nodes.values()),
             )
         )
 
@@ -283,7 +380,13 @@ class GraphAnalyzer:
             stats=stats,
         )
 
-    def _resolve_targets(self, cb: str, dynamic: bool | None = None) -> List[Tuple[str, str]]:
+    def _resolve_targets(
+        self,
+        cb: str,
+        dynamic: bool | None = None,
+        *,
+        structured_static_route: bool = False,
+    ) -> List[Tuple[str, str]]:
         is_dynamic = callback_is_dynamic(cb, dynamic)
         targets = {
             nid: all(route.match != "exact" for route in matches)
@@ -293,7 +396,7 @@ class GraphAnalyzer:
         if targets:
             ambiguous = len(targets) > 1
             return [(nid, "dynamic" if ambiguous or is_pattern else "ok") for nid, is_pattern in targets.items()]
-        if is_dynamic:
+        if is_dynamic and not structured_static_route:
             return [(f"dynamic:{cb}", "dynamic")]
         return [(f"unresolved:{cb}", "dead_end")]
 
