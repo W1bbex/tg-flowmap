@@ -272,12 +272,44 @@ def _format_screen_section(
             )
         )
     if len(msg_rows) > 1:
-        lines.append("")
-        lines.append(
-            f"**Версии сообщения** ({len(msg_rows)}): "
-            + ", ".join(f"v{r['version']} ({r['event_type']})" for r in msg_rows)
-        )
-        if len(msg_rows) >= 2:
+        has_msg_ids = any(r.get("message_id") is not None for r in msg_rows)
+        if has_msg_ids:
+            grouped: dict[tuple[Any, Any], list[dict]] = defaultdict(list)
+            group_order: list[tuple[Any, Any]] = []
+            for r in msg_rows:
+                key = (r.get("chat_id"), r.get("message_id"))
+                if key not in grouped:
+                    group_order.append(key)
+                grouped[key].append(r)
+            edited_group = next(
+                (grouped[k] for k in reversed(group_order) if len(grouped[k]) >= 2),
+                None,
+            )
+            if edited_group is not None:
+                lines.append("")
+                lines.append(
+                    f"**Версии сообщения** ({len(edited_group)}): "
+                    + ", ".join(f"v{r['version']} ({r['event_type']})" for r in edited_group)
+                )
+                diff_body = (
+                    "- " + (edited_group[-2]["raw_text"] or "").replace("\n", "\n- ")
+                    + "\n+ " + (edited_group[-1]["raw_text"] or "").replace("\n", "\n+ ")
+                )
+                lines.extend([
+                    "",
+                    "До/после последнего изменения:",
+                    "",
+                    *_md_fenced_block(diff_body, "diff"),
+                ])
+            else:
+                lines.append("")
+                lines.append(f"**Наблюдений экрана (разные сообщения):** {len(msg_rows)}")
+        else:
+            lines.append("")
+            lines.append(
+                f"**Версии сообщения** ({len(msg_rows)}): "
+                + ", ".join(f"v{r['version']} ({r['event_type']})" for r in msg_rows)
+            )
             diff_body = (
                 "- " + (msg_rows[-2]["raw_text"] or "").replace("\n", "\n- ")
                 + "\n+ " + (msg_rows[-1]["raw_text"] or "").replace("\n", "\n+ ")

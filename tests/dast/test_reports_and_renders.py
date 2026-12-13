@@ -876,3 +876,19 @@ def test_render_tree_and_report_mark_unlinked_and_truncated_text(cfg, state):
     assert "Несвязанные экраны" in report and "only_new" in report
     assert "маршрут не найден" in report
     assert "4051" in report and "messages.json" in report and "… [усечено]" in report
+
+
+def test_report_separates_distinct_messages_from_same_message_edits(cfg, state):
+    state.register_bot(BOT)
+    state.upsert_screen(BOT, "multi", "fp_multi", 0, "Multi", False)
+    state.insert_message(_make_capture(100, "Msg A"), "multi")
+    state.insert_message(_make_capture(101, "Msg B"), "multi")
+    report_distinct = generate_reports(cfg, state, BOT)["report"].read_text(encoding="utf-8")
+    assert "**Наблюдений экрана (разные сообщения):** 2" in report_distinct
+    assert "До/после последнего изменения:" not in report_distinct
+
+    state.insert_message(_make_capture(100, "Msg A v2", version=2, event_type="edit"), "multi")
+    report_edited = generate_reports(cfg, state, BOT)["report"].read_text(encoding="utf-8")
+    assert "**Версии сообщения** (2): v1 (new), v2 (edit)" in report_edited
+    assert "До/после последнего изменения:" in report_edited
+    assert "- Msg A\n+ Msg A v2" in report_edited

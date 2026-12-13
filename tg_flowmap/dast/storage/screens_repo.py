@@ -383,12 +383,14 @@ class ScreensRepository:
     def screen_message_versions_map(self, bot: str) -> dict[str, list[dict]]:
         out: dict[str, list[dict]] = defaultdict(list)
         for r in self._db.query(
-            "SELECT screen_id, version, event_type, captured_at, raw_text FROM messages "
+            "SELECT screen_id, chat_id, message_id, version, event_type, captured_at, raw_text FROM messages "
             "WHERE bot=? AND screen_id IS NOT NULL ORDER BY id",
             (bot,),
         ):
             out[r["screen_id"]].append(
                 {
+                    "chat_id": r["chat_id"],
+                    "message_id": r["message_id"],
                     "version": r["version"],
                     "event_type": r["event_type"],
                     "captured_at": r["captured_at"],
