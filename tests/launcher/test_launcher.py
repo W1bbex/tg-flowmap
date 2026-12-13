@@ -162,6 +162,8 @@ def test_interactive_menu_reprompts_on_invalid_input_and_loops_back():
 
 
 def test_execute_sast_scan_uses_getpass_for_token_in_non_interactive_mode(tmp_path: Path, monkeypatch):
+    import tg_flowmap.core.env as env_mod
+
     bot_file = tmp_path / "emo_bot.py"
     bot_file.write_text(
         """
@@ -173,6 +175,8 @@ async def cmd_start(message):
     )
     monkeypatch.delenv("BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(env_mod, "__file__", str(tmp_path / "pkg" / "core" / "env.py"))
 
     with (
         patch("sys.stdin.isatty", return_value=True),
@@ -497,3 +501,49 @@ def test_open_in_browser_checks_return_value(tmp_path: Path, capsys):
         ui.open_in_browser(html_file)
     out_true = capsys.readouterr().out
     assert "Интерактивная карта:" in out_true
+
+
+def test_configure_speed_profile_and_cli_speed_flag(tmp_path: Path):
+    from unittest.mock import MagicMock
+    from tg_flowmap.cli import _build_arg_parser, run_dast_scan
+    from tg_flowmap.launcher import config_wizard
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps({"api_id": 12345, "api_hash": "0123456789abcdef", "bots": ["@demo_bot"]}),
+        encoding="utf-8",
+    )
+    with (
+        patch.object(config_wizard, "is_interactive", return_value=False),
+        patch("builtins.input", return_value="3"),
+    ):
+        assert config_wizard.configure_speed_profile(cfg_path) is True
+
+    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert saved["speed_profile"] == "fast"
+    assert saved["delay_min"] == 0.1
+    assert saved["delay_max"] == 0.2
+    assert saved["api_id"] == 12345
+    assert saved["bots"] == ["@demo_bot"]
+
+    parsed = _build_arg_parser().parse_args(["dast", "@demo_bot", "--speed", "safe"])
+    assert parsed.speed == "safe"
+
+    captured_cfgs = []
+
+    async def fake_run_scan(cfg, bots=None):
+        captured_cfgs.append(cfg)
+        return {bots[0]: "done"}
+
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch("tg_flowmap.dast.scheduler.run_scan", side_effect=fake_run_scan),
+        patch("tg_flowmap.dast.reports.generate_reports", return_value={}),
+        patch("tg_flowmap.dast.state.State") as mock_state,
+    ):
+        mock_state.return_value.close = MagicMock()
+        rc = run_dast_scan("@demo_bot", output_dir=tmp_path / "out", config_path=cfg_path, speed_profile="safe")
+    assert rc == 0
+    assert len(captured_cfgs) == 1
+    assert captured_cfgs[0].speed_profile == "safe"
+    assert captured_cfgs[0].delay_min == 2.0

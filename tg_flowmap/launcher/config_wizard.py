@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from tg_flowmap.core.fs_utils import atomic_write_text
+from tg_flowmap.dast.config import SPEED_PROFILES
 from tg_flowmap.launcher import ui
 from tg_flowmap.launcher.ui import (
     CUSTOM_STYLE,
@@ -94,8 +95,9 @@ def _write_template_if_missing(cfg_path: Path) -> None:
                     "api_hash": "YOUR_TELEGRAM_API_HASH",
                     "session_name": "market_research",
                     "bots": [],
-                    "delay_min": 2.0,
-                    "delay_max": 5.0,
+                    "speed_profile": "balanced",
+                    "delay_min": 0.3,
+                    "delay_max": 0.7,
                 },
                 indent=2,
             ),
@@ -182,8 +184,9 @@ def _quick_configure_telethon(cfg_path: Path) -> bool:
             "session_name": "market_research",
             "bots": [],
             "language": "ru",
-            "delay_min": 2.0,
-            "delay_max": 5.0,
+            "speed_profile": "balanced",
+            "delay_min": 0.3,
+            "delay_max": 0.7,
             "max_depth": 8,
             "max_actions_per_bot": 300,
         }
@@ -252,6 +255,70 @@ def run_telegram_config_wizard(cfg_path: Path) -> bool:
     return False
 
 
+def configure_speed_profile(cfg_path: Path) -> bool:
+    """Выбирает и сохраняет профиль скорости DAST-обхода (safe / balanced / fast) в config.json."""
+    existing_data, read_err = _load_existing_config_for_update(cfg_path)
+    if read_err is not None:
+        if HAS_RICH_UI:
+            console.print(f"[bold red]❌ {read_err}[/bold red]")
+        else:
+            print(f"[ERROR] {read_err}")
+        return False
+
+    if is_interactive():
+        selected = questionary.select(
+            "Профиль скорости DAST-обхода:",
+            choices=[
+                Choice("⚖️  Balanced (рекомендуется: пауза 0.3–0.7 с, stab 0.9 с)", value="balanced"),
+                Choice("🛡️  Safe (консервативный: пауза 2.0–5.0 с, stab 3.0 с)", value="safe"),
+                Choice("⚡ Fast (свои боты/стенды: пауза 0.1–0.2 с, stab 0.9 с)", value="fast"),
+                Choice("⬅️  Отмена", value="back"),
+            ],
+            style=CUSTOM_STYLE,
+        ).ask()
+    else:
+        print("[1] Balanced (по умолчанию: 0.3–0.7 с, stab 0.9 с)")
+        print("[2] Safe (консервативный: 2.0–5.0 с, stab 3.0 с)")
+        print("[3] Fast (быстрый для своих ботов: 0.1–0.2 с, stab 0.9 с)")
+        print("[0] Отмена")
+        raw_choice = input("Профиль [1]: ").strip()
+        selected = (
+            "balanced"
+            if raw_choice in ("", "1")
+            else "safe"
+            if raw_choice == "2"
+            else "fast"
+            if raw_choice == "3"
+            else "back"
+        )
+
+    if selected not in SPEED_PROFILES:
+        return False
+
+    config_data = dict(existing_data) if existing_data is not None else {
+        "api_id": 0,
+        "api_hash": "YOUR_TELEGRAM_API_HASH",
+        "session_name": "market_research",
+        "bots": [],
+        "language": "ru",
+    }
+    config_data["speed_profile"] = selected
+    config_data.update(SPEED_PROFILES[selected])
+    try:
+        atomic_write_text(cfg_path, json.dumps(config_data, ensure_ascii=False, indent=2))
+        if HAS_RICH_UI:
+            console.print(f"[green]✔ Профиль скорости '{selected}' сохранён в {cfg_path.name}.[/green]")
+        else:
+            print(f"✔ Профиль скорости '{selected}' сохранён в {cfg_path.name}")
+        return True
+    except Exception as e:
+        if HAS_RICH_UI:
+            console.print(f"[bold red]❌ Ошибка записи config.json: {e}[/bold red]")
+        else:
+            print(f"[ERROR] Ошибка записи config.json: {e}")
+        return False
+
+
 def handle_config_action() -> None:
     cfg_file = get_config_path()
     can_reset = cfg_file.is_file()
@@ -264,6 +331,7 @@ def handle_config_action() -> None:
     if is_interactive():
         choices = [
             Choice("⚡ Настроить ключи (api_id и api_hash)", value="wizard"),
+            Choice("🚀 Выбрать профиль скорости DAST (safe / balanced / fast)", value="speed"),
             Choice("📝 Открыть config.json в блокноте", value="open"),
         ]
         if can_reset:
@@ -275,6 +343,7 @@ def handle_config_action() -> None:
     else:
         print("[1] Настроить ключи")
         print("[2] Открыть в блокноте")
+        print("[4] Выбрать профиль скорости DAST")
         if can_reset:
             print("[3] Сбросить настройки")
         print("[0] Назад")
@@ -284,6 +353,8 @@ def handle_config_action() -> None:
             if raw in ("", "1")
             else "open"
             if raw == "2"
+            else "speed"
+            if raw == "4"
             else "reset"
             if (raw == "3" and can_reset)
             else "back"
@@ -291,6 +362,8 @@ def handle_config_action() -> None:
 
     if action == "wizard":
         run_telegram_config_wizard(cfg_file)
+    elif action == "speed":
+        configure_speed_profile(cfg_file)
     elif action == "open":
         _write_template_if_missing(cfg_file)
         try:
