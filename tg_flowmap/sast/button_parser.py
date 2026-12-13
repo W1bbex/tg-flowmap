@@ -65,6 +65,8 @@ def _extract_action_field_value(
     evaluated_val: Any,
     local_vars: dict[str, Any],
     active_constants: dict[str, Any],
+    *,
+    allow_empty_dict: bool = False,
 ) -> str | None:
     if evaluated_val is not None:
         if isinstance(evaluated_val, dict):
@@ -72,6 +74,8 @@ def _extract_action_field_value(
                 inner = evaluated_val.get(key)
                 if inner is not None and str(inner) != "":
                     return str(inner)
+            if allow_empty_dict and evaluated_val == {}:
+                return "{}"
             return str(evaluated_val) if evaluated_val else None
         return str(evaluated_val)
     if not isinstance(raw_node, ast.Call):
@@ -107,6 +111,23 @@ def _call_framework_hint(func_node: ast.AST, file_framework: str) -> str:
     return file_framework
 
 
+def _is_known_empty_expr(
+    raw_node: ast.AST | None,
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+) -> bool:
+    if raw_node is None:
+        return True
+    if isinstance(raw_node, ast.Constant):
+        return raw_node.value is None or raw_node.value == ""
+    if isinstance(raw_node, ast.Name):
+        if raw_node.id in local_vars:
+            return local_vars[raw_node.id] in (None, "")
+        if raw_node.id in active_constants:
+            return active_constants[raw_node.id] in (None, "")
+    return False
+
+
 def _fallback_dynamic_action(raw_node: ast.AST | None) -> str | None:
     if raw_node is None:
         return None
@@ -138,9 +159,9 @@ def _build_button_from_fields(
     text = str(text_val) if (text_val is not None and text_val != "") else "Button"
     cb = str(cb_val) if (cb_val is not None and str(cb_val) != "") else None
     url = str(url_val) if (url_val is not None and str(url_val) != "") else None
-    if cb is None and "callback_data" in raw_fields:
+    if cb is None and "callback_data" in raw_fields and not _is_known_empty_expr(raw_fields.get("callback_data"), local_vars, active_constants):
         cb = _fallback_dynamic_action(raw_fields.get("callback_data"))
-    if url is None and "url" in raw_fields:
+    if url is None and "url" in raw_fields and not _is_known_empty_expr(raw_fields.get("url"), local_vars, active_constants):
         url = _fallback_dynamic_action(raw_fields.get("url"))
     web_app_val = _extract_action_field_value(raw_fields.get("web_app"), fields.get("web_app"), local_vars, active_constants)
     switch_inline_val = fields.get("switch_inline_query")
@@ -164,7 +185,7 @@ def _build_button_from_fields(
         raw_fields.get("login_url"), fields.get("login_url"), local_vars, active_constants
     )
     callback_game_val = _extract_action_field_value(
-        raw_fields.get("callback_game"), fields.get("callback_game"), local_vars, active_constants
+        raw_fields.get("callback_game"), fields.get("callback_game"), local_vars, active_constants, allow_empty_dict=True
     )
     pay_val = bool(fields.get("pay")) if "pay" in fields else None
 

@@ -267,3 +267,30 @@ def test_deduplication_does_not_hide_invalid_emoji_on_second_button():
 
     assert len(rows[0]) == 2
     assert any(issue.issue_type == "null_emoji" for issue in bot_map.issues)
+
+
+def test_none_constant_optional_field_and_empty_callback_game(tmp_path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+NOT_SET = None
+
+@dp.message(CommandStart())
+async def start(msg):
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Go", callback_data="ok", url=NOT_SET),
+        InlineKeyboardButton(text="Play", callback_game={}),
+    ]])
+    await msg.answer("Start", reply_markup=kb)
+
+@dp.callback_query(F.data == "ok")
+async def on_ok(call):
+    await call.message.answer("OK")
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+
+    assert not any(i.issue_type == "invalid_button" for i in bot_map.issues)
+    assert any(e.to_node_id == "cb:ok" and e.status == "ok" for e in bot_map.edges)

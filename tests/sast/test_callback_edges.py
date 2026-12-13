@@ -442,3 +442,23 @@ def test_analyzer_rejects_multiple_actions_for_inline_button():
 
     assert any(issue.issue_type == "invalid_button" and issue.severity == "error" for issue in graph.issues)
     assert graph.edges == []
+
+
+def test_message_reply_extracts_text_and_keyboard(tmp_path):
+    from tg_flowmap.sast.parser import AstParser
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+@dp.message(CommandStart())
+async def start(msg):
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Go", callback_data="missing_cb"),
+    ]])
+    await msg.reply("Hi from reply", reply_markup=kb)
+""", encoding="utf-8")
+    assert run_analysis(source, strict=True) == 1
+    parser = AstParser()
+    parser.parse_file(source)
+    assert "cmd:/start" in parser.nodes
+    assert parser.nodes["cmd:/start"].text_template == "Hi from reply"
+    assert parser.nodes["cmd:/start"].keyboard is not None

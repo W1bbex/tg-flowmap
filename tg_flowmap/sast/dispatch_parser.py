@@ -97,7 +97,7 @@ class _DispatchBodyState:
 
 
 def _is_dispatch_call(func_low: str) -> bool:
-    return any(k in func_low for k in _DISPATCH_CALL_HINTS)
+    return func_low == "reply" or any(k in func_low for k in _DISPATCH_CALL_HINTS)
 
 
 def _looks_like_chat_id(val: str) -> bool:
