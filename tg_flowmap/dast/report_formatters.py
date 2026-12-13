@@ -159,6 +159,9 @@ def _format_summary_section(
             blocked_counts[b["blocked_reason"].split(":")[0]] += 1
 
     rec_starts = metrics.get("recovery_start_count", 0)
+    cb_pressed = metrics.get("callbacks_pressed", 0)
+    reply_pressed = metrics.get("reply_buttons_pressed", 0)
+    failed_sends = metrics.get("failed_button_sends", 0)
     local_returns = metrics.get("successful_local_returns", 0)
     avoided = metrics.get("avoided_replays", 0)
     saved_actions = metrics.get("estimated_actions_saved", 0)
@@ -175,11 +178,13 @@ def _format_summary_section(
     ]
     if blocked_counts:
         lines.append("- **Причины блокировки:** " + ", ".join(f"{k}={v}" for k, v in sorted(blocked_counts.items())))
+    failed_note = f" (не отправлено: {failed_sends})" if failed_sends > 0 else ""
     lines.extend([
         "",
         "## Эффективность Graph-First планировщика",
         f"- **Всего Telegram-действий:** {actions_total}",
-        f"- **Первоначальных /start:** {starts_total - rec_starts if starts_total >= rec_starts else starts_total}",
+        f"- **Нажатий кнопок (callback / reply):** {cb_pressed} / {reply_pressed}{failed_note}",
+        f"- **Первоначальных /start:** {starts_total}",
         f"- **Восстановительных /start (Recovery):** {rec_starts}",
         f"- **Локальных возвратов по графу:** {local_returns}",
         f"- **Предотвращено повторных /start с корня:** {avoided}",
@@ -347,6 +352,10 @@ def crawl_coverage_notice(meta: dict | None) -> str:
         details.append("новый обход не запускался")
     if meta.get("frontier_remaining"):
         details.append(f"осталось в очереди: {meta['frontier_remaining']}")
+    if meta.get("unreachable_stale_actions"):
+        details.append(f"потерянные маршруты (stale), пропущено действий: {meta['unreachable_stale_actions']}")
+    if meta.get("exhausted_actions"):
+        details.append(f"исчерпаны повторы действий: {meta['exhausted_actions']}")
     return "Карта неполная" + (f" ({', '.join(details)})." if details else ".")
 
 

@@ -892,3 +892,34 @@ def test_report_separates_distinct_messages_from_same_message_edits(cfg, state):
     assert "**Версии сообщения** (2): v1 (new), v2 (edit)" in report_edited
     assert "До/после последнего изменения:" in report_edited
     assert "- Msg A\n+ Msg A v2" in report_edited
+
+
+def test_markdown_report_renders_initial_and_recovery_start_counts_without_subtraction():
+    price_re = Config().compiled_price()
+    for starts, rec_starts in ((1, 0), (1, 1), (1, 2), (2, 1)):
+        md = format_report_markdown(
+            bot=BOT,
+            screens=[{"id": 1, "screen_id": "s0", "depth_min": 0, "requires_input": False}],
+            transitions=[],
+            routes=[],
+            buttons=[],
+            texts={"s0": "Root"},
+            metrics={
+                "recovery_start_count": rec_starts,
+                "callbacks_pressed": 7,
+                "reply_buttons_pressed": 2,
+                "failed_button_sends": 1 if rec_starts else 0,
+            },
+            actions_total=10,
+            starts_total=starts,
+            premium_by_screen={},
+            versions_by_screen={},
+            media_by_screen={},
+            price_re=price_re,
+        )
+        assert f"- **Первоначальных /start:** {starts}" in md
+        assert f"- **Восстановительных /start (Recovery):** {rec_starts}" in md
+        if rec_starts:
+            assert "- **Нажатий кнопок (callback / reply):** 7 / 2 (не отправлено: 1)" in md
+        else:
+            assert "- **Нажатий кнопок (callback / reply):** 7 / 2\n" in md
