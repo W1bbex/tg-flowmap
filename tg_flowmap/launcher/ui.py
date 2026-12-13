@@ -130,14 +130,23 @@ def open_in_browser(html_path: Path) -> None:
     """Открывает сгенерированную HTML-карту в системном браузере."""
     if not html_path.exists():
         return
-    if HAS_RICH_UI:
-        console.print(f"\n🌐 [bold green]Интерактивная карта открыта в браузере:[/bold green] [cyan]{html_path.resolve()}[/cyan]")
-    else:
-        print(f"\n🌐 Интерактивная карта: {html_path.resolve()}")
+    resolved = html_path.resolve()
     try:
-        webbrowser.open(html_path.resolve().as_uri())
+        opened = webbrowser.open(resolved.as_uri())
     except Exception as e:
-        msg = f"[!] Не удалось открыть браузер автоматически: {e}\n    Откройте файл вручную: {html_path.resolve()}"
+        msg = f"[!] Не удалось открыть браузер автоматически: {e}\n    Откройте файл вручную: {resolved}"
+        if HAS_RICH_UI:
+            console.print(f"[yellow]{msg}[/yellow]")
+        else:
+            print(msg)
+        return
+    if opened:
+        if HAS_RICH_UI:
+            console.print(f"\n🌐 [bold green]Интерактивная карта открыта в браузере:[/bold green] [cyan]{resolved}[/cyan]")
+        else:
+            print(f"\n🌐 Интерактивная карта: {resolved}")
+    else:
+        msg = f"[!] Браузер не открыл карту автоматически.\n    Откройте файл вручную: {resolved}"
         if HAS_RICH_UI:
             console.print(f"[yellow]{msg}[/yellow]")
         else:

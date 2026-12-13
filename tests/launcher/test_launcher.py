@@ -473,3 +473,27 @@ def test_config_reset_can_remove_invalid_file_after_confirmation(tmp_path, monke
     with patch("builtins.input", side_effect=["3", "yes"]):
         config_wizard.handle_config_action()
     assert not cfg.exists()
+
+
+def test_open_in_browser_checks_return_value(tmp_path: Path, capsys):
+    from tg_flowmap.launcher import ui
+
+    html_file = tmp_path / "map.html"
+    html_file.write_text("<html></html>", encoding="utf-8")
+
+    with (
+        patch.object(ui, "HAS_RICH_UI", False),
+        patch("tg_flowmap.launcher.ui.webbrowser.open", return_value=False),
+    ):
+        ui.open_in_browser(html_file)
+    out_false = capsys.readouterr().out
+    assert "не открыл карту автоматически" in out_false
+    assert "Интерактивная карта:" not in out_false
+
+    with (
+        patch.object(ui, "HAS_RICH_UI", False),
+        patch("tg_flowmap.launcher.ui.webbrowser.open", return_value=True),
+    ):
+        ui.open_in_browser(html_file)
+    out_true = capsys.readouterr().out
+    assert "Интерактивная карта:" in out_true
