@@ -338,9 +338,55 @@ class ActionsRepository:
 
     def mark_action_explored(self, bot: str, action_id: str) -> None:
         self._db.exec(
-            "UPDATE stable_actions SET explored=1 WHERE bot=? AND action_id=?",
+            "UPDATE stable_actions SET explored=1, exhausted_reason=NULL, exhausted_attempts=0 "
+            "WHERE bot=? AND action_id=?",
             (bot, action_id),
         )
+
+    def mark_action_exhausted(
+        self, bot: str, action_id: str, reason: str, attempts: int = 0
+    ) -> None:
+        self._db.exec(
+            "UPDATE stable_actions SET explored=1, exhausted_reason=?, exhausted_attempts=? "
+            "WHERE bot=? AND action_id=?",
+            (reason, attempts, bot, action_id),
+        )
+
+    def exhausted_actions_list(self, bot: str, include_reply: bool = True) -> list[dict]:
+        type_clause = "button_type IN ('callback', 'reply')" if include_reply else "button_type = 'callback'"
+        rows = self._db.query(
+            f"""
+            SELECT action_id, source_screen_id, label, button_type,
+                   exhausted_reason, exhausted_attempts
+            FROM stable_actions
+            WHERE bot=? AND exhausted_reason IS NOT NULL AND exhausted_reason != ''
+              AND (blocked_reason IS NULL OR blocked_reason='')
+              AND {type_clause}
+            ORDER BY source_screen_id, row, col
+            """,
+            (bot,),
+        )
+        return [dict(r) for r in rows]
+
+    def unreachable_stale_actions_count(self, bot: str, include_reply: bool = True) -> int:
+        type_clause = "button_type IN ('callback', 'reply')" if include_reply else "button_type = 'callback'"
+        row = self._db.query_one(
+            f"""
+            SELECT COUNT(*) AS cnt FROM stable_actions sa
+            WHERE sa.bot=? AND sa.explored=0 AND (sa.blocked_reason IS NULL OR sa.blocked_reason='')
+              AND {type_clause}
+              AND EXISTS (
+                  SELECT 1 FROM routes r
+                  WHERE r.bot=sa.bot AND r.screen_id=sa.source_screen_id AND r.status='stale'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM routes r
+                  WHERE r.bot=sa.bot AND r.screen_id=sa.source_screen_id AND r.status!='stale'
+              )
+            """,
+            (bot,),
+        )
+        return int(row["cnt"]) if row else 0
 
     def add_callback(
         self,
@@ -423,3 +469,18 @@ class ActionsRepository:
 
     def transitions_all(self, bot: str) -> list[dict]:
         return [dict(r) for r in self._db.query("SELECT * FROM transitions WHERE bot=? ORDER BY id", (bot,))]
+
+    def retarget_transitions(
+        self,
+        bot: str,
+        from_screen: str,
+        action_label: str,
+        old_to_screen: str,
+        new_to_screen: str,
+    ) -> int:
+        cur = self._db.exec(
+            "UPDATE transitions SET to_screen=? "
+            "WHERE bot=? AND from_screen=? AND action=? AND to_screen=?",
+            (new_to_screen, bot, from_screen, action_label, old_to_screen),
+        )
+        return cur.rowcount

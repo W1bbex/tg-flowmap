@@ -51,6 +51,19 @@ class NavigationRepository:
     def graph_edges_all(self, bot: str) -> list[dict]:
         return [dict(r) for r in self._db.query("SELECT * FROM graph_edges WHERE bot=? ORDER BY id", (bot,))]
 
+    def delete_graph_edge(
+        self,
+        bot: str,
+        source_screen_id: str,
+        action_id: str,
+        destination_screen_id: str,
+    ) -> int:
+        cur = self._db.exec(
+            "DELETE FROM graph_edges WHERE bot=? AND source_screen_id=? AND action_id=? AND destination_screen_id=?",
+            (bot, source_screen_id, action_id, destination_screen_id),
+        )
+        return cur.rowcount
+
     def metric_incr(self, bot: str, key: str, delta: int = 1) -> int:
         with self._db.transaction() as conn:
             conn.execute(
@@ -113,6 +126,10 @@ class NavigationRepository:
 
     def mark_route_stale(self, bot: str, route_id: str) -> None:
         self._db.exec("UPDATE routes SET status='stale' WHERE bot=? AND route_id=?", (bot, route_id))
+
+    def delete_route(self, bot: str, route_id: str) -> int:
+        cur = self._db.exec("DELETE FROM routes WHERE bot=? AND route_id=?", (bot, route_id))
+        return cur.rowcount
 
     def routes_all(self, bot: str) -> list[dict]:
         rows = [dict(r) for r in self._db.query("SELECT * FROM routes WHERE bot=? ORDER BY depth, id", (bot,))]

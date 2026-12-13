@@ -175,6 +175,15 @@ class State:
     def mark_action_explored(self, bot: str, action_id: str) -> None:
         self.actions.mark_action_explored(bot, action_id)
 
+    def mark_action_exhausted(self, bot: str, action_id: str, reason: str, attempts: int = 0) -> None:
+        self.actions.mark_action_exhausted(bot, action_id, reason, attempts=attempts)
+
+    def exhausted_actions_list(self, bot: str, include_reply: bool = True) -> list[dict]:
+        return self.actions.exhausted_actions_list(bot, include_reply=include_reply)
+
+    def unreachable_stale_actions_count(self, bot: str, include_reply: bool = True) -> int:
+        return self.actions.unreachable_stale_actions_count(bot, include_reply=include_reply)
+
     def add_callback(self, bot: str, button_rowid: int, action_id: str, res: CallbackResult) -> int:
         return self.actions.add_callback(bot, button_rowid, action_id, res)
 
@@ -206,9 +215,30 @@ class State:
     def transitions_all(self, bot: str) -> list[dict]:
         return self.actions.transitions_all(bot)
 
+    def retarget_transitions(
+        self,
+        bot: str,
+        from_screen: str,
+        action_label: str,
+        old_to_screen: str,
+        new_to_screen: str,
+    ) -> int:
+        return self.actions.retarget_transitions(
+            bot, from_screen, action_label, old_to_screen, new_to_screen
+        )
+
     # ------------------------------------------------------------------ navigation & telemetry
     def upsert_graph_edge(self, bot: str, edge: dict) -> None:
         self.navigation.upsert_graph_edge(bot, edge)
+
+    def delete_graph_edge(
+        self,
+        bot: str,
+        source_screen_id: str,
+        action_id: str,
+        destination_screen_id: str,
+    ) -> int:
+        return self.navigation.delete_graph_edge(bot, source_screen_id, action_id, destination_screen_id)
 
     def graph_edges_all(self, bot: str) -> list[dict]:
         return self.navigation.graph_edges_all(bot)
@@ -233,6 +263,9 @@ class State:
 
     def mark_route_stale(self, bot: str, route_id: str) -> None:
         self.navigation.mark_route_stale(bot, route_id)
+
+    def delete_route(self, bot: str, route_id: str) -> int:
+        return self.navigation.delete_route(bot, route_id)
 
     def routes_all(self, bot: str) -> list[dict]:
         return self.navigation.routes_all(bot)

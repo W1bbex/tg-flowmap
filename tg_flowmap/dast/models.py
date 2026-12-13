@@ -205,9 +205,11 @@ class StableAction:
     url: str | None = None
     blocked_reason: str | None = None
     explored: bool = False
+    exhausted_reason: str | None = None
+    exhausted_attempts: int = 0
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "action_id": self.action_id,
             "source_screen_id": self.source_screen_id,
             "row": self.row,
@@ -224,6 +226,10 @@ class StableAction:
             "blocked_reason": self.blocked_reason,
             "explored": self.explored,
         }
+        if self.exhausted_reason is not None:
+            data["exhausted_reason"] = self.exhausted_reason
+            data["exhausted_attempts"] = self.exhausted_attempts
+        return data
 
 
 @dataclass
@@ -278,6 +284,10 @@ class CrawlerMetrics:
     telegram_actions: int = 0
     callbacks_pressed: int = 0
     reply_buttons_pressed: int = 0
+    explore_button_presses: int = 0
+    local_nav_button_presses: int = 0
+    replay_button_presses: int = 0
+    failed_button_sends: int = 0
     text_answers_sent: int = 0
     start_count: int = 0
     recovery_start_count: int = 0
@@ -292,6 +302,10 @@ class CrawlerMetrics:
             "telegram_actions": self.telegram_actions,
             "callbacks_pressed": self.callbacks_pressed,
             "reply_buttons_pressed": self.reply_buttons_pressed,
+            "explore_button_presses": self.explore_button_presses,
+            "local_nav_button_presses": self.local_nav_button_presses,
+            "replay_button_presses": self.replay_button_presses,
+            "failed_button_sends": self.failed_button_sends,
             "text_answers_sent": self.text_answers_sent,
             "start_count": self.start_count,
             "recovery_start_count": self.recovery_start_count,

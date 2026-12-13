@@ -217,3 +217,39 @@ def test_idempotent_migration_preserves_old_data(tmp_path):
     state._migrate()
     assert state.bot_info("@legacy_bot")["status"] == "done"
     state.close()
+
+
+def test_idempotent_migration_adds_exhausted_columns_to_stable_actions(tmp_path):
+    """Verifies legacy stable_actions table receives exhausted_reason and exhausted_attempts."""
+    from tg_flowmap.dast.state import State
+
+    db_file = tmp_path / "old_actions.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        "CREATE TABLE stable_actions("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL, action_id TEXT NOT NULL, "
+        "source_screen_id TEXT NOT NULL, row INTEGER NOT NULL, col INTEGER NOT NULL, "
+        "label TEXT NOT NULL, label_norm TEXT NOT NULL, button_type TEXT NOT NULL, "
+        "blocked_reason TEXT, explored INTEGER DEFAULT 0, "
+        "UNIQUE(bot, source_screen_id, row, col, label_norm, button_type))"
+    )
+    conn.execute(
+        "INSERT INTO stable_actions(bot, action_id, source_screen_id, row, col, label, label_norm, button_type) "
+        "VALUES('@b', 'act_1', 's0', 0, 0, 'Tap', 'tap', 'callback')"
+    )
+    conn.commit()
+    conn.close()
+
+    state = State(db_file)
+    try:
+        row = state._query_one("SELECT * FROM stable_actions WHERE action_id='act_1'")
+        assert row is not None
+        assert row["exhausted_reason"] is None
+        assert row["exhausted_attempts"] == 0
+        state.mark_action_exhausted("@b", "act_1", "action_exhausted:timeout", attempts=3)
+        exhausted = state.exhausted_actions_list("@b")
+        assert len(exhausted) == 1
+        assert exhausted[0]["exhausted_reason"] == "action_exhausted:timeout"
+        assert exhausted[0]["exhausted_attempts"] == 3
+    finally:
+        state.close()

@@ -11,6 +11,7 @@ import hashlib
 from .screen_identity import (
     buttons_signature,
     entities_signature,
+    entry_context_of,
     match_button_instance,
     media_signature,
     normalize_text,
@@ -20,9 +21,16 @@ from .screen_identity import (
 )
 
 
-def route_fingerprint(screen_fp: str, parent_route_fp: str | None, entry_action: str | None) -> str:
-    """Fingerprint маршрута: canonical screen + родитель + действие входа."""
+def route_fingerprint(
+    screen_fp: str,
+    parent_route_fp: str | None,
+    entry_action: str | None,
+    entry_action_id: str | None = None,
+) -> str:
+    """Fingerprint маршрута: canonical screen + родитель + действие входа (+ action_id)."""
     payload = f"{screen_fp}|{parent_route_fp or ''}|{entry_action or ''}"
+    if entry_action_id:
+        payload = f"{payload}|{entry_action_id}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -48,4 +56,5 @@ __all__ = [
     "route_fingerprint",
     "route_id_of",
     "button_fingerprint",
+    "entry_context_of",
 ]

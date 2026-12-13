@@ -150,21 +150,35 @@ def screen_fingerprint(
     media: list[dict | Any],
     volatile_patterns: Iterable[re.Pattern] = (),
     has_force_reply: bool = False,
+    context_key: str | None = None,
 ) -> str:
     """Генерирует SHA-256 fingerprint канонического экрана."""
     raw_entities = [e.to_dict() if hasattr(e, "to_dict") else e for e in entities]
     raw_buttons = [b.to_dict() if hasattr(b, "to_dict") else b for b in buttons]
     raw_media = [m.to_dict() if hasattr(m, "to_dict") else m for m in media]
 
-    payload = {
+    payload: dict[str, Any] = {
         "t": normalize_text(text, volatile_patterns),
         "e": entities_signature(text, raw_entities, volatile_patterns),
         "b": buttons_signature(raw_buttons),
         "m": media_signature(raw_media),
         "fr": bool(has_force_reply),
     }
+    if context_key:
+        payload["ctx"] = context_key
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def entry_context_of(
+    from_screen_id: str | None,
+    action_id: str | None,
+    label: str | None = None,
+) -> str | None:
+    """Формирует ключ контекста входа (родительский экран + действие), не используя raw callback_data."""
+    if not from_screen_id:
+        return None
+    return f"{from_screen_id}|{action_id or normalize_text(label or '')}"
 
 
 def screen_id_of(fp: str) -> str:

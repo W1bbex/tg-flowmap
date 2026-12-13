@@ -695,4 +695,230 @@ def test_navigation_graph_outgoing_index_handles_instability_and_failures():
     assert e2.failure_count == 1
 
 
+def _run_collision_suite(cfg, state, tmp_path, *, fsm_same_callbacks: bool):
+    from tg_flowmap.dast.reports import build_graph
+
+    class CollisionBotNavigator(FakeNavigator):
+        def __init__(self, fsm_mode: bool):
+            self.branch: str | None = None
+            self.fsm_mode = fsm_mode
+            self.root_msg = FakeMessage(
+                1,
+                "Главное меню",
+                reply_markup=inline_markup([
+                    [("Северный филиал", b"north"), ("Южный филиал", b"south")]
+                ]),
+            )
+            super().__init__(self.root_msg, {})
+
+        def _info_msg(self, branch_key: str) -> FakeMessage:
+            if self.fsm_mode:
+                btns = [[("Контакты", b"contacts"), ("Назад", b"back_root")]]
+            else:
+                cb_contacts = b"c_north" if branch_key == "north" else b"c_south"
+                btns = [[("Контакты", cb_contacts), ("Назад", b"back_root")]]
+            return FakeMessage(2, "Информация о филиале", reply_markup=inline_markup(btns))
+
+        def _addr_msg(self, branch_key: str) -> FakeMessage:
+            text = "Северная улица, 1" if branch_key == "north" else "Южная улица, 2"
+            return FakeMessage(3, text, reply_markup=inline_markup([[("В меню", b"to_menu")]]))
+
+        async def send_start(self):
+            self.starts += 1
+            self.branch = None
+            return PressOutcome(kind="new", message=self.root_msg)
+
+        async def press_button(self, button, message_id):
+            data = button.callback_data
+            self.presses.append(data)
+            if data == b"north":
+                self.branch = "north"
+                return PressOutcome(kind="edit", message=self._info_msg("north"))
+            if data == b"south":
+                self.branch = "south"
+                return PressOutcome(kind="edit", message=self._info_msg("south"))
+            if data in (b"c_north", b"c_south", b"contacts"):
+                active = (
+                    "north" if data == b"c_north"
+                    else ("south" if data == b"c_south" else (self.branch or "north"))
+                )
+                return PressOutcome(kind="edit", message=self._addr_msg(active))
+            if data in (b"back_root", b"to_menu"):
+                self.branch = None
+                return PressOutcome(kind="edit", message=self.root_msg)
+            return PressOutcome(kind="timeout")
+
+    nav = CollisionBotNavigator(fsm_same_callbacks)
+    crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
+    assert asyncio.run(crawler.run()) == "done"
+
+    graph = build_graph(state, BOT)
+    meta = graph["crawl_meta"]
+    assert meta["complete"] is True
+    assert meta["unreachable_stale_actions"] == 0
+    assert not [e for e in state.errors_list(BOT) if e["kind"] == "replay_mismatch"]
+
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    assert len(nodes) == 5
+    directed_pairs = {(e["from"], e["to"], e["action"]) for e in graph["edges"] if e["to"]}
+    assert len(directed_pairs) == 8
+
+    north_addr_id = next(nid for nid, n in nodes.items() if "Северная улица" in n["text"])
+    south_addr_id = next(nid for nid, n in nodes.items() if "Южная улица" in n["text"])
+    north_branch_edges = [e for e in directed_pairs if e[2] == "Северный филиал"]
+    south_branch_edges = [e for e in directed_pairs if e[2] == "Южный филиал"]
+    assert len(north_branch_edges) == 1 and len(south_branch_edges) == 1
+    north_info_id = north_branch_edges[0][1]
+    south_info_id = south_branch_edges[0][1]
+    assert north_info_id != south_info_id
+    assert (north_info_id, north_addr_id, "Контакты") in directed_pairs
+    assert (south_info_id, south_addr_id, "Контакты") in directed_pairs
+
+
+def test_collision_split_distinct_callbacks(cfg, state, tmp_path):
+    _run_collision_suite(cfg, state, tmp_path, fsm_same_callbacks=False)
+
+
+def test_collision_split_identical_callbacks_with_fsm(cfg, state, tmp_path):
+    _run_collision_suite(cfg, state, tmp_path, fsm_same_callbacks=True)
+
+
+def test_twins_stock_and_shared_submenu_without_spurious_splits(cfg, state, tmp_path):
+    from tg_flowmap.dast.reports import build_graph
+
+    # 1) twins: distinct branch titles -> 5 screens, 8 edges
+    root = FakeMessage(1, "Меню", reply_markup=inline_markup([[("Север", b"n"), ("Юг", b"s")]]))
+    n_msg = FakeMessage(2, "Северный филиал", reply_markup=inline_markup([[("Контакты", b"cn"), ("Назад", b"back")]]))
+    s_msg = FakeMessage(3, "Южный филиал", reply_markup=inline_markup([[("Контакты", b"cs"), ("Назад", b"back")]]))
+    an = FakeMessage(4, "Адрес Север", reply_markup=inline_markup([[("В меню", b"back")]]))
+    as_ = FakeMessage(5, "Адрес Юг", reply_markup=inline_markup([[("В меню", b"back")]]))
+    nav_twins = FakeNavigator(root, {
+        b"n": {"kind": "edit", "msg": n_msg},
+        b"s": {"kind": "edit", "msg": s_msg},
+        b"cn": {"kind": "edit", "msg": an},
+        b"cs": {"kind": "edit", "msg": as_},
+        b"back": {"kind": "edit", "msg": root},
+    })
+    c_twins, _ = make_crawler(cfg, state, nav_twins, "@twins", tmp_path)
+    assert asyncio.run(c_twins.run()) == "done"
+    g_twins = build_graph(state, "@twins")
+    assert g_twins["crawl_meta"]["complete"] is True
+    assert len(g_twins["nodes"]) == 5
+    assert len({(e["from"], e["to"], e["action"]) for e in g_twins["edges"]}) == 8
+
+    # 2) stock: changing stock count + random callback tokens -> stays 3 screens
+    class StockNav(FakeNavigator):
+        def __init__(self):
+            self.stock = 5
+            self.menu = FakeMessage(1, "Меню", reply_markup=inline_markup([[("Склад", b"stock")]]))
+            super().__init__(self.menu, {})
+
+        async def press_button(self, button, message_id):
+            self.presses.append(button.callback_data)
+            if button.callback_data == b"stock":
+                self.stock -= 1
+                tok = f"card_tok_{self.stock}".encode()
+                card = FakeMessage(
+                    2,
+                    f"Товар X\nВ наличии: {self.stock}",
+                    reply_markup=inline_markup([[("Обновить", tok), ("Назад", b"back")]]),
+                )
+                return PressOutcome(kind="edit", message=card)
+            if (button.callback_data or b"").startswith(b"card_tok_"):
+                return PressOutcome(kind="edit", message=FakeMessage(3, "Подробности позиции", reply_markup=None))
+            if button.callback_data == b"back":
+                return PressOutcome(kind="edit", message=self.menu)
+            return PressOutcome(kind="timeout")
+
+    c_stock, _ = make_crawler(cfg, state, StockNav(), "@stock", tmp_path)
+    assert asyncio.run(c_stock.run()) == "done"
+    g_stock = build_graph(state, "@stock")
+    assert len(g_stock["nodes"]) == 3
+    assert g_stock["crawl_meta"]["complete"] is True
+
+    # 3) non-divergent shared submenu -> stays 4 screens (Root, A, B, Help) without splitting Help
+    s_root = FakeMessage(1, "Root", reply_markup=inline_markup([[("A", b"a"), ("B", b"b")]]))
+    s_a = FakeMessage(2, "Branch A", reply_markup=inline_markup([[("Help", b"h1"), ("Back", b"r")]]))
+    s_b = FakeMessage(3, "Branch B", reply_markup=inline_markup([[("Help", b"h2"), ("Back", b"r")]]))
+    s_help = FakeMessage(4, "Shared Help", reply_markup=inline_markup([[("FAQ", b"faq"), ("Back", b"r")]]))
+    s_faq = FakeMessage(5, "FAQ Body", reply_markup=inline_markup([[("Menu", b"r")]]))
+    nav_shared = FakeNavigator(s_root, {
+        b"a": {"kind": "edit", "msg": s_a},
+        b"b": {"kind": "edit", "msg": s_b},
+        b"h1": {"kind": "edit", "msg": s_help},
+        b"h2": {"kind": "edit", "msg": s_help},
+        b"faq": {"kind": "edit", "msg": s_faq},
+        b"r": {"kind": "edit", "msg": s_root},
+    })
+    c_shared, _ = make_crawler(cfg, state, nav_shared, "@shared", tmp_path)
+    assert asyncio.run(c_shared.run()) == "done"
+    g_shared = build_graph(state, "@shared")
+    assert len(g_shared["nodes"]) == 5  # Root, A, B, Shared Help, FAQ Body (no duplicate Help)
+    assert g_shared["crawl_meta"]["complete"] is True
+
+
+def test_catalog_back_button_optimization_cuts_redundant_actions(cfg, state, tmp_path):
+    from tg_flowmap.dast.reports import build_graph
+
+    cfg.max_actions_per_bot = 500
+    cfg.max_depth = 8
+
+    cat_rows = [[(f"Cat {c}", f"cat_{c}".encode())] for c in range(8)]
+    root_msg = FakeMessage(1, "Catalog Root", reply_markup=inline_markup(cat_rows))
+    transitions: dict[bytes, dict] = {}
+    for c in range(8):
+        prod_rows = [[(f"Prod {c}_{p}", f"prod_{c}_{p}".encode())] for p in range(12)]
+        prod_rows.append([("Back", b"back_root")])
+        cat_msg = FakeMessage(10 + c, f"Category {c}", reply_markup=inline_markup(prod_rows))
+        transitions[f"cat_{c}".encode()] = {"kind": "edit", "msg": cat_msg}
+        for p in range(12):
+            prod_msg = FakeMessage(
+                100 + c * 20 + p,
+                f"Product {c} / {p}",
+                reply_markup=inline_markup([[("Back", f"back_cat_{c}".encode())]]),
+            )
+            transitions[f"prod_{c}_{p}".encode()] = {"kind": "edit", "msg": prod_msg}
+        transitions[f"back_cat_{c}".encode()] = {"kind": "edit", "msg": cat_msg}
+    transitions[b"back_root"] = {"kind": "edit", "msg": root_msg}
+
+    nav = FakeNavigator(root_msg, transitions)
+    crawler, _ = make_crawler(cfg, state, nav, "@catalog", tmp_path)
+    assert asyncio.run(crawler.run()) == "done"
+
+    graph = build_graph(state, "@catalog")
+    assert graph["crawl_meta"]["complete"] is True
+    assert len(graph["nodes"]) == 105
+    directed_edges = {(e["from"], e["to"], e["action"]) for e in graph["edges"] if e["to"]}
+    assert len(directed_edges) == 208
+    # Baseline without optimization took 432 actions (431 presses); now well under 280.
+    assert crawler.context.actions_count() <= 280
+
+
+def test_divergent_back_button_return_is_not_marked_explored(cfg, state, tmp_path):
+    root_msg = FakeMessage(1, "Root", reply_markup=inline_markup([[("Next", b"next")]]))
+    next_msg = FakeMessage(2, "Next", reply_markup=inline_markup([[("Back", b"weird_back")]]))
+    other_msg = FakeMessage(3, "Unexpected", reply_markup=None)
+    nav = FakeNavigator(root_msg, {
+        b"next": {"kind": "edit", "msg": next_msg},
+        b"weird_back": {"kind": "edit", "msg": other_msg},
+    })
+    crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
+
+    async def scenario():
+        await crawler._start_conversation()
+        root_sid = crawler.context.current_screen_id
+        root_row = state.get_screen(BOT, root_sid)
+        next_ref, _, next_rowid = await crawler.observer.observe(
+            next_msg, "edit", 1, None, [], "Next", None, create_route=True
+        )
+        crawler.context.set_position(next_ref.screen_id, next_msg, next_rowid)
+
+        ok = await crawler.recovery._try_back_button_return(root_sid, root_row, [])
+        assert ok is False
+        back_act = next(a for a in state.actions_for_screen(BOT, next_ref.screen_id) if a["label"] == "Back")
+        assert back_act["explored"] == 0
+
+    asyncio.run(scenario())
+
+
 

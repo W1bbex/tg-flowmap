@@ -183,6 +183,36 @@ class NavigationGraph:
                 if self.state is not None:
                     self.state.upsert_graph_edge(self.bot, edge.to_dict())
 
+    def retarget_edge(
+        self,
+        source_screen_id: str,
+        action_id: str,
+        old_destination_screen_id: str,
+        new_destination_screen_id: str,
+        result_type: str = "edit",
+    ) -> EdgeInfo:
+        """Переносит ошибочно склеенное ребро на уточнённый целевой экран."""
+        old_key = (source_screen_id, action_id, old_destination_screen_id)
+        old_edge = self.edges.pop(old_key, None)
+        if old_edge is not None:
+            out_list = self.outgoing.get(source_screen_id, [])
+            if old_edge in out_list:
+                out_list.remove(old_edge)
+            in_list = self.incoming.get(old_destination_screen_id, [])
+            if old_edge in in_list:
+                in_list.remove(old_edge)
+        if self.state is not None:
+            self.state.delete_graph_edge(
+                self.bot, source_screen_id, action_id, old_destination_screen_id
+            )
+        return self.record_transition(
+            source_screen_id=source_screen_id,
+            action_id=action_id,
+            destination_screen_id=new_destination_screen_id,
+            result_type=old_edge.result_type if old_edge is not None else result_type,
+            success=True,
+        )
+
     def get_outgoing(self, screen_id: str) -> list[EdgeInfo]:
         return list(self.outgoing.get(screen_id, ()))
 

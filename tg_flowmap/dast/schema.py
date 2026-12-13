@@ -155,6 +155,8 @@ CREATE TABLE IF NOT EXISTS stable_actions(
   url TEXT,
   blocked_reason TEXT,
   explored INTEGER DEFAULT 0,
+  exhausted_reason TEXT,
+  exhausted_attempts INTEGER DEFAULT 0,
   created_at TEXT,
   UNIQUE(bot, source_screen_id, row, col, label_norm, button_type)
 );
@@ -237,5 +239,9 @@ _MIGRATION_COLUMNS: dict[str, dict[str, str]] = {
     },
     "transitions": {
         "action_id": "TEXT",
+    },
+    "stable_actions": {
+        "exhausted_reason": "TEXT",
+        "exhausted_attempts": "INTEGER DEFAULT 0",
     },
 }
