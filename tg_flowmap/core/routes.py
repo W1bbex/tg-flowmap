@@ -15,6 +15,7 @@ class RoutePattern:
     value: str
     match: MatchKind = "exact"
     normalization: Normalization = ()
+    constraints: tuple[RoutePattern, ...] = ()
 
     @property
     def label(self) -> str:
@@ -24,7 +25,7 @@ class RoutePattern:
         right = "*" if self.match in ("prefix", "contains") else ""
         return f"{left}{self.value}{right}"
 
-    def matches(self, value: str) -> bool:
+    def _matches_self(self, value: str) -> bool:
         for method, argument in self.normalization:
             if method == "lower":
                 value = value.lower()
@@ -54,6 +55,9 @@ class RoutePattern:
                 return False
         return value == self.value
 
+    def matches(self, value: str) -> bool:
+        return self._matches_self(value) and all(c.matches(value) for c in self.constraints)
+
 
 def legacy_pattern(kind: RouteKind, value: str) -> RoutePattern:
     if value.startswith("re:"):
@@ -72,14 +76,16 @@ def intersect_routes(left: RoutePattern, right: RoutePattern) -> RoutePattern | 
         return None
     if left == right:
         return left
-    if left.match == "exact" and not left.normalization:
+    if left.match == "exact" and not left.normalization and not left.constraints:
         return left if right.matches(left.value) else None
-    if right.match == "exact" and not right.normalization:
+    if right.match == "exact" and not right.normalization and not right.constraints:
         return right if left.matches(right.value) else None
-    if left.match == right.match and left.normalization == right.normalization:
-        if left.match == "prefix":
-            if left.value.startswith(right.value):
-                return left
-            if right.value.startswith(left.value):
-                return right
-    return None
+    if left.match == "prefix" and right.match == "prefix" and left.normalization == right.normalization:
+        if left.value.startswith(right.value) and not left.constraints and not right.constraints:
+            return left
+        if right.value.startswith(left.value) and not left.constraints and not right.constraints:
+            return right
+        if not left.value.startswith(right.value) and not right.value.startswith(left.value):
+            return None
+    constraints = tuple(dict.fromkeys((*left.constraints, right)))
+    return RoutePattern(left.kind, left.value, left.match, left.normalization, constraints=constraints)

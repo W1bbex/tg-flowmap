@@ -558,3 +558,26 @@ async def denied(c):
 
     assert parser.nodes["cmd:/settings"].keyboard is not None
     assert parser.nodes["cb:settings_menu"].keyboard is None
+
+
+def test_command_filter_intersection_with_endswith_and_exact_text(tmp_path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+@dp.message(CommandStart())
+async def start(m):
+    menu = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="Main menu")]])
+    await m.answer("Start", reply_markup=menu)
+
+@dp.message(F.text.endswith("menu") & (F.text == "Main menu"))
+async def open_menu(m):
+    await m.answer("Menu")
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    bot_map = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    assert any(
+        e.from_node_id == "cmd:/start" and e.button_text == "Main menu" and e.to_node_id == "txt:Main menu"
+        for e in bot_map.edges
+    )

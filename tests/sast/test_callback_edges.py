@@ -464,6 +464,21 @@ async def start(msg):
     assert parser.nodes["cmd:/start"].keyboard is not None
 
 
+def test_startswith_with_offset_is_ignored(tmp_path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+    from tg_flowmap.sast.parser import AstParser
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+async def on_cb(c):
+    if c.data.startswith("HE", 1):
+        await c.message.answer("Offset")
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    assert GraphAnalyzer(parser.nodes, parser.keyboards)._resolve_targets("HELP") == [("unresolved:HELP", "dead_end")]
+
+
 def test_callback_data_with_trailing_fields_requires_full_segment(tmp_path):
     from tg_flowmap.sast.analyzer import GraphAnalyzer
     from tg_flowmap.sast.parser import AstParser
@@ -483,3 +498,20 @@ async def show_item(c):
     analyzer = GraphAnalyzer(parser.nodes, parser.keyboards)
     assert analyzer._resolve_targets("item:show:42") == [("cb:item:show:*", "dynamic")]
     assert analyzer._resolve_targets("item:show") == [("unresolved:item:show", "dead_end")]
+
+
+def test_intersect_compatible_prefix_and_regex(tmp_path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+    from tg_flowmap.sast.parser import AstParser
+
+    source = tmp_path / "bot.py"
+    source.write_text("""
+@dp.callback_query(F.data.startswith("HE") & F.data.regexp(r"^HELP$"))
+async def exact_help(c):
+    await c.message.answer("Help")
+""", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(source)
+    analyzer = GraphAnalyzer(parser.nodes, parser.keyboards)
+    assert analyzer._resolve_targets("HELP") == [("cb:HE*", "dynamic")]
+    assert analyzer._resolve_targets("HELLO") == [("unresolved:HELLO", "dead_end")]
