@@ -9,7 +9,13 @@ from typing import Any
 from .config import DEFAULT_BACK_WORDS
 from .crawler_context import CrawlerContext
 from .crawler_helpers import _outcome_event_type, select_nav_index
-from .fingerprint import match_button_instance, route_fingerprint, route_id_of, stable_action_id
+from .fingerprint import (
+    entry_context_of,
+    match_button_instance,
+    route_fingerprint,
+    route_id_of,
+    stable_action_id,
+)
 from .models import ButtonRef, ScreenRef
 from .observer import ScreenObserver
 from .recovery import RecoveryService
@@ -30,15 +36,6 @@ class ActionRunner:
         self.ctx = context
         self._observer = observer
         self._recovery = recovery
-
-    def _record_button_metric(self, button_type: str | None) -> None:
-        ctx = self.ctx
-        if button_type == "callback":
-            ctx.metrics.callbacks_pressed += 1
-            ctx.state.metric_incr(ctx.bot, "callbacks_pressed", 1)
-        elif button_type == "reply":
-            ctx.metrics.reply_buttons_pressed += 1
-            ctx.state.metric_incr(ctx.bot, "reply_buttons_pressed", 1)
 
     def _mark_edge_unstable(self, source_screen_id: str, action_id: str) -> None:
         ctx = self.ctx
@@ -70,10 +67,14 @@ class ActionRunner:
         depth = screen["depth_min"] if screen else 0
         return "ready", act, instances, depth, ctx.current_msg_rowid
 
-    def _commit_direct_action_failure(self, screen_id: str, action_id: str, exec_res: Any) -> None:
-        if exec_res.outcome is not None:
-            self.ctx.bump_action()
+    def _commit_direct_action_failure(
+        self, screen_id: str, action_id: str, act: dict, exec_res: Any
+    ) -> None:
         self._handle_failed_direct_action(screen_id, action_id, exec_res.reason)
+        if exec_res.outcome is not None:
+            self.ctx.record_button_press(
+                act.get("button_type"), exec_res.outcome, purpose="explore"
+            )
 
     def _commit_direct_action_success(
         self, screen_id: str, action_id: str, act: dict, depth: int, from_rowid: int | None, exec_res: Any
@@ -81,7 +82,7 @@ class ActionRunner:
         ctx = self.ctx
         ctx.reset_errors()
         ctx.action_retries.pop(action_id, None)
-        self._record_button_metric(act.get("button_type"))
+        ctx.action_attempts.pop(action_id, None)
 
         dest_sid = exec_res.actual_screen_ref.screen_id if exec_res.actual_screen_ref else screen_id
         ctx.graph.record_transition(
@@ -120,8 +121,9 @@ class ActionRunner:
         ctx.state.mark_action_explored(ctx.bot, action_id)
         next_msg = exec_res.nav_msg if exec_res.nav_msg is not None else ctx.current_msg
         next_rowid = exec_res.nav_rowid if exec_res.nav_rowid is not None else ctx.current_msg_rowid
-        ctx.set_position(dest_sid, next_msg, next_rowid)
-        ctx.bump_action()
+        next_route_id = route_item["route_id"] if route_item is not None else None
+        ctx.set_position(dest_sid, next_msg, next_rowid, route_id=next_route_id)
+        ctx.record_button_press(act.get("button_type"), exec_res.outcome, purpose="explore")
 
         dest_screen = ctx.state.get_screen(ctx.bot, dest_sid)
         dest_depth = dest_screen["depth_min"] if dest_screen is not None else depth + 1
@@ -148,14 +150,19 @@ class ActionRunner:
         assert act is not None
 
         await ctx.ensure_action_budget_async()
+        entry_ctx = entry_context_of(screen_id, action_id, act.get("label"))
         exec_res = await ctx.executor.execute_action_by_id(
             act,
             ctx.current_msg,
             instances,
-            lambda out: self._observer.observe_outcome_for_step(out, depth=depth + 1),
+            lambda out: self._observer.observe_outcome_for_step(
+                out, depth=depth + 1, context_key=entry_ctx
+            ),
         )
         if not exec_res.success:
-            await asyncio.to_thread(self._commit_direct_action_failure, screen_id, action_id, exec_res)
+            await asyncio.to_thread(
+                self._commit_direct_action_failure, screen_id, action_id, act, exec_res
+            )
             return
 
         dest_sid, dest_requires_input, dest_depth, route_item = await asyncio.to_thread(
@@ -167,11 +174,16 @@ class ActionRunner:
     def _record_missing_current_msg(self, screen_id: str, action_id: str) -> None:
         ctx = self.ctx
         retries = ctx.action_retries.get(action_id, 0) + 1
+        attempts = ctx.action_attempts.get(action_id, 0) + 1
         ctx.action_retries[action_id] = retries
+        ctx.action_attempts[action_id] = attempts
         ctx.bump_errors()
         if retries >= ctx.cfg.max_replans_per_target:
-            ctx.state.mark_action_explored(ctx.bot, action_id)
+            ctx.state.mark_action_exhausted(
+                ctx.bot, action_id, "action_no_current_msg", attempts=attempts
+            )
             ctx.action_retries.pop(action_id, None)
+            ctx.action_attempts.pop(action_id, None)
             ctx.state.errors_add(
                 ctx.bot,
                 "action_no_current_msg",
@@ -187,14 +199,20 @@ class ActionRunner:
         if "blocked" in reason:
             ctx.state.mark_action_explored(ctx.bot, action_id)
             ctx.action_retries.pop(action_id, None)
+            ctx.action_attempts.pop(action_id, None)
             return
 
         retries = ctx.action_retries.get(action_id, 0) + 1
+        attempts = ctx.action_attempts.get(action_id, 0) + 1
         ctx.action_retries[action_id] = retries
+        ctx.action_attempts[action_id] = attempts
         ctx.bump_errors()
         if retries >= ctx.cfg.max_replans_per_target:
-            ctx.state.mark_action_explored(ctx.bot, action_id)
+            ctx.state.mark_action_exhausted(
+                ctx.bot, action_id, f"action_exhausted:{reason}", attempts=attempts
+            )
             ctx.action_retries.pop(action_id, None)
+            ctx.action_attempts.pop(action_id, None)
             ctx.state.errors_add(
                 ctx.bot,
                 "action_exhausted",
@@ -264,17 +282,18 @@ class ActionRunner:
 
     def _commit_local_edge_outcome(self, edge: Any, act: dict, next_depth: int, res: Any) -> bool:
         ctx = self.ctx
+        btn_type = act.get("button_type")
         if not res.success:
             self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
             if res.outcome is not None:
-                ctx.bump_action()
+                ctx.record_button_press(btn_type, res.outcome, purpose="local_nav")
             return False
 
         if res.actual_screen_ref is None and (
             res.reason != "answer_only" or edge.source_screen_id != edge.destination_screen_id
         ):
             self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
-            ctx.bump_action()
+            ctx.record_button_press(btn_type, res.outcome, purpose="local_nav")
             return False
 
         next_sid = res.actual_screen_ref.screen_id if res.actual_screen_ref else edge.destination_screen_id
@@ -290,9 +309,9 @@ class ActionRunner:
             if not existing_routes:
                 self._record_direct_route(edge.source_screen_id, next_sid, edge.action_id, act, next_depth - 1)
             self._mark_edge_unstable(edge.source_screen_id, edge.action_id)
-            ctx.bump_action()
+            ctx.record_button_press(btn_type, res.outcome, purpose="local_nav")
             return False
-        ctx.bump_action()
+        ctx.record_button_press(btn_type, res.outcome, purpose="local_nav")
         return True
 
     async def execute_local_path(self, path_edges: list[Any]) -> bool:
@@ -307,11 +326,14 @@ class ActionRunner:
                 return False
 
             await ctx.ensure_action_budget_async()
+            edge_ctx = entry_context_of(edge.source_screen_id, edge.action_id, act.get("label"))
             res = await ctx.executor.execute_action_by_id(
                 act,
                 ctx.current_msg,
                 instances,
-                lambda out: self._observer.observe_outcome_for_step(out, depth=next_depth),
+                lambda out: self._observer.observe_outcome_for_step(
+                    out, depth=next_depth, context_key=edge_ctx
+                ),
             )
             if not await asyncio.to_thread(self._commit_local_edge_outcome, edge, act, next_depth, res):
                 return False
@@ -434,7 +456,6 @@ class ActionRunner:
     ) -> None:
         ctx = self.ctx
         route_id = item.get("route_id")
-        self._record_button_metric(b.button_type)
         press_action_id = str(getattr(outcome, "action_id", None) or "")
         ctx.state.add_transition(
             ctx.bot,
@@ -464,8 +485,11 @@ class ActionRunner:
                 success=(outcome.kind in ("edit", "new", "answer_only")),
             )
         if outcome.kind in ("edit", "new", "answer_only"):
+            ctx.action_attempts.pop(act_id, None)
             ctx.state.mark_action_explored(ctx.bot, act_id)
-        ctx.bump_action()
+        else:
+            ctx.action_attempts[act_id] = ctx.action_attempts.get(act_id, 0) + 1
+        ctx.record_button_press(b.button_type, outcome, purpose="explore")
 
     async def record_press(self, b: ButtonRef, item: dict, outcome, depth: int) -> None:
         ctx = self.ctx
@@ -480,7 +504,7 @@ class ActionRunner:
             msgs.append((_outcome_event_type(kind), m))
 
         nav_idx = select_nav_index([m for _event_type, m in msgs])
-        observed: list[tuple[object, ScreenRef, bool, int]] = []
+        observed: list[tuple[object, ScreenRef, bool, int, str | None]] = []
         for i, (event_type, m) in enumerate(msgs):
             is_nav = i == nav_idx
             entry = b.label if is_nav else f"{b.label} (+{i})"
@@ -506,16 +530,17 @@ class ActionRunner:
                 act_id if is_nav else None,
                 create_route=is_nav,
                 entry_extra=extra,
+                context_key=entry_context_of(item["screen_id"], act_id, b.label) if is_nav else None,
             )
-            observed.append((m, ref, created, rowid))
+            observed.append((m, ref, created, rowid, ctx.last_observed_route_id if is_nav else None))
 
         to_screen_id: str | None = None
         to_rowid: int | None = None
         nav_created = False
         if observed:
-            nav_msg, nav_ref, nav_created, to_rowid = observed[nav_idx]
+            nav_msg, nav_ref, nav_created, to_rowid, nav_route_id = observed[nav_idx]
             to_screen_id = nav_ref.screen_id
-            ctx.set_position(to_screen_id, nav_msg, to_rowid)
+            ctx.set_position(to_screen_id, nav_msg, to_rowid, route_id=nav_route_id)
         else:
             ctx.current_msg_rowid = from_rowid
 

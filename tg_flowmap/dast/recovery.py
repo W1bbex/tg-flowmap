@@ -9,7 +9,7 @@ from typing import Any
 
 from .crawler_context import CrawlerContext
 from .crawler_helpers import AbortScan, _outcome_event_type, mask_secret, select_nav_index
-from .fingerprint import match_button_instance
+from .fingerprint import entry_context_of, match_button_instance
 from .observer import ScreenObserver
 
 logger = logging.getLogger(__name__)
@@ -66,21 +66,27 @@ class RecoveryService:
             min_confidence=getattr(ctx.cfg, "edge_confidence_threshold", 0.6),
         )
 
-    def _begin_recovery_start(self) -> None:
+    def _record_recovery_start_bump(self) -> None:
         ctx = self.ctx
         ctx.metrics.recovery_start_count += 1
         ctx.state.metric_incr(ctx.bot, "recovery_start_count", 1)
+        ctx.bump_action()
 
     async def return_to_screen(
-        self, target_screen_id: str, path: list[dict], route_id: str | None = None
+        self,
+        target_screen_id: str,
+        path: list[dict],
+        route_id: str | None = None,
+        *,
+        force_replay: bool = False,
     ) -> bool:
         ctx = self.ctx
         target = await asyncio.to_thread(ctx.state.get_screen, ctx.bot, target_screen_id)
         if target is None:
             return False
 
-        # 1) Быстрая попытка: локальный путь через граф
-        if ctx.current_msg is not None and ctx.current_screen_id:
+        # 1) Быстрая попытка: локальный путь через граф (если не требуется точный контекст маршрута)
+        if not force_replay and ctx.current_msg is not None and ctx.current_screen_id:
             local_path = await asyncio.to_thread(self._find_local_return_path, target_screen_id)
             if (
                 self._execute_local_path is not None
@@ -99,7 +105,6 @@ class RecoveryService:
                 return True
 
         # 3) Полный replay: /start + путь
-        await asyncio.to_thread(self._begin_recovery_start)
         return await self.replay_path(target_screen_id, path, route_id)
 
     def _prepare_back_button(self):
@@ -145,36 +150,88 @@ class RecoveryService:
         return back_btn, btn_to_press
 
     def _commit_back_button_transition(
-        self, prev_screen_id: str | None, back_btn, btn_to_press, ref, outcome_kind: str
+        self,
+        prev_screen_id: str | None,
+        prev_msg_rowid: int | None,
+        back_btn,
+        btn_to_press,
+        ref,
+        to_rowid: int | None,
+        outcome: Any,
+        target_screen_id: str,
+        target_fp: str,
     ) -> None:
         ctx = self.ctx
-        act_candidates = ctx.state.actions_for_screen(ctx.bot, prev_screen_id) if prev_screen_id is not None else []
+        if prev_screen_id is None:
+            return
+        act_candidates = ctx.state.actions_for_screen(ctx.bot, prev_screen_id)
         matched_act = next(
             (a for a in act_candidates if a["row"] == back_btn.row and a["col"] == back_btn.col),
             None,
         )
         rec_action_id = matched_act["action_id"] if matched_act else (btn_to_press.button_fp or "act_back")
-        if prev_screen_id is not None:
-            ctx.graph.record_transition(prev_screen_id, rec_action_id, ref.screen_id, outcome_kind, success=True)
+        edge = ctx.graph.record_transition(
+            prev_screen_id, rec_action_id, ref.screen_id, outcome.kind, success=True
+        )
+        confirmed = (
+            outcome.kind in ("edit", "new")
+            and ref.screen_id == target_screen_id
+            and ref.fingerprint == target_fp
+            and edge.is_stable
+        )
+        if confirmed:
+            b_db_id = ctx.state.button_db_id(ctx.bot, prev_screen_id, back_btn.row, back_btn.col)
+            press_action_id = str(getattr(outcome, "action_id", None) or "")
+            ctx.state.add_transition(
+                ctx.bot,
+                prev_screen_id,
+                ref.screen_id,
+                back_btn.label,
+                back_btn.button_type,
+                outcome.kind,
+                b_db_id,
+                None,
+                prev_msg_rowid,
+                to_rowid,
+                action_id=press_action_id or None,
+            )
+            if outcome.callback is not None and b_db_id is not None:
+                ctx.state.add_callback(ctx.bot, b_db_id, press_action_id, outcome.callback)
+            ctx.state.mark_action_explored(ctx.bot, rec_action_id)
 
     async def _try_back_button_return(self, target_screen_id: str, target: Any, path: list[dict]) -> bool:
         ctx = self.ctx
         prev_screen_id = ctx.current_screen_id
+        prev_msg_rowid = ctx.current_msg_rowid
         back_btn, btn_to_press = await asyncio.to_thread(self._prepare_back_button)
         if back_btn is None or btn_to_press is None:
             return False
+        back_ctx = entry_context_of(prev_screen_id, back_btn.button_fp, back_btn.label)
         await ctx.ensure_action_budget_async()
         outcome = await ctx.navigator.press_button(btn_to_press, ctx.current_msg.id)
-        await asyncio.to_thread(ctx.bump_action)
+        await asyncio.to_thread(
+            ctx.record_button_press, btn_to_press.button_type, outcome, "local_nav"
+        )
         if outcome.message is None:
             return False
 
-        nav_res = await self._observer.observe_outcome_messages(outcome, depth=target["depth_min"])
+        nav_res = await self._observer.observe_outcome_messages(
+            outcome, depth=target["depth_min"], context_key=back_ctx
+        )
         if nav_res is None:
             return False
         nav_msg, ref, rowid = nav_res
         await asyncio.to_thread(
-            self._commit_back_button_transition, prev_screen_id, back_btn, btn_to_press, ref, outcome.kind
+            self._commit_back_button_transition,
+            prev_screen_id,
+            prev_msg_rowid,
+            back_btn,
+            btn_to_press,
+            ref,
+            rowid,
+            outcome,
+            target_screen_id,
+            target["fingerprint"],
         )
         ctx.set_position(ref.screen_id, nav_msg, rowid)
 
@@ -219,7 +276,7 @@ class RecoveryService:
         try:
             await ctx.ensure_action_budget_async()
             outcome = await ctx.navigator.send_start()
-            await asyncio.to_thread(ctx.bump_action)
+            await asyncio.to_thread(self._record_recovery_start_bump)
             if outcome.message is None:
                 await ctx.logger.finish_action(action_id, ctx.bot, "error", error="нет ответа на /start")
                 finished = True
@@ -258,6 +315,8 @@ class RecoveryService:
                 finished = True
                 return False
 
+            if route_id:
+                ctx.current_route_id = route_id
             await ctx.logger.finish_action(action_id, ctx.bot, "success")
             finished = True
             return True
@@ -305,16 +364,6 @@ class RecoveryService:
                 return None, f"кнопка {btn.label!r} заблокирована live SafetyFilter ({block_reason})"
         return btn, None
 
-    def _record_replay_button_bump(self, button_type: str) -> None:
-        ctx = self.ctx
-        ctx.bump_action()
-        if button_type == "callback":
-            ctx.metrics.callbacks_pressed += 1
-            ctx.state.metric_incr(ctx.bot, "callbacks_pressed", 1)
-        elif button_type == "reply":
-            ctx.metrics.reply_buttons_pressed += 1
-            ctx.state.metric_incr(ctx.bot, "reply_buttons_pressed", 1)
-
     async def _replay_step(
         self, index: int, step: dict, path: list[dict], route_id: str | None, action_id: str
     ) -> bool:
@@ -327,7 +376,14 @@ class RecoveryService:
             if outcome.message is None:
                 await self.mark_stale(route_id, action_id, f"шаг {index}: нет ответа на текст")
                 return False
-            nav_res = await self._observer.observe_outcome_messages(outcome, depth=index + 1)
+            step_ctx = entry_context_of(
+                ctx.current_screen_id,
+                step.get("action_id") or step.get("button_fp"),
+                step.get("action"),
+            )
+            nav_res = await self._observer.observe_outcome_messages(
+                outcome, depth=index + 1, context_key=step_ctx
+            )
             if nav_res is None:
                 await self.mark_stale(route_id, action_id, f"шаг {index}: нет валидного ответа на текст")
                 return False
@@ -349,11 +405,18 @@ class RecoveryService:
 
         await ctx.ensure_action_budget_async()
         outcome = await ctx.navigator.press_button(btn, ctx.current_msg.id)
-        await asyncio.to_thread(self._record_replay_button_bump, btn.button_type)
+        await asyncio.to_thread(ctx.record_button_press, btn.button_type, outcome, "replay")
         if outcome.message is None:
             await self.mark_stale(route_id, action_id, f"шаг {index}: нет ответа на нажатие")
             return False
-        nav_res = await self._observer.observe_outcome_messages(outcome, depth=index + 1)
+        step_ctx = entry_context_of(
+            ctx.current_screen_id,
+            step.get("action_id") or step.get("button_fp"),
+            step.get("action"),
+        )
+        nav_res = await self._observer.observe_outcome_messages(
+            outcome, depth=index + 1, context_key=step_ctx
+        )
         if nav_res is None:
             await self.mark_stale(route_id, action_id, f"шаг {index}: нет валидного ответа на нажатие")
             return False

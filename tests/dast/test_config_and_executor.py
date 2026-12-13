@@ -231,3 +231,44 @@ def test_config_contract_and_soft_migration():
     assert Config(frontier_strategy="dfs").frontier_strategy == "dfs"
     assert Config(frontier_strategy="UNKNOWN_STRAT").frontier_strategy == "graph_locality"
 
+
+def test_speed_profiles_defaults_and_json_overrides(tmp_path: Path):
+    default_cfg = Config(root=tmp_path)
+    assert default_cfg.speed_profile == "balanced"
+    assert default_cfg.adaptive_stabilization is True
+    assert default_cfg.delay_min == 0.3
+    assert default_cfg.delay_max == 0.7
+    assert default_cfg.wait_stabilization == 0.9
+    assert default_cfg.start_cooldown == 6.0
+
+    safe_cfg = Config(root=tmp_path, speed_profile="safe")
+    assert safe_cfg.speed_profile == "safe"
+    assert safe_cfg.delay_min == 2.0
+    assert safe_cfg.delay_max == 5.0
+    assert safe_cfg.wait_stabilization == 3.0
+    assert safe_cfg.start_cooldown == 20.0
+
+    fast_cfg = Config(root=tmp_path, speed_profile="FAST")
+    assert fast_cfg.speed_profile == "fast"
+    assert fast_cfg.delay_min == 0.1
+    assert fast_cfg.delay_max == 0.2
+    assert fast_cfg.wait_response_timeout == 10.0
+    assert fast_cfg.start_cooldown == 5.0
+
+    cfg_path = tmp_path / "profile_override.json"
+    cfg_path.write_text(
+        json.dumps({"speed_profile": "safe", "delay_min": 0.4, "delay_max": 0.8}),
+        encoding="utf-8",
+    )
+    loaded = load_config(cfg_path)
+    assert loaded.speed_profile == "safe"
+    assert loaded.delay_min == 0.4
+    assert loaded.delay_max == 0.8
+    assert loaded.wait_stabilization == 3.0
+    assert loaded.start_cooldown == 20.0
+
+    loaded.apply_speed_profile("fast")
+    assert loaded.speed_profile == "fast"
+    assert loaded.delay_min == 0.1
+    assert loaded.delay_max == 0.2
+
