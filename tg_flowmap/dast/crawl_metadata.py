@@ -39,7 +39,8 @@ def build_crawl_metadata(state: State, bot: str) -> dict[str, Any]:
         crawl_meta["run_actions"] = int(raw_run_actions)
     if limit_reason:
         crawl_meta["limit_reason"] = limit_reason
-    if info.get("last_error"):
-        crawl_meta["error"] = str(info["last_error"])
+    err = info.get("error") or info.get("last_error")
+    if err:
+        crawl_meta["error"] = str(err)
 
     return crawl_meta

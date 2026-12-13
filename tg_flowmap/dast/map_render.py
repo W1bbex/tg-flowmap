@@ -121,7 +121,7 @@ def _render_map_html(bot: str, nodes: list[dict], edges: list[dict], crawl_meta:
     return pattern.sub(lambda match: replacements[match.group(0)], template)
 
 
-def _render_map_svg(bot: str, nodes: list[dict], edges: list[dict]) -> str:
+def _render_map_svg(bot: str, nodes: list[dict], edges: list[dict], crawl_meta: dict | None = None) -> str:
     """Generates a static SVG transition graph diagram."""
     node_map = {}
     cols = max(1, int(len(nodes) ** 0.5))
@@ -142,8 +142,10 @@ def _render_map_svg(bot: str, nodes: list[dict], edges: list[dict]) -> str:
         "  </marker>",
         "</defs>",
         f'<text x="20" y="35" fill="#ffffff" font-size="18" font-weight="bold">Карта интерфейса: {html.escape(bot)}</text>',
-        '<g id="edges">',
     ]
+    if notice := crawl_coverage_notice(crawl_meta):
+        svg_lines.append(f'<text x="20" y="54" fill="#ffb74d" font-size="12">{html.escape(notice)}</text>')
+    svg_lines.append('<g id="edges">')
 
     groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for edge in edges:
@@ -205,10 +207,15 @@ def _escape_mmd_text(raw: Any) -> str:
     )
 
 
-def _render_map_mmd(bot: str, nodes: list[dict], edges: list[dict]) -> str:
+def _render_map_mmd(bot: str, nodes: list[dict], edges: list[dict], crawl_meta: dict | None = None) -> str:
     """Generates a Mermaid transition diagram."""
     safe_bot_comment = str(bot or "").replace("\r", " ").replace("\n", " ")
     lines = ["graph TD", f"  %% Bot interface map: {safe_bot_comment}"]
+    if notice := crawl_coverage_notice(crawl_meta):
+        safe_notice = notice.replace("\r", " ").replace("\n", " ")
+        lines.append(f"  %% {safe_notice}")
+        lines.append(f'  _crawl_notice["{_escape_mmd_text(notice)}"]')
+        lines.append("  style _crawl_notice fill:#422006,stroke:#f59e0b,color:#fed7aa")
     for n in nodes:
         sid = n["id"]
         text_preview = _escape_mmd_text((n.get("text_norm") or "")[:25])
@@ -234,8 +241,9 @@ def generate_maps(state: State, bot: str, output_dir: Path) -> dict[str, Path]:
     svg_path = output_dir / "map.svg"
     mmd_path = output_dir / "map.mmd"
 
-    atomic_write_text(html_path, _render_map_html(bot, nodes, graph_edges, build_crawl_metadata(state, bot)))
-    atomic_write_text(svg_path, _render_map_svg(bot, nodes, graph_edges))
-    atomic_write_text(mmd_path, _render_map_mmd(bot, nodes, graph_edges))
+    crawl_meta = build_crawl_metadata(state, bot)
+    atomic_write_text(html_path, _render_map_html(bot, nodes, graph_edges, crawl_meta))
+    atomic_write_text(svg_path, _render_map_svg(bot, nodes, graph_edges, crawl_meta))
+    atomic_write_text(mmd_path, _render_map_mmd(bot, nodes, graph_edges, crawl_meta))
 
     return {"html": html_path, "svg": svg_path, "mmd": mmd_path}

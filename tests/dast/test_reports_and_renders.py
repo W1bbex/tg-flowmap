@@ -824,3 +824,32 @@ def test_dast_reexport_removes_timeline_when_disabled(cfg, state):
     generate_reports(cfg, state, BOT)
 
     assert not timeline.exists()
+
+
+def _make_capture(msg_id: int, raw_text: str, *, version: int = 1, event_type: str = "new"):
+    from tg_flowmap.dast.models import MessageCapture
+
+    return MessageCapture(
+        bot=BOT,
+        chat_id=1,
+        message_id=msg_id,
+        version=version,
+        event_type=event_type,
+        captured_at="2026-12-12T10:00:00Z",
+        raw_text=raw_text,
+        html=raw_text,
+        date="2026-12-12T10:00:00Z",
+        edit_date=None,
+        reply_to_msg_id=None,
+    )
+
+
+def test_crawl_meta_captures_error_column_and_svg_mmd_show_depth_notice(cfg, state):
+    state.register_bot(BOT)
+    state.set_bot_status(BOT, "error", "test-local-error")
+    state.progress_set(BOT, "limit_reason", "max_depth")
+    assert build_graph(state, BOT)["crawl_meta"]["error"] == "test-local-error"
+
+    outputs = generate_reports(cfg, state, BOT)
+    for key in ("report", "map_html", "map_svg", "map_mmd"):
+        assert "достигнут предел глубины" in outputs[key].read_text(encoding="utf-8")
