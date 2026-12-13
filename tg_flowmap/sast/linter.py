@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from tg_flowmap.core.models import Button, Edge, Issue, Keyboard, MessageNode
+from tg_flowmap.core.routes import RoutePattern
 from tg_flowmap.sast.decorator_filters import callback_is_dynamic, callback_matches_route, match_callback_regex
 
 ROOT_NODE_IDS = ("cb:menu", "cmd:/start", "cb:start", "cmd:/menu")
@@ -275,10 +276,17 @@ def lint_orphan_commands(
         return []
 
     handled_commands: dict[str, MessageNode] = {}
+    handled_command_patterns: list[RoutePattern] = []
     for nid, node in nodes.items():
         if node.routes is not None:
             for route in node.route_patterns("command"):
-                handled_commands.setdefault(route.value.strip().lstrip("/"), node)
+                if route.match == "exact":
+                    handled_commands.setdefault(route.value.strip().lstrip("/"), node)
+                else:
+                    handled_command_patterns.append(route)
+            for route in node.route_patterns("text"):
+                if route.match != "exact":
+                    handled_command_patterns.append(route)
             continue
         if nid.startswith("cmd:/") or nid.startswith("cmd:"):
             clean = nid.split("cmd:/", 1)[-1] if "cmd:/" in nid else nid.split("cmd:", 1)[-1]
@@ -313,7 +321,9 @@ def lint_orphan_commands(
             )
 
     for reg_cmd in sorted(registered_commands):
-        if reg_cmd not in handled_commands:
+        if reg_cmd not in handled_commands and not any(
+            p.matches(f"/{reg_cmd}") for p in handled_command_patterns
+        ):
             uncertain = ambiguous_menu_commands and reg_cmd not in (definite_menu_commands or set())
             severity = "warning" if uncertain else "error"
             suffix = (

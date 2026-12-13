@@ -289,3 +289,38 @@ async def setup(bot):
     assert "[GHOST_COMMAND]" in captured.out
 
 
+def test_prefix_command_handler_satisfies_set_my_commands_and_strict(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+
+    bot_file = tmp_path / "prefix_cmd.py"
+    bot_file.write_text(
+        '''
+from aiogram import F, Router
+from aiogram.types import BotCommand
+
+router = Router()
+
+@router.message(F.text.startswith("/he"))
+async def help_prefix(msg):
+    await msg.answer("Help")
+
+async def setup(bot):
+    await bot.set_my_commands([BotCommand(command="help", description="Help")])
+''',
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot_file)
+    bot_map = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+        ambiguous_menu_commands=parser.ambiguous_menu_commands,
+        definite_menu_commands=parser.definite_menu_commands,
+    ).build_map()
+
+    assert [i for i in bot_map.issues if i.issue_type in ("ghost_command", "orphan_command")] == []
+    assert run_analysis(bot_file, strict=True) == 0
+
+
