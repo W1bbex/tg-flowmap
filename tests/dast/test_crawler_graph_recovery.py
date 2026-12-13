@@ -359,3 +359,331 @@ def test_maybe_answer_input_marks_answered_on_delivered_timeout_and_skips_pre_se
     finally:
         writer.close()
 
+
+def test_exhausted_action_marks_crawl_incomplete_while_preserving_retries_and_siblings(cfg, state, tmp_path):
+    from tg_flowmap.core.comparator import BotComparator
+    from tg_flowmap.dast.reports import build_graph, generate_reports
+
+    cfg.navigation_mode = "graph"
+    cfg.max_replans_per_target = 2
+    menu_msg = FakeMessage(
+        1,
+        "Menu",
+        reply_markup=inline_markup([[("Check Network", b"net"), ("Description", b"desc")]]),
+    )
+    desc_msg = FakeMessage(2, "Description body", reply_markup=None)
+    nav = FakeNavigator(
+        menu_msg,
+        {
+            b"net": {"kind": "timeout", "msg": None},
+            b"desc": {"kind": "edit", "msg": desc_msg},
+        },
+    )
+    crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
+
+    status = asyncio.run(crawler.run())
+    assert status == "done"
+    assert b"desc" in nav.presses
+    assert nav.presses.count(b"net") == 3  # 1 explore + 2 retries in execute_direct_action
+    assert any("description body" in (s.get("text_norm") or "") for s in state.screens_all(BOT))
+
+    graph = build_graph(state, BOT)
+    meta = graph["crawl_meta"]
+    assert meta["status"] == "done"
+    assert meta["complete"] is False
+    assert meta["exhausted_actions"] == 1
+    assert "action_exhausted" in meta["incomplete_reasons"]
+    details = meta["exhausted_action_details"]
+    assert len(details) == 1
+    assert details[0]["label"] == "Check Network"
+    assert details[0]["attempts"] == 3
+    assert "action_exhausted:" in details[0]["reason"]
+
+    outputs = generate_reports(cfg, state, BOT)
+    for key in ("report", "map_html", "map_svg", "map_mmd"):
+        assert "исчерпаны повторы действий: 1" in outputs[key].read_text(encoding="utf-8")
+
+    comp = BotComparator(
+        BOT,
+        graph,
+        "@other",
+        {"nodes": [], "edges": [], "crawl_meta": {"status": "done", "complete": True, "frontier_remaining": 0}},
+    ).build_comparison_markdown()
+    assert f"Неполный DAST-снимок {BOT}" in comp
+    assert "исчерпаны повторы действий: 1" in comp
+
+
+def test_unreachable_stale_route_marks_graph_incomplete_until_active_route_exists(cfg, state, tmp_path):
+    from conftest import make_message_capture
+    from tg_flowmap.core.comparator import BotComparator
+    from tg_flowmap.dast.models import ButtonRef
+    from tg_flowmap.dast.reports import build_graph, generate_reports
+
+    state.register_bot(BOT)
+    state.set_bot_status(BOT, "done")
+    state.upsert_screen(BOT, "s_root", "fp_root", 0, "Root", False)
+    state.upsert_screen(BOT, "s_branch", "fp_branch", 1, "Branch Info", False)
+
+    rowid = state.insert_message(make_message_capture(BOT, message_id=10, raw_text="Branch Info"), "s_branch")
+    btn = ButtonRef(row=0, col=0, label="Address", button_type="callback", callback_data=b"addr", message_id=10)
+    state.insert_button_instances(BOT, "s_branch", rowid, [btn])
+    state.upsert_route(BOT, "r_stale", "rfp_stale", None, "s_branch", [{"action": "Branch"}], 1)
+    state.mark_route_stale(BOT, "r_stale")
+
+    graph = build_graph(state, BOT)
+    meta = graph["crawl_meta"]
+    assert meta["complete"] is False
+    assert meta["unreachable_stale_actions"] == 1
+    assert "stale_routes" in meta["incomplete_reasons"]
+
+    outputs = generate_reports(cfg, state, BOT)
+    for key in ("report", "map_html", "map_svg", "map_mmd"):
+        assert "потерянные маршруты (stale), пропущено действий: 1" in outputs[key].read_text(encoding="utf-8")
+
+    comp = BotComparator(
+        BOT,
+        graph,
+        "@other",
+        {"nodes": [], "edges": [], "crawl_meta": {"status": "done", "complete": True, "frontier_remaining": 0}},
+    ).build_comparison_markdown()
+    assert "потерянные маршруты (stale), пропущено действий: 1" in comp
+
+    state.upsert_route(BOT, "r_active", "rfp_active", None, "s_branch", [{"action": "Branch 2"}], 1)
+    meta_recovered = build_graph(state, BOT)["crawl_meta"]
+    assert meta_recovered["unreachable_stale_actions"] == 0
+    assert meta_recovered["complete"] is True
+    assert "incomplete_reasons" not in meta_recovered
+
+
+def test_unified_button_press_and_recovery_start_accounting(cfg, state, tmp_path):
+    from conftest import LimiterStub
+    from tg_flowmap.dast.crawler_helpers import AbortScan
+    from tg_flowmap.dast.models import ButtonRef
+    from tg_flowmap.dast.navigator import EventRouter, Navigator
+    from tg_flowmap.dast.navigation_graph import EdgeInfo
+    from tg_flowmap.dast.ratelimit import FloodGate
+    from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
+
+    cfg.navigation_mode = "graph"
+    cfg.max_restarts_per_bot = 1
+    root_msg = FakeMessage(
+        1,
+        "Root",
+        reply_markup=inline_markup([[("Catalog", b"cat"), ("Profile", b"prof")]]),
+    )
+    cat_msg = FakeMessage(
+        2,
+        "Catalog",
+        reply_markup=inline_markup([[("Back", b"back")]]),
+    )
+    prof_msg = FakeMessage(3, "Profile", reply_markup=None)
+    nav = FakeNavigator(
+        root_msg,
+        {
+            b"cat": {"kind": "edit", "msg": cat_msg},
+            b"back": {"kind": "edit", "msg": root_msg},
+            b"prof": {"kind": "edit", "msg": prof_msg},
+        },
+    )
+    crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
+
+    async def scenario():
+        # 1. Start + explore + local back return + replay
+        assert await crawler._start_conversation() is True
+        root_sid = crawler.context.current_screen_id
+        assert root_sid is not None
+        root_route = next(r for r in state.routes_all(BOT) if r["screen_id"] == root_sid)
+        # Explore only Catalog first via direct explore call
+        await crawler.action_runner.execute_direct_action(
+            root_sid, state.actions_for_screen(BOT, root_sid)[0]["action_id"]
+        )
+        cat_sid = crawler.context.current_screen_id
+        assert cat_sid != root_sid
+
+        # Back-button return from Catalog -> Root records local_nav callback
+        target_row = state.get_screen(BOT, root_sid)
+        ok_back = await crawler.recovery._try_back_button_return(root_sid, target_row, [])
+        assert ok_back is True
+
+        # Local graph transition Root -> Catalog via execute_local_path records local_nav callback
+        cat_action_id = next(
+            a["action_id"] for a in state.actions_for_screen(BOT, root_sid) if a["label"] == "Catalog"
+        )
+        edge = EdgeInfo(source_screen_id=root_sid, action_id=cat_action_id, destination_screen_id=cat_sid)
+        ok_local = await crawler.action_runner.execute_local_path([edge])
+        assert ok_local is True
+
+        # Replay Root -> Catalog records 1 recovery_start_count + 1 replay callback
+        cat_route = next(r for r in state.routes_all(BOT) if r["screen_id"] == cat_sid)
+        ok_replay = await crawler.recovery.replay_path(cat_sid, cat_route["path"], cat_route["route_id"])
+        assert ok_replay is True
+
+        # Second replay hits max_restarts_per_bot BEFORE send_start -> recovery_start_count stays 1
+        try:
+            await crawler.recovery.replay_path(root_sid, root_route["path"], root_route["route_id"])
+            assert False, "Expected AbortScan on max_restarts_per_bot"
+        except AbortScan:
+            pass
+
+        m = crawler.context.metrics
+        assert m.start_count == 1
+        assert m.recovery_start_count == 1
+        assert m.explore_button_presses == 1
+        assert m.local_nav_button_presses == 2
+        assert m.replay_button_presses == 1
+        assert m.callbacks_pressed == len(nav.presses) == 4
+        assert (
+            m.callbacks_pressed + m.reply_buttons_pressed
+            == m.explore_button_presses + m.local_nav_button_presses + m.replay_button_presses
+        )
+        assert m.failed_button_sends == 0
+
+        # Unsent error before reaching Telegram increments failed_button_sends, not callbacks_pressed
+        unsent_outcome = PressOutcome(kind="error", error="pre-send failure", delivered=False)
+        crawler.context.record_button_press("callback", unsent_outcome, purpose="explore")
+        assert crawler.context.metrics.failed_button_sends == 1
+        assert crawler.context.metrics.callbacks_pressed == 4
+
+    asyncio.run(scenario())
+
+    # Real Navigator failure before Telegram sets delivered=False
+    class BrokenClient:
+        async def __call__(self, _req):
+            raise RuntimeError("socket closed")
+
+    tl_writer = TimelineWriter(tmp_path / "nav_fail.jsonl")
+    try:
+        real_nav = Navigator(
+            BrokenClient(),
+            BOT,
+            "chat",
+            EventRouter(),
+            cfg,
+            state,
+            ActionLogger(state, tl_writer),
+            LimiterStub(),
+            LimiterStub(),
+            FloodGate(),
+        )
+        out = asyncio.run(
+            real_nav.press_button(ButtonRef(0, 0, "Tap", "callback", callback_data=b"x"), 1)
+        )
+        assert out.kind == "error"
+        assert out.delivered is False
+    finally:
+        tl_writer.close()
+
+
+def test_alt_entry_persistence_max_depth_loading_and_distinct_route_ids(cfg, state):
+    from conftest import FakeNavigator
+    from tg_flowmap.dast.crawler import BotCrawler
+    from tg_flowmap.dast.fingerprint import route_fingerprint, screen_fingerprint
+    from tg_flowmap.dast.models import PressOutcome
+    from tg_flowmap.dast.safety import SafetyFilter
+    from tg_flowmap.dast.timeline_log import ActionLogger
+
+    # 1. route_fingerprint distinguishes same-label buttons via entry_action_id
+    rf_1 = route_fingerprint("fp", "r0", "Open", entry_action_id="act_row0")
+    rf_2 = route_fingerprint("fp", "r0", "Open", entry_action_id="act_row1")
+    assert rf_1 != rf_2
+
+    state.register_bot(BOT)
+    cfg.max_depth = 1
+    crawler = BotCrawler(
+        cfg, state, ActionLogger(state, None), SafetyFilter(cfg),
+        FakeNavigator(FakeMessage(1, "Start"), {}), {}, BOT,
+    )
+    alt = {
+        "original_screen_id": "s_dup",
+        "base_fp": "fp_dup",
+        "entry_context": "ctx_alt",
+        "parent_route_id": "r0",
+        "parent_path": [],
+        "from_screen": "s0",
+        "action_id": "act1",
+        "label": "Sub",
+        "entry_extra": None,
+        "route_id": "r1",
+        "path": [],
+        "depth": 1,
+        "callbacks_by_pos": {(0, 0, "callback"): b"cb_bytes"},
+    }
+    crawler.context.alt_entry_routes.append(alt)
+    crawler.context.save_divergent_contexts()
+
+    # Pending alt_entry_routes marks abort as limit_reached, not done
+    assert crawler._handle_abort_status("max_actions_per_bot reached") == "limit_reached"
+
+    # Reloaded crawler restores alt_entry_routes with bytes callbacks & respects max_depth
+    crawler2 = BotCrawler(
+        cfg, state, ActionLogger(state, None), SafetyFilter(cfg),
+        FakeNavigator(FakeMessage(1, "Start"), {}), {}, BOT,
+    )
+    crawler2.context.load_divergent_contexts()
+    assert len(crawler2.context.alt_entry_routes) == 1
+    assert crawler2.context.alt_entry_routes[0]["callbacks_by_pos"][(0, 0, "callback")] == b"cb_bytes"
+    assert asyncio.run(crawler2._probe_next_alt_entry()) is False
+    assert crawler2.context.depth_limited_alt_probes == 1
+
+    # 2. _probe_next_alt_entry uses select_nav_index so Loading does not hide divergent real destination
+    cfg.max_depth = 3
+    bot_probe = "@bot_probe_alt"
+    state.register_bot(bot_probe)
+    root_msg = FakeMessage(1, "Root", reply_markup=inline_markup([[("Go", b"go")]]))
+    alt_entry_msg = FakeMessage(2, "Shared", reply_markup=inline_markup([[("Next", b"next_alt")]]))
+    loading_msg = FakeMessage(3, "Loading...")
+    real_dest_msg = FakeMessage(4, "Divergent Destination", reply_markup=inline_markup([[("Done", b"done")]]))
+    expected_fp = screen_fingerprint("Expected Same", [], [], [], [])
+
+    class ProbeNav(FakeNavigator):
+        def __init__(self):
+            super().__init__(root_msg, {})
+
+        async def press_button(self, btn, msg_id):
+            if btn.label == "Go":
+                return PressOutcome(kind="new", message=alt_entry_msg, callback=None)
+            return PressOutcome(
+                kind="new",
+                message=loading_msg,
+                extra_messages=[("new", real_dest_msg)],
+                callback=None,
+            )
+
+    crawler3 = BotCrawler(
+        cfg, state, ActionLogger(state, None), SafetyFilter(cfg),
+        ProbeNav(), {}, bot_probe,
+    )
+
+    async def run_probe_test():
+        r0, _, _ = await crawler3.observer.observe(root_msg, "command", 0, None, [], "/start", None, create_route=True)
+        crawler3.context.set_position(r0.screen_id, root_msg, 1, route_id=crawler3.context.last_observed_route_id)
+        shared_ref, _, _ = await crawler3.observer.observe(alt_entry_msg, "callback", 1, crawler3.context.current_route_id, [], "Primary", "a_prim", create_route=True)
+        crawler3.context.primary_entry_context[shared_ref.fingerprint] = "prim_ctx"
+        dest_same_id = f"s_{expected_fp[:16]}"
+        state.upsert_screen(bot_probe, dest_same_id, expected_fp, 2, "Expected Same", False)
+        shared_btns = crawler3.observer.capture_and_fp(alt_entry_msg, "callback")[1]
+        state.insert_buttons(bot_probe, shared_ref.screen_id, 1, shared_btns, ["bfp1"])
+        act_id_shared = state.actions_for_screen(bot_probe, shared_ref.screen_id)[0]["action_id"]
+        crawler3.context.graph.record_transition(shared_ref.screen_id, act_id_shared, dest_same_id, "new", True)
+        root_act = state.actions_for_screen(bot_probe, r0.screen_id)[0]["action_id"]
+        crawler3.context.alt_entry_routes = [{
+            "original_screen_id": shared_ref.screen_id,
+            "base_fp": shared_ref.fingerprint,
+            "entry_context": "alt_ctx",
+            "parent_route_id": crawler3.context.current_route_id,
+            "parent_path": [],
+            "from_screen": r0.screen_id,
+            "action_id": root_act,
+            "label": "Go",
+            "entry_extra": None,
+            "route_id": "r_alt",
+            "path": [{"screen_id": r0.screen_id, "action": "Go", "button_fp": root_act, "step_type": "button", "row": 0, "col": 0, "button_type": "callback"}],
+            "depth": 1,
+            "callbacks_by_pos": {(0, 0, "callback"): b"other"},
+        }]
+        return await crawler3._probe_next_alt_entry()
+
+    diverged = asyncio.run(run_probe_test())
+    assert diverged is True
+    assert any("divergent destination" in (s["text_norm"] or "").lower() for s in state.screens_all(bot_probe))
+
