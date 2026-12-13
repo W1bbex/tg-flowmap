@@ -42,15 +42,18 @@ class AstParser:
         self.command_parser = CommandParser(self.state)
         self.dispatch_parser = DispatchParser(self.state, self.keyboard_parser, self.keyboards)
         self.route_extractor = RouteExtractor(self.state, self.dispatch_parser, self._add_node)
+        self._has_interactive_bot_signals = False
 
     def reset(self) -> None:
         """Resets all parsed state containers while preserving composed service instances."""
         self.state = AstParseState()
+        self._has_interactive_bot_signals = False
         self.keyboards = KeyboardStore(self.state, self.keyboard_parser.get_keyboard)
         self.keyboard_parser.state = self.state
         self.keyboard_parser.keyboards = self.keyboards
         self.consolidator.state = self.state
         self.command_parser.state = self.state
+        self.command_parser.clear_caches()
         self.dispatch_parser.state = self.state
         self.dispatch_parser.keyboards = self.keyboards
         self.route_extractor.state = self.state
@@ -191,6 +194,189 @@ class AstParser:
     def parsed_files(self, value: Set[Path]) -> None:
         self.state.parsed_files = value
 
+    @property
+    def unparsed_registrations(self) -> List[Tuple[Path, int, str]]:
+        return self.state.unparsed_registrations
+
+    @property
+    def has_bot_signals(self) -> bool:
+        return bool(
+            self._has_interactive_bot_signals
+            or self.state.nodes
+            or self.state.unparsed_registrations
+            or self.state.parsed_registration_sites
+            or self.state.has_set_my_commands
+        )
+
+    def _extract_module_functions_and_imports(self, tree: ast.AST, filepath: Path) -> None:
+        file_str = str(filepath)
+        mod_fns = self.state.module_functions.setdefault(file_str, {})
+        mod_cls_methods = self.state.module_class_methods.setdefault(file_str, {})
+        imports = self.state.file_imports.setdefault(file_str, {})
+        cli_receivers = self.state.module_cli_receivers.setdefault(file_str, set())
+
+        for node in getattr(tree, "body", ()):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                mod_fns[node.name] = (node, filepath)
+                owners = self.state.function_source_modules.setdefault(node.name, set())
+                owners.add(file_str)
+                if len(owners) > 1:
+                    self.state.global_functions.pop(node.name, None)
+                else:
+                    self.state.global_functions[node.name] = (node, filepath)
+                for dec in node.decorator_list:
+                    dec_target = dec.func if isinstance(dec, ast.Call) else dec
+                    dec_name = getattr(dec_target, "attr", None) or getattr(dec_target, "id", "") or ""
+                    dec_root = getattr(getattr(dec_target, "value", None), "id", "")
+                    if dec_name.lower() == "group" and (
+                        dec_root in ("click", "typer") or dec_name.lower() == "group"
+                    ):
+                        if dec_root in ("click", "typer") or any(
+                            v.split(".", 1)[0] in ("click", "typer") for v in imports.values()
+                        ):
+                            cli_receivers.add(node.name)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and getattr(node, "value", None) is not None:
+                val = node.value
+                if isinstance(val, ast.Call):
+                    ctor = getattr(val.func, "attr", None) or getattr(val.func, "id", "") or ""
+                    ctor_root = getattr(getattr(val.func, "value", None), "id", "")
+                    imported_ctor = imports.get(ctor, "")
+                    if ctor in ("Typer", "Group") or ctor_root in ("typer", "click") or imported_ctor.split(".", 1)[0] in ("typer", "click"):
+                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                        for tgt in targets:
+                            if isinstance(tgt, ast.Name):
+                                cli_receivers.add(tgt.id)
+            elif isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        mod_cls_methods[(node.name, item.name)] = (item, filepath)
+                        mod_fns.setdefault(item.name, (item, filepath))
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    local_name = alias.asname or alias.name.split(".", 1)[0]
+                    imports[local_name] = alias.name
+            elif isinstance(node, ast.ImportFrom):
+                mod_name = node.module or ""
+                level = getattr(node, "level", 0)
+                if level > 0:
+                    pkg_dir = filepath.parent
+                    for _ in range(level - 1):
+                        if pkg_dir.parent != pkg_dir:
+                            pkg_dir = pkg_dir.parent
+                    rel_parts = [
+                        p
+                        for p in pkg_dir.parts[-2:]
+                        if p and p not in ("/", "\\") and p != filepath.anchor
+                    ]
+                    mod_name = ".".join([*rel_parts, mod_name]) if mod_name else ".".join(rel_parts)
+                if mod_name:
+                    for alias in node.names:
+                        if alias.name == "*":
+                            continue
+                        local_name = alias.asname or alias.name
+                        imports[local_name] = f"{mod_name}.{alias.name}"
+
+    @staticmethod
+    def _detect_interactive_signals(tree: ast.AST, framework: str = "") -> bool:
+        has_tg_framework = bool(framework)
+        if not has_tg_framework:
+            return False
+        interactive_imports = {
+            "Dispatcher",
+            "Router",
+            "Application",
+            "Updater",
+            "CommandHandler",
+            "CallbackQueryHandler",
+            "MessageHandler",
+            "ConversationHandler",
+            "PrefixHandler",
+        }
+        handler_attrs = {
+            "add_handler",
+            "add_handlers",
+            "register_message_handler",
+            "register_callback_query_handler",
+            "message_handler",
+            "callback_query_handler",
+            "edited_message_handler",
+            "callback_query",
+            "set_my_commands",
+        }
+        runner_attrs = {"start_polling", "run_polling", "start_webhook", "run_webhook"}
+        dispatcher_call_names = {"Dispatcher", "Router", "Application", "Updater"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                mod_root = node.module.split(".", 1)[0]
+                if mod_root == "telegram" and ".ext" in node.module:
+                    return True
+                if mod_root in ("aiogram", "telebot", "telegram"):
+                    for alias in node.names:
+                        if alias.name in interactive_imports:
+                            return True
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                fn_name = getattr(fn, "attr", None) or getattr(fn, "id", "") or ""
+                if fn_name in dispatcher_call_names or fn_name in handler_attrs or fn_name in runner_attrs:
+                    return True
+                if fn_name in ("message", "command") and isinstance(fn, ast.Attribute):
+                    recv = getattr(fn.value, "id", None) or getattr(fn.value, "attr", "") or ""
+                    if recv.lower() in ("dp", "dispatcher", "router", "bot"):
+                        return True
+        return False
+
+    def _collect_unparsed_registrations(self, tree: ast.AST, filepath: Path) -> None:
+        framework = self.state.file_frameworks.get(str(filepath), "")
+        if not framework:
+            framework = self._detect_file_framework(tree)
+            self.state.file_frameworks[str(filepath)] = framework
+        if not framework:
+            return
+        if self._detect_interactive_signals(tree, framework=framework):
+            self._has_interactive_bot_signals = True
+        register_receivers = {
+            "message",
+            "callback_query",
+            "edited_message",
+            "channel_post",
+            "command",
+            "commands",
+            "router",
+            "dp",
+            "dispatcher",
+            "bot",
+            "application",
+        }
+        lifecycle_observers = {"startup", "shutdown", "error", "errors", "update"}
+        dispatcher_arg_names = {"dp", "dispatcher", "router", "application", "updater", "bot"}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            site_key = (filepath, getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+            if site_key in self.state.parsed_registration_sites:
+                continue
+            attr = node.func.attr
+            if attr in ("add_handler", "add_handlers", "register_message_handler", "register_callback_query_handler"):
+                self.state.unparsed_registrations.append((filepath, getattr(node, "lineno", 0), attr))
+                continue
+            if attr == "register":
+                parts: list[str] = []
+                cur: ast.AST = node.func.value
+                while isinstance(cur, ast.Attribute):
+                    parts.append(cur.attr.lower())
+                    cur = cur.value
+                if isinstance(cur, ast.Name):
+                    parts.append(cur.id.lower())
+                if any(part in lifecycle_observers for part in parts):
+                    continue
+                # Skip helper module setups like `components.commands.register(dp)`
+                if node.args and isinstance(node.args[0], ast.Name) and node.args[0].id.lower() in dispatcher_arg_names:
+                    if not (parts and parts[-1] in ("dp", "dispatcher", "router", "bot", "application")):
+                        continue
+                if any(part in register_receivers for part in parts):
+                    recv = ".".join(reversed(parts)) if parts else "router"
+                    self.state.unparsed_registrations.append((filepath, getattr(node, "lineno", 0), f"{recv}.register"))
+
     def get_keyboard(self, kb_ref: str, filepath: Optional[Path] = None) -> Optional[Keyboard]:
         """Resolves a keyboard by reference name, respecting file/module scope."""
         return self.keyboard_parser.get_keyboard(kb_ref, filepath)
@@ -259,14 +445,27 @@ class AstParser:
             return
         ignored_dirs = {
             ".git",
+            ".hg",
+            ".svn",
             ".venv",
             "venv",
+            "env",
+            ".env",
+            ".tox",
+            ".nox",
+            "site-packages",
+            "dist-packages",
             "__pycache__",
+            "__pypackages__",
             "node_modules",
             "tests",
             ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
             ".idea",
             ".vscode",
+            "build",
+            "dist",
         }
 
         self._load_icons_json(dirpath)
@@ -277,7 +476,14 @@ class AstParser:
 
         py_files: List[Path] = []
         for root, dirs, files in os.walk(dirpath, onerror=_on_walk_error):
-            dirs[:] = sorted(d for d in dirs if d not in ignored_dirs and not d.startswith("."))
+            root_path = Path(root)
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if d not in ignored_dirs
+                and not d.startswith(".")
+                and not (root_path / d / "pyvenv.cfg").exists()
+            )
             if not recursive:
                 dirs.clear()
             for file in sorted(files):
@@ -295,12 +501,23 @@ class AstParser:
                 parsed_trees.append((filepath, tree))
                 self.state.file_frameworks[str(filepath)] = self._detect_file_framework(tree)
                 self._extract_global_constants(tree, filepath)
+                self._extract_module_functions_and_imports(tree, filepath)
             except (SyntaxError, UnicodeDecodeError, LookupError, ValueError, RecursionError, OSError) as e:
                 self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
                 continue
 
         failed_pass1b: Set[Path] = set()
         for filepath, tree in parsed_trees:
+            try:
+                self.keyboard_parser.extract_button_helpers(tree, filepath)
+                self.command_parser.extract_command_helpers(tree, filepath)
+            except Exception as e:
+                failed_pass1b.add(filepath)
+                self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
+
+        for filepath, tree in parsed_trees:
+            if filepath in failed_pass1b:
+                continue
             try:
                 self.keyboard_parser.extract_keyboards(tree, filepath)
                 self.command_parser.extract_set_my_commands(tree, filepath)
@@ -317,6 +534,8 @@ class AstParser:
                 continue
             try:
                 self.route_extractor.extract_handlers(tree, filepath)
+                self.keyboard_parser.collect_file_callbacks(tree, filepath)
+                self._collect_unparsed_registrations(tree, filepath)
             except Exception as e:
                 self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
 
@@ -346,10 +565,15 @@ class AstParser:
         try:
             self.state.file_frameworks[str(filepath)] = self._detect_file_framework(tree)
             self._extract_global_constants(tree, filepath)
+            self._extract_module_functions_and_imports(tree, filepath)
+            self.keyboard_parser.extract_button_helpers(tree, filepath)
+            self.command_parser.extract_command_helpers(tree, filepath)
             self.keyboard_parser.extract_keyboards(tree, filepath)
             self.command_parser.extract_set_my_commands(tree, filepath)
             self.keyboard_parser.resolve_keyboard_aliases()
             self.route_extractor.extract_handlers(tree, filepath)
+            self.keyboard_parser.collect_file_callbacks(tree, filepath)
+            self._collect_unparsed_registrations(tree, filepath)
             self.consolidator.consolidate_duplicate_screens()
         except Exception as e:
             self.state.skipped_files.append((filepath, f"{type(e).__name__}: {e}"))
@@ -423,6 +647,9 @@ class AstParser:
         aliases: Optional[List[str]] = None,
         callback_aliases: Optional[List[str]] = None,
         routes: Optional[List[RoutePattern]] = None,
+        has_partial_filter: bool = False,
+        state_scope: Optional[str] = None,
+        handler_id: Optional[str] = None,
     ) -> None:
         node = MessageNode(
             id=node_id,
@@ -435,6 +662,9 @@ class AstParser:
             aliases=aliases or [],
             callback_aliases=callback_aliases if callback_aliases is not None else [],
             routes=routes,
+            has_partial_filter=has_partial_filter,
+            state_scope=state_scope,
+            handler_id=handler_id,
         )
 
         if text_template:
@@ -455,7 +685,9 @@ class AstParser:
             node.node_type = "command"
         elif node.keyboard and node.keyboard.rows and len(node.keyboard.rows) > 0:
             node.node_type = "message"
-        elif any(k in node_id.lower() for k in ("cancel", "retry", "noop", "close")):
+        elif getattr(self.dispatch_parser, "last_is_toast_only", False) or (
+            not text_template and any(k in node_id.lower() for k in ("cancel", "retry", "noop", "close"))
+        ):
             node.node_type = "popup"
             node.is_alert = True
         else:
@@ -479,6 +711,12 @@ class AstParser:
                         existing.callback_aliases = []
                     if cb_alias not in existing.callback_aliases:
                         existing.callback_aliases.append(cb_alias)
+                if node.has_partial_filter:
+                    existing.has_partial_filter = True
+                if node.state_scope and not existing.state_scope:
+                    existing.state_scope = node.state_scope
+                if node.handler_id and not existing.handler_id:
+                    existing.handler_id = node.handler_id
                 return
 
             suffix = 2

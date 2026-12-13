@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.builder_utils import (
     BuilderAdjust,
+    build_keyboard_from_builder,
     collect_stmt_builder_ops,
     extract_receiver_name,
     iter_scope_nodes,
@@ -16,7 +17,7 @@ from tg_flowmap.sast.builder_utils import (
 )
 from tg_flowmap.sast.evaluator import _ast_to_value
 from tg_flowmap.sast.keyboard_parser import KeyboardParser
-from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file
+from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file, resolve_handler_function
 
 if TYPE_CHECKING:
     from tg_flowmap.sast.keyboard_store import KeyboardStore
@@ -34,6 +35,9 @@ _DISPATCH_CALL_HINTS = (
     "send_animation",
     "send_voice",
     "reply_photo",
+    "reply_text",
+    "reply_html",
+    "reply_markdown",
     "reply_document",
     "reply_video",
     "reply_audio",
@@ -126,6 +130,16 @@ def _is_toast_call(subnode: ast.Call, func_low: str) -> bool:
     return False
 
 
+def _body_has_dispatch_call(body: list[ast.stmt]) -> bool:
+    for stmt in body:
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Call):
+                fn = (getattr(node.func, "attr", None) or getattr(node.func, "id", "") or "").lower()
+                if _is_dispatch_call(fn):
+                    return True
+    return False
+
+
 class DispatchParser:
     """Extracts response text, toasts, alerts, and keyboards dispatched from handlers."""
 
@@ -133,6 +147,7 @@ class DispatchParser:
         self.state = state
         self.keyboard_parser = keyboard_parser
         self.keyboards = keyboards
+        self.last_is_toast_only: bool = False
 
     def _collect_dispatch_body_state(
         self,
@@ -155,6 +170,7 @@ class DispatchParser:
                     list_mutations=state.list_mutations,
                     local_body_nodes=state.local_body_nodes,
                     evaluate_assigned=True,
+                    parse_buttons_fn=self.keyboard_parser.parse_button_elements,
                 )
         return state
 
@@ -196,6 +212,7 @@ class DispatchParser:
                 kb_name=_scoped_inline_kb_name("inline", filepath, lineno),
                 filepath=filepath,
                 lineno=lineno,
+                parse_buttons_fn=self.keyboard_parser.parse_button_elements,
             )
             if not allow_fallback_alias:
                 return None, inline_kb
@@ -247,7 +264,32 @@ class DispatchParser:
         kb_name: Optional[str] = None
         inline_kb: Optional[Keyboard] = None
         if var_id not in state.local_body_nodes:
+            if var_id in state.builders and state.builders[var_id]:
+                built = build_keyboard_from_builder(
+                    b_name=var_id,
+                    builders=state.builders,
+                    builder_adjust=state.builder_adjust,
+                    builder_types=state.builder_types,
+                    kb_name=_scoped_inline_kb_name(var_id, filepath, lineno),
+                    filepath=filepath,
+                    lineno=lineno,
+                )
+                if built and built.rows:
+                    return None, built
             return var_id, None
+
+        if var_id in state.builders and state.builders[var_id]:
+            built = build_keyboard_from_builder(
+                b_name=var_id,
+                builders=state.builders,
+                builder_adjust=state.builder_adjust,
+                builder_types=state.builder_types,
+                kb_name=_scoped_inline_kb_name(var_id, filepath, lineno),
+                filepath=filepath,
+                lineno=lineno,
+            )
+            if built and built.rows:
+                return None, built
 
         for node_val in state.local_body_nodes[var_id]:
             if not isinstance(node_val, ast.Call):
@@ -339,14 +381,19 @@ class DispatchParser:
         self,
         body: list[ast.stmt],
         filepath: Path,
+        *,
+        _depth: int = 0,
     ) -> tuple[str, Optional[str], Optional[Keyboard]]:
         """Extracts primary response text, keyboard ref, and inline keyboard from handler body."""
+        if _depth == 0:
+            self.last_is_toast_only = False
         self.state.current_filepath = filepath
         active_constants = get_constants_for_file(self.state, filepath)
         state = self._collect_dispatch_body_state(body, active_constants)
 
         fallback_toast: Optional[str] = None
         dispatches: list[tuple[str, Optional[str], Optional[Keyboard], bool]] = []
+        helper_calls: list[ast.Call] = []
 
         for stmt in body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -357,6 +404,8 @@ class DispatchParser:
                 func_name = getattr(subnode.func, "attr", None) or getattr(subnode.func, "id", "") or ""
                 func_low = func_name.lower()
                 if not _is_dispatch_call(func_low):
+                    if _depth == 0:
+                        helper_calls.append(subnode)
                     continue
 
                 is_toast = _is_toast_call(subnode, func_low)
@@ -408,8 +457,52 @@ class DispatchParser:
             if call_text and not last_preceding_text:
                 last_preceding_text = call_text
 
+        if _depth == 0 and helper_calls:
+            for h_call in helper_calls:
+                resolved_fn = resolve_handler_function(self.state, h_call.func, filepath)
+                if resolved_fn is None:
+                    continue
+                fn_node, fn_path = resolved_fn
+                if fn_node.body is body or not _body_has_dispatch_call(fn_node.body):
+                    continue
+                outer_text = ""
+                outer_kb_name: Optional[str] = None
+                outer_inline_kb: Optional[Keyboard] = None
+                for kw in h_call.keywords:
+                    if kw.arg in ("text", "caption") and not outer_text:
+                        val = _ast_to_value(kw.value, state.local_body_vars, active_constants)
+                        if isinstance(val, str) and val:
+                            outer_text = val
+                    elif kw.arg == "reply_markup":
+                        lineno = getattr(kw.value, "lineno", getattr(h_call, "lineno", 0))
+                        outer_kb_name, outer_inline_kb = self._resolve_reply_markup_kw(
+                            kw.value, lineno, filepath, state, active_constants
+                        )
+                if not outer_text:
+                    for arg in _extract_call_positional_text_args(h_call, getattr(h_call.func, "id", "")):
+                        val = _ast_to_value(arg, state.local_body_vars, active_constants)
+                        if (
+                            isinstance(val, str)
+                            and bool(val.strip())
+                            and not val.startswith("$")
+                            and not _looks_like_chat_id(val)
+                        ):
+                            outer_text = val
+                            break
+                if outer_kb_name is not None or outer_inline_kb is not None:
+                    first_text = next((t for t, _, _, _ in dispatches if t), "")
+                    return outer_text or first_text, outer_kb_name, outer_inline_kb
+                sub_text, sub_kb_ref, sub_inline_kb = self.find_message_dispatch(
+                    fn_node.body, fn_path, _depth=1
+                )
+                if sub_kb_ref is not None or sub_inline_kb is not None:
+                    first_text = next((t for t, _, _, _ in dispatches if t), "")
+                    return sub_text or outer_text or first_text, sub_kb_ref, sub_inline_kb
+
         for call_text, _kb_name, _inline_kb, _is_markup_only in dispatches:
             if call_text:
                 return call_text, None, None
 
+        if _depth == 0:
+            self.last_is_toast_only = bool(fallback_toast is not None and not dispatches)
         return (fallback_toast or ""), None, None
