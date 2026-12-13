@@ -406,7 +406,7 @@ async def on_cm(call):
 
     assert [b.callback_data for b in parser.nodes["cb:oop"].keyboard.all_buttons()] == ["self_go"]
     assert [b.callback_data for b in parser.nodes["cb:cm"].keyboard.all_buttons()] == ["shop:go"]
-    assert [b.callback_data for b in parser.keyboards["ViewBuilder.build_dict"].all_buttons()] == ["ItemCb", "ItemCb"]
+    assert [b.callback_data for b in parser.keyboards["ViewBuilder.build_dict"].all_buttons()] == ["item:7", "item:8"]
 
 
 def test_dispatch_parser_skips_chat_id_and_channel_in_send_message(tmp_path: Path):

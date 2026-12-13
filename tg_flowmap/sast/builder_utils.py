@@ -109,6 +109,37 @@ def detect_chain_builder_type(call_node: ast.Call) -> str | None:
     return None
 
 
+def _iter_starred_asts(
+    expr: ast.AST,
+    local_vars: dict[str, Any],
+    list_mutations: dict[str, list[ast.AST]] | None,
+    ast_nodes_map: dict[str, list[ast.AST]] | None = None,
+) -> list[ast.AST]:
+    if isinstance(expr, (ast.List, ast.Tuple)):
+        return list(expr.elts)
+    if isinstance(expr, ast.ListComp):
+        return [expr]
+    if isinstance(expr, ast.Name):
+        out: list[ast.AST] = []
+        bound = (
+            ast_nodes_map.get(expr.id)
+            if (ast_nodes_map and expr.id in ast_nodes_map)
+            else local_vars.get(expr.id)
+        )
+        items = bound if isinstance(bound, list) else ([bound] if bound is not None else [])
+        for item in items:
+            if isinstance(item, (ast.List, ast.Tuple)):
+                out.extend(item.elts)
+            elif isinstance(item, ast.ListComp):
+                out.append(item)
+        if list_mutations and expr.id in list_mutations:
+            out.extend(list_mutations[expr.id])
+        return out
+    if isinstance(expr, ast.Call):
+        return [expr]
+    return []
+
+
 def collect_assigned_builder_call(
     target_names: list[str],
     val_node: ast.AST,
@@ -118,6 +149,9 @@ def collect_assigned_builder_call(
     parse_button_fn: Callable[[ast.AST, dict[str, Any]], Button | None],
     local_vars: dict[str, Any],
     active_constants: dict[str, Any],
+    list_mutations: dict[str, list[ast.AST]] | None = None,
+    parse_buttons_fn: Callable[[ast.AST, dict[str, Any]], list[Button]] | None = None,
+    local_body_nodes: dict[str, list[ast.AST]] | None = None,
 ) -> None:
     """Collects builder type and chained button/adjust operations from assigned builder calls."""
     if not isinstance(val_node, ast.Call) or not target_names:
@@ -128,7 +162,7 @@ def collect_assigned_builder_call(
         return
     if b_type is None and root_name and root_name in builder_types:
         b_type = builder_types[root_name]
-    has_builder_ops = any(method in ("add", "button", "row", "adjust") for method, _ in chain)
+    has_builder_ops = any(method in ("add", "button", "row", "insert", "adjust") for method, _ in chain)
     for target_name in target_names:
         if b_type:
             builder_types[target_name] = b_type
@@ -146,7 +180,9 @@ def collect_assigned_builder_call(
                 parse_button_fn=parse_button_fn,
                 local_vars=local_vars,
                 active_constants=active_constants,
-                list_mutations=None,
+                list_mutations=list_mutations,
+                parse_buttons_fn=parse_buttons_fn,
+                local_body_nodes=local_body_nodes,
             )
 
 
@@ -178,22 +214,33 @@ def collect_builder_chain(
     local_vars: dict[str, Any],
     active_constants: dict[str, Any],
     list_mutations: dict[str, list[ast.AST]] | None = None,
+    parse_buttons_fn: Callable[[ast.AST, dict[str, Any]], list[Button]] | None = None,
+    local_body_nodes: dict[str, list[ast.AST]] | None = None,
 ) -> None:
-    """Applies chained `.add()`, `.button()`, `.row()`, `.adjust()`, and `.append()`/.extend() calls."""
+    """Applies chained `.add()`, `.button()`, `.row()`, `.insert()`, `.adjust()`, and `.append()`/.extend() calls."""
+    def _parse_arg_buttons(node: ast.AST) -> list[Button]:
+        if parse_buttons_fn is not None:
+            return parse_buttons_fn(node, local_vars)
+        btn = parse_button_fn(node, local_vars)
+        return [btn] if btn is not None else []
+
     for method, call in chain:
         if list_mutations is not None and method in ("append", "extend") and call.args:
-            list_mutations.setdefault(var_name, []).append(call.args[0])
-        elif method in ("add", "button", "row"):
+            if method == "extend" and isinstance(call.args[0], (ast.List, ast.Tuple)):
+                list_mutations.setdefault(var_name, []).extend(call.args[0].elts)
+            else:
+                list_mutations.setdefault(var_name, []).append(call.args[0])
+        elif method in ("add", "button", "row", "insert"):
             builders.setdefault(var_name, [])
             if method == "button":
-                btn = parse_button_fn(call, local_vars)
-                if btn:
-                    builders[var_name].append(btn)
+                builders[var_name].extend(_parse_arg_buttons(call))
             else:
                 for arg in call.args:
-                    btn = parse_button_fn(arg, local_vars)
-                    if btn:
-                        builders[var_name].append(btn)
+                    if isinstance(arg, ast.Starred):
+                        for item in _iter_starred_asts(arg.value, local_vars, list_mutations, local_body_nodes):
+                            builders[var_name].extend(_parse_arg_buttons(item))
+                    else:
+                        builders[var_name].extend(_parse_arg_buttons(arg))
         elif method == "adjust" and call.args:
             sizes: list[int] = []
             for arg in call.args:
@@ -248,6 +295,7 @@ def resolve_as_markup_call(
     kb_name: str,
     filepath: Path | str,
     lineno: int,
+    parse_buttons_fn: Callable[[ast.AST, dict[str, Any]], list[Button]] | None = None,
 ) -> Keyboard | None:
     """Resolves `builder.as_markup()` including inline chained builder calls."""
     b_obj = getattr(call_node.func, "value", None)
@@ -267,6 +315,7 @@ def resolve_as_markup_call(
                 parse_button_fn=parse_button_fn,
                 local_vars=local_vars,
                 active_constants=active_constants,
+                parse_buttons_fn=parse_buttons_fn,
             )
     return build_keyboard_from_builder(
         b_name=b_name,
@@ -291,6 +340,7 @@ def collect_stmt_builder_ops(
     list_mutations: dict[str, list[ast.AST]],
     local_body_nodes: dict[str, list[ast.AST]] | None = None,
     evaluate_assigned: bool = False,
+    parse_buttons_fn: Callable[[ast.AST, dict[str, Any]], list[Button]] | None = None,
 ) -> None:
     """Collects variable bindings and chained builder operations from a single statement."""
     targets: list[str] = []
@@ -319,6 +369,8 @@ def collect_stmt_builder_ops(
                 local_vars=local_vars,
                 active_constants=active_constants,
                 list_mutations=list_mutations,
+                parse_buttons_fn=parse_buttons_fn,
+                local_body_nodes=local_body_nodes,
             )
         return
 
@@ -346,4 +398,7 @@ def collect_stmt_builder_ops(
         parse_button_fn=parse_button_fn,
         local_vars=local_vars,
         active_constants=active_constants,
+        list_mutations=list_mutations,
+        parse_buttons_fn=parse_buttons_fn,
+        local_body_nodes=local_body_nodes,
     )
