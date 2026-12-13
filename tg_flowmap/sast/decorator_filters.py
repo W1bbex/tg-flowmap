@@ -232,6 +232,9 @@ def extract_prefix_patterns(call_node: ast.Call, constants: dict[str, Any]) -> l
     return routes
 
 
+extract_normalization = _normalization
+
+
 def _iter_eval_strings(node: ast.AST, active_constants: dict[str, Any]) -> List[str]:
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         out: List[str] = []
@@ -676,12 +679,13 @@ def _eval_command_call_specs(
                     specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}")))
     elif call_name == "in_" and isinstance(node.func, ast.Attribute) and node.args:
         if classify_operand_source(node.func.value) == "command":
+            norm = _normalization(node.func.value)
             for item in _iter_eval_strings(node.args[0], active_constants):
                 if item.startswith("/"):
                     clean = item.lstrip("/")
-                    specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}")))
+                    specs.append(CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}", normalization=norm)))
                 else:
-                    specs.append(CommandRouteSpec(item, "text", RoutePattern("text", item)))
+                    specs.append(CommandRouteSpec(item, "text", RoutePattern("text", item, normalization=norm)))
     elif (
         call_name in ("startswith", "endswith", "contains", "regexp")
         and isinstance(node.func, ast.Attribute)
@@ -689,22 +693,23 @@ def _eval_command_call_specs(
     ):
         if call_name in ("startswith", "endswith") and (len(node.args) != 1 or node.keywords):
             return None
+        norm = _normalization(node.func.value)
         pattern_nodes = list(node.args[:1])
         if not pattern_nodes and call_name == "regexp":
             pattern_nodes = [kw.value for kw in node.keywords if kw.arg == "pattern"]
         for p_node in pattern_nodes:
             for item in _iter_eval_strings(p_node, active_constants):
                 if call_name == "startswith":
-                    route = RoutePattern("text", item, "prefix")
+                    route = RoutePattern("text", item, "prefix", norm)
                     specs.append(CommandRouteSpec(f"{item}*", "text_pattern", route))
                 elif call_name == "endswith":
-                    route = RoutePattern("text", item, "suffix")
+                    route = RoutePattern("text", item, "suffix", norm)
                     specs.append(CommandRouteSpec(f"*{item}", "text_pattern", route))
                 elif call_name == "contains":
-                    route = RoutePattern("text", item, "contains")
+                    route = RoutePattern("text", item, "contains", norm)
                     specs.append(CommandRouteSpec(f"*{item}*", "text_pattern", route))
                 elif call_name == "regexp":
-                    route = RoutePattern("text", item, "regex")
+                    route = RoutePattern("text", item, "regex", norm)
                     specs.append(CommandRouteSpec(f"re:{item}", "text_pattern", route))
     else:
         for kw in node.keywords:

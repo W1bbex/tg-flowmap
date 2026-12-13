@@ -9,8 +9,9 @@ from tg_flowmap.core.routes import RoutePattern, intersect_routes, legacy_patter
 from tg_flowmap.sast.decorator_filters import (
     classify_operand_source,
     extract_callback_decorator_specs_ast,
-    extract_command_decorator_routes_ast,
+    extract_command_decorator_patterns_ast,
     extract_comparison_patterns,
+    extract_normalization,
     extract_prefix_patterns,
 )
 from tg_flowmap.sast.dispatch_parser import DispatchParser
@@ -75,6 +76,7 @@ class RouteExtractor:
             else:
                 return
 
+        subject_norm = extract_normalization(subject) if subject is not None else ()
         active_constants = get_constants_for_file(self.state, filepath)
         for case in getattr(match_node, "cases", []):
             guard = getattr(case, "guard", None)
@@ -96,7 +98,8 @@ class RouteExtractor:
             text_template, kb_ref, inline_kb = self.dispatch_parser.find_message_dispatch(case.body, filepath)
             for route_val in route_vals:
                 if kind == "callback":
-                    if guards and not any(g.matches(route_val) for g in guards):
+                    cand_route = RoutePattern("callback", route_val, "exact", subject_norm)
+                    if guards and not any(intersect_routes(cand_route, g) is not None for g in guards):
                         continue
                     node_id = f"cb:{route_val}"
                     title = route_val
@@ -105,12 +108,14 @@ class RouteExtractor:
                     aliases: List[str] = []
                 elif route_val.startswith("/"):
                     c_clean = route_val.lstrip("/")
+                    cand_route = RoutePattern("command", f"/{c_clean}", "exact", subject_norm)
                     node_id = f"cmd:/{c_clean}"
                     title = f"/{c_clean}"
                     trigger_type = "command"
                     trigger_pattern = f"/{c_clean}"
                     aliases = []
                 else:
+                    cand_route = RoutePattern("text", route_val, "exact", subject_norm)
                     node_id = f"txt:{route_val}"
                     title = route_val
                     trigger_type = "text"
@@ -127,7 +132,7 @@ class RouteExtractor:
                     kb_ref=kb_ref,
                     inline_kb=inline_kb,
                     aliases=aliases,
-                    routes=[RoutePattern("callback" if kind == "callback" else ("command" if route_val.startswith("/") else "text"), trigger_pattern)],
+                    routes=[cand_route],
                 )
 
     def _inspect_if_route(self, if_node: ast.If, filepath: Path, guards: list[RoutePattern]) -> None:
@@ -261,11 +266,12 @@ class RouteExtractor:
                         routes=[spec.route, *(legacy_pattern("callback", alias) for alias in spec.extra_aliases)],
                     )
             elif dec_kind == "message":
-                commands = extract_command_decorator_routes_ast(dec, func_node.name, active_constants)
-                if not commands:
+                cmd_specs = extract_command_decorator_patterns_ast(dec, func_node.name, active_constants)
+                if not cmd_specs:
                     continue
                 text_template, kb_ref, inline_kb = self.dispatch_parser.find_message_dispatch(func_node.body, filepath)
-                for pat, msg_kind in commands:
+                for cmd_spec in cmd_specs:
+                    pat, msg_kind, route_obj = cmd_spec.pattern, cmd_spec.kind, cmd_spec.route
                     if msg_kind == "command":
                         c_clean = pat.lstrip("/")
                         node_id = f"cmd:/{c_clean}"
@@ -299,8 +305,5 @@ class RouteExtractor:
                         kb_ref=kb_ref,
                         inline_kb=inline_kb,
                         aliases=aliases,
-                        routes=[
-                            legacy_pattern("text", pat) if msg_kind == "text_pattern"
-                            else RoutePattern("command" if msg_kind == "command" else "text", trigger_pattern)
-                        ],
+                        routes=[route_obj],
                     )

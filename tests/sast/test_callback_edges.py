@@ -500,7 +500,7 @@ async def show_item(c):
     assert analyzer._resolve_targets("item:show") == [("unresolved:item:show", "dead_end")]
 
 
-def test_intersect_compatible_prefix_and_regex(tmp_path):
+def test_intersect_compatible_prefix_and_regex_and_match_normalization(tmp_path):
     from tg_flowmap.sast.analyzer import GraphAnalyzer
     from tg_flowmap.sast.parser import AstParser
 
@@ -509,9 +509,15 @@ def test_intersect_compatible_prefix_and_regex(tmp_path):
 @dp.callback_query(F.data.startswith("HE") & F.data.regexp(r"^HELP$"))
 async def exact_help(c):
     await c.message.answer("Help")
+
+async def on_match(c):
+    match c.data.lower():
+        case "norm_cmd":
+            await c.message.answer("Normalized")
 """, encoding="utf-8")
     parser = AstParser()
     parser.parse_file(source)
     analyzer = GraphAnalyzer(parser.nodes, parser.keyboards)
     assert analyzer._resolve_targets("HELP") == [("cb:HE*", "dynamic")]
     assert analyzer._resolve_targets("HELLO") == [("unresolved:HELLO", "dead_end")]
+    assert analyzer._resolve_targets("NORM_CMD") == [("cb:norm_cmd", "ok")]
