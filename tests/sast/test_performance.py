@@ -38,7 +38,7 @@ def test_pipeline_performance_and_memory_budget():
             code = generate_benchmark_module(f_idx)
             (tmp_path / f"bot_module_{f_idx}.py").write_text(code, encoding="utf-8")
 
-        tracemalloc.start()
+        # Measure wall-clock pipeline time without tracemalloc allocation overhead
         t_start = time.perf_counter()
 
         parser = AstParser()
@@ -52,6 +52,13 @@ def test_pipeline_performance_and_memory_budget():
         visualizer.render(out_html)
 
         t_elapsed = time.perf_counter() - t_start
+
+        # Measure peak Python memory allocation separately
+        tracemalloc.start()
+        mem_parser = AstParser()
+        mem_parser.parse_dir(tmp_path)
+        mem_map = GraphAnalyzer(mem_parser.nodes, mem_parser.keyboards).build_map()
+        HtmlVisualizer(mem_map).render(tmp_path / "flowmap_mem.html")
         _current, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
 
