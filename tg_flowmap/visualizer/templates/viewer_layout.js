@@ -14,8 +14,11 @@
       "cb:noop"
     ]);
 
-    // Automatically detect utility callback targets (pure retry/cancel/close handlers)
+    // Automatically detect utility callback targets (pure keyboardless retry/cancel/close popups)
     for (const [nodeId, node] of Object.entries(rawData.nodes)) {
+      const hasKb = !!(node.keyboard && Array.isArray(node.keyboard.rows) && node.keyboard.rows.length > 0);
+      const hasOutgoing = rawData.edges.some(e => e.from_node_id === nodeId && e.to_node_id !== nodeId);
+      if (hasKb || hasOutgoing) continue;
       const incoming = rawData.edges.filter(e => e.to_node_id === nodeId);
       if (incoming.length >= 3) {
         const allUtility = incoming.every(e => {

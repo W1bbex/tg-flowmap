@@ -801,3 +801,73 @@ def test_search_prefers_exact_command_alias_to_earlier_partial_match(tmp_path):
         };
     """)
     assert result == {"exact": True, "partial": False}
+
+
+def test_same_depth_edges_visible_and_real_screens_not_hidden_as_utility(tmp_path):
+    bot_map = BotMap(
+        nodes={
+            "cmd:/start": MessageNode(
+                id="cmd:/start",
+                title="Start",
+                keyboard=Keyboard(
+                    name="start_kb",
+                    rows=[
+                        [Button(text="A", callback_data="a"), Button(text="B", callback_data="b")],
+                        [Button(text="C", callback_data="c")],
+                    ],
+                ),
+            ),
+            "cb:a": MessageNode(
+                id="cb:a",
+                title="A",
+                keyboard=Keyboard(name="ka", rows=[[Button(text="Закрыть", callback_data="target_hub")]]),
+            ),
+            "cb:b": MessageNode(
+                id="cb:b",
+                title="B",
+                keyboard=Keyboard(name="kb", rows=[[Button(text="Отмена", callback_data="target_hub")]]),
+            ),
+            "cb:c": MessageNode(
+                id="cb:c",
+                title="C",
+                keyboard=Keyboard(
+                    name="kc",
+                    rows=[
+                        [Button(text="Выйти", callback_data="target_hub")],
+                        [Button(text="To A", callback_data="a")],
+                    ],
+                ),
+            ),
+            "cb:target_hub": MessageNode(
+                id="cb:target_hub",
+                title="TargetHub",
+                keyboard=Keyboard(name="hub_kb", rows=[[Button(text="Next", callback_data="a")]]),
+            ),
+        },
+        edges=[
+            Edge("cmd:/start", "cb:a", "A", "a"),
+            Edge("cmd:/start", "cb:b", "B", "b"),
+            Edge("cmd:/start", "cb:c", "C", "c"),
+            Edge("cb:c", "cb:a", "To A", "a"),
+            Edge("cb:a", "cb:target_hub", "Закрыть", "target_hub"),
+            Edge("cb:b", "cb:target_hub", "Отмена", "target_hub"),
+            Edge("cb:c", "cb:target_hub", "Выйти", "target_hub"),
+            Edge("cb:target_hub", "cb:a", "Next", "a"),
+        ],
+    )
+    result = run_viewer_probe(bot_map, tmp_path, """
+        renderConnectors();
+        const aPos = nodePositions.get("cb:a");
+        const cPos = nodePositions.get("cb:c");
+        const cToA = renderedEdgePaths.find(p => p.dataset.from === "cb:c" && p.dataset.to === "cb:a");
+        return {
+          sameY: aPos.y === cPos.y,
+          cToAVisible: Boolean(cToA),
+          hubIsUtility: UTILITY_TARGETS.has("cb:target_hub"),
+          hubType: nodeElements.get("cb:target_hub").dataset.nodeType,
+        };
+    """)
+    assert result["sameY"] is True
+    assert result["cToAVisible"] is True
+    assert result["hubIsUtility"] is False
+    assert result["hubType"] != "popup"

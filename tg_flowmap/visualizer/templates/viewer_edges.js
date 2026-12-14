@@ -14,7 +14,7 @@
 
     function isReturnOrCross(edge, fromPos, toPos) {
       if (edge.is_back && edge.from_node_id !== "cmd:/start") return true;
-      if (toPos.y <= fromPos.y) return true;
+      if (toPos.y < fromPos.y) return true;
       const fromRoot = nodeToRoot.get(edge.from_node_id);
       const toRoot = nodeToRoot.get(edge.to_node_id);
       if ((toRoot === rootId || toRoot === hubId) && fromRoot !== toRoot) {
