@@ -18,7 +18,9 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
     path = Path(path)
     if path.parent:
         path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / f".{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    suffix = f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    max_stem = max(1, 255 - 1 - len(suffix))
+    tmp_path = path.parent / f".{path.name[:max_stem]}{suffix}"
     try:
         tmp_path.write_bytes(data)
         os.replace(tmp_path, path)

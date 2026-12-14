@@ -10,13 +10,15 @@ from tg_flowmap.core.models import BotMap
 def build_sast_markdown_report(bot_map: BotMap, target_path: Path) -> str:
     """Формирует текстовый Markdown-отчёт о графе экранов и найденных дефектах."""
     stats = bot_map.stats
-    name = target_path.name
+    name = target_path.name or target_path.resolve().name or str(target_path)
     lines = [
         f"# 🧭 TG-FLOWMAP SAST Report: {name}",
         "",
         f"- **Путь:** `{target_path.resolve()}`",
         f"- **Всего экранов:** {stats.get('total_nodes', 0)}",
-        f"- **Всего переходов / связей:** {stats.get('total_edges', 0)}",
+        f"- **Всего кнопок (действий):** {stats.get('total_buttons', 0)}",
+        f"- **Всего переходов / связей (возможных целей):** {stats.get('total_edges', 0)}",
+        f"- **Непроверенных кнопок:** {stats.get('unverified_buttons', 0)}",
         f"- **Тупиков (Dead-end):** {stats.get('dead_ends', 0)}",
         f"- **Ошибок эмодзи:** {stats.get('broken_emojis', 0)}",
         f"- **Экранов без кнопки «Назад»:** {stats.get('missing_backs', 0)}",
@@ -49,6 +51,8 @@ def build_sast_markdown_report(bot_map: BotMap, target_path: Path) -> str:
     ])
     if not bot_map.nodes and stats.get("no_sources"):
         lines.append("⚠️ *Python-файлы для анализа не найдены — карта экранов не построена.*")
+    elif not bot_map.nodes and stats.get("incomplete_coverage"):
+        lines.append("⚠️ *Обнаружены признаки Telegram-бота, но маршруты не распознаны — карта экранов неполная.*")
     for node_id, node in sorted(bot_map.nodes.items(), key=lambda x: x[0]):
         btns = []
         if node.keyboard:
