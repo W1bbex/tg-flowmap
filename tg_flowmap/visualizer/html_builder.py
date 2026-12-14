@@ -47,7 +47,7 @@ class HtmlVisualizer:
         # Inject styles and scripts into the template first, then inject serialized data JSON
         coverage = [
             issue for issue in self.bot_map.issues
-            if issue.issue_type in {"syntax_error", "directory_error", "no_sources"}
+            if issue.issue_type in {"syntax_error", "directory_error", "no_sources", "incomplete_coverage"}
         ]
         notice = ""
         if coverage:

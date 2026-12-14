@@ -145,14 +145,16 @@
             btnEl.dataset.btnKind = btnSpec.kind;
 
             // Dead end
-            const isDead = rawData.edges.some(e =>
+            const isDead = Boolean(btn.dead_end) || rawData.edges.some(e =>
               e.from_node_id === nodeId &&
               e.status === "dead_end" &&
               edgeMatchesButton(e, btn.text, btnSpec.data, btnSpec.kind)
             );
             if (isDead) {
               btnEl.classList.add("dead-end-btn");
-              btnEl.title = `❌ ТУПИК: коллбек '${btn.callback_data}' не найден!`;
+              btnEl.title = btn.callback_data
+                ? `❌ ТУПИК: коллбек '${btn.callback_data}' не найден!`
+                : `❌ ТУПИК: кнопка '${btn.text}' не имеет обработчика!`;
             }
 
             let iconHtml = "";
@@ -247,6 +249,7 @@
       const realUtilMaxY = refineDeckWithDomHeights(utilLayout, "zone-popups");
       const realRemStartY = Math.max(realCmdMaxY, realUtilMaxY) + 100;
       refineDeckWithDomHeights(remLayout, "zone-handlers", realRemStartY);
+      snapshotInitialNodePositions();
     }
 
     function highlightCard(nodeId) {

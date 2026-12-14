@@ -130,6 +130,14 @@
 
     let wheelStopTimer = null;
     viewport.addEventListener("wheel", (e) => {
+      const cardBody = e.target && typeof e.target.closest === "function" ? e.target.closest(".tg-card-body") : null;
+      if (cardBody && cardBody.scrollHeight > cardBody.clientHeight + 1) {
+        const canScrollDown = e.deltaY > 0 && cardBody.scrollTop + cardBody.clientHeight < cardBody.scrollHeight - 1;
+        const canScrollUp = e.deltaY < 0 && cardBody.scrollTop > 0;
+        if (canScrollDown || canScrollUp) {
+          return;
+        }
+      }
       e.preventDefault();
       if (animFrameId) {
         cancelAnimationFrame(animFrameId);

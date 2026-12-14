@@ -10,15 +10,17 @@
     // ==========================================
     // UTILITY / SYSTEM TARGETS DEFINITION
     // ==========================================
-    const UTILITY_TARGETS = new Set([
-      "cb:noop"
-    ]);
+    const UTILITY_TARGETS = new Set();
 
-    // Automatically detect utility callback targets (pure keyboardless retry/cancel/close popups)
+    // Automatically detect terminal utility callback targets (no keyboard, no outgoing transitions)
     for (const [nodeId, node] of Object.entries(rawData.nodes)) {
       const hasKb = !!(node.keyboard && Array.isArray(node.keyboard.rows) && node.keyboard.rows.length > 0);
       const hasOutgoing = rawData.edges.some(e => e.from_node_id === nodeId && e.to_node_id !== nodeId);
       if (hasKb || hasOutgoing) continue;
+      if (nodeId === "cb:noop") {
+        UTILITY_TARGETS.add(nodeId);
+        continue;
+      }
       const incoming = rawData.edges.filter(e => e.to_node_id === nodeId);
       if (incoming.length >= 3) {
         const allUtility = incoming.every(e => {
@@ -442,6 +444,14 @@
     const remStartY = Math.max(maxCmdY, maxUtilY) + 80;
     const remLayout = layoutDeck(remaining, 4, remStartX, remStartY, 60, 50);
     const remBox = remLayout.box;
+    const initialNodePositions = new Map();
+    function snapshotInitialNodePositions() {
+      initialNodePositions.clear();
+      for (const [id, pos] of nodePositions.entries()) {
+        initialNodePositions.set(id, { x: pos.x, y: pos.y });
+      }
+    }
+    snapshotInitialNodePositions();
 
     // Render Canvas Zone Boxes
     if (cmdBox) {

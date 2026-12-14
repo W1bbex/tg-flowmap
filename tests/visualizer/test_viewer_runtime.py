@@ -871,3 +871,77 @@ def test_same_depth_edges_visible_and_real_screens_not_hidden_as_utility(tmp_pat
     assert result["cToAVisible"] is True
     assert result["hubIsUtility"] is False
     assert result["hubType"] != "popup"
+
+
+def test_visualizer_incomplete_coverage_reply_dead_end_noop_drag_and_wheel_scroll(tmp_path):
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    start_kb = Keyboard(
+        name="start_kb",
+        rows=[
+            [Button(text="MissingReply", callback_data=None)],
+        ],
+        keyboard_type="reply",
+    )
+    inline_start_kb = Keyboard(
+        name="inline_start",
+        rows=[
+            [Button(text="ToChild", callback_data="child"), Button(text="OpenNoop", callback_data="noop")],
+        ],
+    )
+    child_kb = Keyboard(name="child_kb", rows=[[Button(text="Back", callback_data="start")]])
+    noop_kb = Keyboard(name="noop_kb", rows=[[Button(text="Continue", callback_data="child")]])
+    nodes = {
+        "cmd:/start": MessageNode(id="cmd:/start", title="Start", keyboard=inline_start_kb),
+        "cb:child": MessageNode(id="cb:child", title="Child", keyboard=child_kb),
+        "cb:noop": MessageNode(id="cb:noop", title="NoopScreen", keyboard=noop_kb),
+        "cb:reply_host": MessageNode(id="cb:reply_host", title="ReplyHost", keyboard=start_kb),
+    }
+    bmap = GraphAnalyzer(nodes, {}, unparsed_registrations=[(tmp_path / "b.py", 10, "unknown.register")]).build_map()
+    html_file = tmp_path / "cov.html"
+    HtmlVisualizer(bmap).render(html_file)
+    html_text = html_file.read_text(encoding="utf-8")
+    assert "coverage-notice" in html_text
+    assert "Карта неполная" in html_text
+
+    assert bmap.nodes["cb:reply_host"].keyboard.all_buttons()[0].dead_end is True
+    result = run_viewer_probe(bmap, tmp_path, """
+        renderConnectors();
+        const noopUtility = UTILITY_TARGETS.has("cb:noop");
+        const noopEdgeBefore = Boolean(renderedEdgePaths.find(p => p.dataset.from === "cmd:/start" && p.dataset.to === "cb:noop"));
+
+        // Simulate dragging cb:child above cmd:/start in Y
+        const startPos = nodePositions.get("cmd:/start");
+        nodePositions.set("cb:child", { x: startPos.x + 120, y: startPos.y - 20 });
+        renderConnectors();
+        const forwardAfterDrag = Boolean(renderedEdgePaths.find(p => p.dataset.from === "cmd:/start" && p.dataset.to === "cb:child"));
+
+        const replyCard = nodeElements.get("cb:reply_host");
+        const replyDeadBtn = replyCard ? replyCard.querySelector(".tg-btn") : null;
+        const deadClass = Boolean(replyDeadBtn && replyDeadBtn.classList.contains("dead-end-btn"));
+
+        // Wheel inside scrollable card body must NOT preventDefault()
+        const bodyEl = document.querySelector(".tg-card-body");
+        Object.defineProperty(bodyEl, "scrollHeight", { value: 500, configurable: true });
+        Object.defineProperty(bodyEl, "clientHeight", { value: 200, configurable: true });
+        Object.defineProperty(bodyEl, "scrollTop", { value: 0, writable: true, configurable: true });
+        let preventedOnScrollable = false;
+        viewport.dispatchEvent("wheel", {
+          target: bodyEl,
+          deltaY: 40,
+          preventDefault() { preventedOnScrollable = true; }
+        });
+
+        return {
+          noopUtility,
+          noopEdgeBefore,
+          forwardAfterDrag,
+          deadClass,
+          wheelPreventedOnScrollable: preventedOnScrollable
+        };
+    """)
+    assert result["noopUtility"] is False
+    assert result["noopEdgeBefore"] is True
+    assert result["forwardAfterDrag"] is True
+    assert result["deadClass"] is True
+    assert result["wheelPreventedOnScrollable"] is False
