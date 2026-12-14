@@ -32,7 +32,7 @@ _BACK_SYMBOLS = tuple(k for k in _BACK_TEXT_KEYWORDS if not k.isalnum())
 
 
 _BACK_CB_SEGMENT_RE = re.compile(
-    r"(?:^|[:_-])(?:back|close|dismiss|cancel|return|exit|home|main_menu|root_menu)(?:$|[:_-])"
+    r"(?:^|[:_-])(?:back|close|dismiss|cancel|return|exit|home|menu|main_menu|root_menu)(?:$|[:_-])"
     r"|(?:^|[:_-])back_"
     r"|(?:^|[:_-])no$"
 )
@@ -111,6 +111,8 @@ class GraphAnalyzer:
         return root_kbs
 
     def _resolve_reply_button_edge(self, node_id: str, node: MessageNode, btn: Button) -> bool:
+        if btn.unverified or btn.request_kind is not None:
+            return False
         if not (node.keyboard and getattr(node.keyboard, "keyboard_type", "inline") == "reply" and btn.text):
             return False
         btn_is_back = _is_back_label(btn.text)
@@ -138,6 +140,7 @@ class GraphAnalyzer:
             targets = _match_targets(stripped_text)
 
         if not targets:
+            btn.dead_end = True
             btn_source = (
                 node.keyboard.source_file
                 if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
@@ -197,9 +200,14 @@ class GraphAnalyzer:
         )
         return has_non_self_target and btn_is_back and base_src_id not in ROOT_NODE_IDS
 
-    def _resolve_node_edges(self, node_id: str, node: MessageNode, root_keyboards: Set[KeyboardKey]) -> None:
+    def _resolve_node_edges(
+        self,
+        node_id: str,
+        node: MessageNode,
+        root_keyboards: Set[KeyboardKey],
+    ) -> bool:
         if not node.keyboard:
-            return
+            return False
 
         base_node_id = base_route_id(node)
         has_back_button = False
@@ -236,7 +244,7 @@ class GraphAnalyzer:
                 continue
 
             if not btn.callback_data:
-                if btn.unverified:
+                if btn.unverified or btn.request_kind is not None:
                     continue
                 if self._resolve_reply_button_edge(node_id, node, btn):
                     has_back_button = True
@@ -276,6 +284,7 @@ class GraphAnalyzer:
                     )
                 )
                 if status == "dead_end":
+                    btn.dead_end = True
                     btn_source = (
                         node.keyboard.source_file
                         if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
@@ -292,22 +301,102 @@ class GraphAnalyzer:
                         )
                     )
 
-        is_root_kb = False
-        kb_key = _keyboard_def_key(node.keyboard)
-        if kb_key is not None and node.keyboard is not None:
-            kb_n = node.keyboard.name.lower()
-            is_root_kb = kb_key in root_keyboards or any(k in kb_n for k in _ROOT_KB_KEYWORDS)
-        if not has_back_button and base_node_id not in ROOT_NODE_IDS and not is_root_kb:
-            self.issues.append(
-                Issue(
-                    severity="warning",
-                    issue_type="missing_back",
-                    message=f"В экране '{node.title}' нет кнопки возврата (« Назад / В меню »). Пользователь может оказаться в тупике.",
-                    node_id=node_id,
-                    source_file=node.source_file,
-                    line_number=node.line_number,
-                )
+        return has_back_button
+
+    def _lint_missing_back(
+        self,
+        root_keyboards: Set[KeyboardKey],
+        explicit_back_nodes: Set[str],
+    ) -> None:
+        from collections import deque
+
+        adj: Dict[str, Set[str]] = {}
+        incoming_sources: Dict[str, Set[str]] = {}
+        for edge in self.edges:
+            if (
+                edge.status not in ("ok", "dynamic")
+                or edge.to_node_id is None
+                or edge.to_node_id not in self.nodes
+                or edge.from_node_id not in self.nodes
+            ):
+                continue
+            src_base = base_route_id(self.nodes[edge.from_node_id])
+            dst_base = base_route_id(self.nodes[edge.to_node_id])
+            if src_base == dst_base:
+                continue
+            adj.setdefault(src_base, set()).add(dst_base)
+            incoming_sources.setdefault(dst_base, set()).add(src_base)
+
+        depths: Dict[str, int] = {}
+        queue: deque[str] = deque()
+        for nid, node in self.nodes.items():
+            base = base_route_id(node)
+            kb_key = _keyboard_def_key(node.keyboard)
+            is_root_kb = (
+                kb_key is not None
+                and node.keyboard is not None
+                and (kb_key in root_keyboards or any(k in node.keyboard.name.lower() for k in _ROOT_KB_KEYWORDS))
             )
+            if base in ROOT_NODE_IDS or is_root_kb:
+                if base not in depths:
+                    depths[base] = 0
+                    queue.append(base)
+        while queue:
+            cur = queue.popleft()
+            d = depths[cur]
+            for nxt in adj.get(cur, ()):
+                if nxt not in depths:
+                    depths[nxt] = d + 1
+                    queue.append(nxt)
+
+        nodes_with_kb: Set[str] = {
+            base_route_id(n) for n in self.nodes.values() if n.keyboard and n.keyboard.rows
+        }
+
+        for node_id, node in self.nodes.items():
+            if not node.keyboard:
+                continue
+            base_node_id = base_route_id(node)
+            kb_key = _keyboard_def_key(node.keyboard)
+            is_root_kb = False
+            if kb_key is not None and node.keyboard is not None:
+                is_root_kb = kb_key in root_keyboards or any(k in node.keyboard.name.lower() for k in _ROOT_KB_KEYWORDS)
+            if base_node_id in ROOT_NODE_IDS or is_root_kb:
+                continue
+
+            has_back = node_id in explicit_back_nodes
+            if not has_back:
+                src_depth = depths.get(base_node_id)
+                for dst_base in adj.get(base_node_id, ()):
+                    if dst_base in ROOT_NODE_IDS:
+                        has_back = True
+                        break
+                    dst_depth = depths.get(dst_base)
+                    if src_depth is not None and dst_depth is not None and dst_depth < src_depth:
+                        has_back = True
+                        break
+                    if dst_base in incoming_sources.get(base_node_id, ()):
+                        has_back = True
+                        break
+                    if (
+                        len(incoming_sources.get(dst_base, ())) >= 3
+                        and dst_base in nodes_with_kb
+                        and (dst_depth is not None and (src_depth is None or dst_depth <= src_depth))
+                    ):
+                        has_back = True
+                        break
+
+            if not has_back:
+                self.issues.append(
+                    Issue(
+                        severity="warning",
+                        issue_type="missing_back",
+                        message=f"В экране '{node.title}' нет кнопки возврата (« Назад / В меню »). Пользователь может оказаться в тупике.",
+                        node_id=node_id,
+                        source_file=node.source_file,
+                        line_number=node.line_number,
+                    )
+                )
 
     def _connect_hub_returns(self) -> None:
         hub_target = "cb:menu" if "cb:menu" in self.nodes else "cmd:/start"
@@ -346,10 +435,13 @@ class GraphAnalyzer:
         )
 
         root_keyboards = self._collect_root_keyboard_names()
+        explicit_back_nodes: Set[str] = set()
         for node_id, node in self.nodes.items():
-            self._resolve_node_edges(node_id, node, root_keyboards)
+            if self._resolve_node_edges(node_id, node, root_keyboards):
+                explicit_back_nodes.add(node_id)
 
         self._connect_hub_returns()
+        self._lint_missing_back(root_keyboards, explicit_back_nodes)
         self.issues.extend(
             lint_dangling_handlers(
                 self.nodes,

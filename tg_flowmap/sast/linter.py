@@ -329,8 +329,15 @@ def lint_dangling_handlers(
     return issues
 
 
+def _normalize_screen_text_key(node: MessageNode) -> str:
+    txt = " ".join((getattr(node, "text_template", "") or "").split()).strip().lower()
+    if not txt or txt.startswith("handler "):
+        return ""
+    return txt
+
+
 def lint_duplicate_screens(nodes: dict[str, MessageNode]) -> list[Issue]:
-    kb_groups: dict[tuple[str, str, int | None], list[MessageNode]] = defaultdict(list)
+    kb_groups: dict[tuple[str, str, int | None, str], list[MessageNode]] = defaultdict(list)
     for n in nodes.values():
         if not n.keyboard or not n.keyboard.rows or not n.keyboard.name:
             continue
@@ -350,10 +357,12 @@ def lint_duplicate_screens(nodes: dict[str, MessageNode]) -> list[Issue]:
             continue
         if n_id_low.startswith("cmd:/exit"):
             continue
-        kb_groups[(n.keyboard.name, n.keyboard.source_file, n.keyboard.line_number)].append(n)
+        is_root_pair = base_route_id(n) in ROOT_NODE_IDS
+        text_key = "__ROOT_HUB__" if is_root_pair else _normalize_screen_text_key(n)
+        kb_groups[(n.keyboard.name, n.keyboard.source_file, n.keyboard.line_number, text_key)].append(n)
 
     issues: list[Issue] = []
-    for (kb_name, _, _), group_nodes in kb_groups.items():
+    for (kb_name, _, _, _), group_nodes in kb_groups.items():
         deduped_nodes: list[MessageNode] = []
         seen_handlers: set[tuple[str, str | int]] = set()
         for n in group_nodes:
@@ -406,8 +415,7 @@ def lint_orphan_commands(
                 else:
                     handled_command_patterns.append(route)
             for route in node.route_patterns("text"):
-                if route.match != "exact":
-                    handled_command_patterns.append(route)
+                handled_command_patterns.append(route)
             continue
         if nid.startswith("cmd:/") or nid.startswith("cmd:"):
             clean = nid.split("cmd:/", 1)[-1] if "cmd:/" in nid else nid.split("cmd:", 1)[-1]

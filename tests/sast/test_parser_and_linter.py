@@ -1445,3 +1445,150 @@ async def decoy_text(message):
     assert bmap.stats["unverified_buttons"] == 4
     assert run_analysis(tmp_path, strict=True) == 0
 
+
+def test_exact_text_route_and_duplicate_screen_text_awareness(tmp_path: Path):
+    (tmp_path / "bot.py").write_text(
+        """
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, MessageHandler, filters
+
+router = Router()
+
+def shared_admin_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Раздел", callback_data="sec")]])
+
+async def setup(bot, app: Application):
+    await bot.set_my_commands([BotCommand("help", "Help"), BotCommand("missing", "Missing")])
+    app.add_handler(MessageHandler(filters.Text("/help"), on_help))
+
+async def on_help(update, context):
+    await update.message.reply_text("Help text")
+
+@router.message(F.text == "/admin")
+async def admin_home(message):
+    await message.answer("Панель администратора", reply_markup=shared_admin_kb())
+
+@router.message(F.text == "/block")
+async def admin_block(message):
+    await message.answer("Выберите пользователя для блокировки", reply_markup=shared_admin_kb())
+
+@router.message(Command("dup_a"))
+async def dup_a(message):
+    await message.answer("Одинаковый экран", reply_markup=shared_admin_kb())
+
+@router.message(Command("dup_b"))
+async def dup_b(message):
+    await message.answer("Одинаковый экран", reply_markup=shared_admin_kb())
+
+@router.callback_query(lambda c: c.data == "sec")
+async def on_sec(call):
+    await call.answer("ok")
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    bmap = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+    ).build_map()
+    ghost_ids = {i.node_id for i in bmap.issues if i.issue_type == "ghost_command"}
+    assert "cmd:/help" not in ghost_ids
+    assert "cmd:/missing" in ghost_ids
+    dups = [i for i in bmap.issues if i.issue_type == "duplicate_screen"]
+    assert len(dups) == 1
+    assert "Одинаковый экран" not in dups[0].message or ("/dup_a" in dups[0].message and "/admin" not in dups[0].message)
+    assert "/admin" not in dups[0].message and "/block" not in dups[0].message
+
+
+def test_topological_missing_back_multi_branch_dispatch_and_render_tuple_unpacking(tmp_path: Path):
+    (tmp_path / "nail_patterns.py").write_text(
+        """
+from aiogram import F, Router
+from aiogram.filters import CommandStart
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+router = Router()
+
+def back_to_admin_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Панель администратора", callback_data="admin:menu")]])
+
+async def _render_schedule_view(day: str):
+    kb = InlineKeyboardBuilder()
+    kb.button(text="Слот 10:00", callback_data="slot:10")
+    kb.button(text="Панель администратора", callback_data="admin:menu")
+    return f"Расписание на {day}", kb.as_markup()
+
+@router.message(CommandStart())
+async def start(message):
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Админ", callback_data="admin:menu"),
+        InlineKeyboardButton(text="Тупик-экран", callback_data="leaf:dead"),
+    ]])
+    await message.answer("Start", reply_markup=kb)
+
+@router.callback_query(F.data == "admin:menu")
+async def admin_menu(call):
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Услуги", callback_data="admin:services")],
+        [InlineKeyboardButton(text="Расписание", callback_data="admin:schedule_today")],
+        [InlineKeyboardButton(text="Запись вручную", callback_data="admin:manual_book")],
+    ])
+    await call.message.edit_text("Админ", reply_markup=kb)
+
+@router.callback_query(F.data == "admin:services")
+async def admin_services(call):
+    await call.message.edit_text("Список услуг", reply_markup=back_to_admin_kb())
+
+@router.callback_query(F.data == "admin:schedule_today")
+async def cb_schedule_today(call):
+    text, kb = await _render_schedule_view("today")
+    await call.message.edit_text(text, reply_markup=kb)
+
+@router.callback_query(F.data == "admin:manual_book")
+async def admin_manual_book(call, slots=True):
+    if not slots:
+        retry_kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Выбрать другую дату", callback_data="admin:menu")]])
+        await call.message.edit_text("Нет слотов", reply_markup=retry_kb)
+        return
+    main_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="12:00", callback_data="slot:12")],
+        [InlineKeyboardButton(text="Назад к датам", callback_data="admin:services")],
+    ])
+    await call.message.edit_text("Выберите время", reply_markup=main_kb)
+
+@router.callback_query(F.data == "leaf:dead")
+async def leaf_dead(call):
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Глубже", callback_data="slot:10")]])
+    await call.message.edit_text("Leaf", reply_markup=kb)
+
+@router.callback_query(F.data.startswith("slot:"))
+async def on_slot(call):
+    await call.answer("chosen")
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    sched = parser.nodes["cb:admin:schedule_today"]
+    assert sched.keyboard is not None
+    assert [b.callback_data for b in sched.keyboard.all_buttons()] == ["slot:10", "admin:menu"]
+    assert "Расписание на" in sched.text_template
+
+    manual = parser.nodes["cb:admin:manual_book"]
+    assert manual.keyboard is not None
+    manual_cbs = {b.callback_data for b in manual.keyboard.all_buttons()}
+    assert {"admin:menu", "slot:12", "admin:services"} <= manual_cbs
+
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    missing_backs = {i.node_id for i in bmap.issues if i.issue_type == "missing_back"}
+    assert "cb:admin:services" not in missing_backs
+    assert "cb:admin:schedule_today" not in missing_backs
+    assert "cb:admin:manual_book" not in missing_backs
+    assert "cb:leaf:dead" in missing_backs
+
