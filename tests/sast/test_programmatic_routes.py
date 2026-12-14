@@ -677,3 +677,133 @@ async def setup(bot):
     cp.extract_set_my_commands(cmd_tree, tmp_path / "cmds.py")
     assert cp_state.registered_menu_commands == {"start"}
 
+
+def test_ptb_regex_flags_anchors_loop_owner_class_and_conditional_handlers(tmp_path: Path):
+    import re
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.core.routes import RoutePattern
+    from tg_flowmap.sast.analyzer import GraphAnalyzer
+
+    # For-loop owner_class, PTB CallbackQueryHandler start anchor, re.VERBOSE, re.fullmatch,
+    # conditional handlers, contradictory guards, unknown regex filter & empty ConversationHandler fallbacks
+    ptb_dir = tmp_path / "ptb_edge"
+    ptb_dir.mkdir()
+    (ptb_dir / "bot.py").write_text(
+        """
+import re
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ConversationHandler, MessageHandler, filters
+
+DYN_PAT = build_regex()
+
+class ClassA:
+    async def run(self, u, c):
+        await u.message.reply_text("ScreenA")
+
+class ClassB:
+    async def run(self, u, c):
+        await u.message.reply_text("ScreenB")
+
+    def wire(self, app: Application, flag: bool):
+        for cmd in ["run_b"]:
+            app.add_handler(CommandHandler(cmd, self.run))
+
+        if flag:
+            branch_hs = [CommandHandler("if_a", self.run)]
+        else:
+            branch_hs = [CommandHandler("if_b", self.run)]
+        app.add_handlers(branch_hs)
+
+async def on_cb_verbose(u, c):
+    await u.callback_query.message.reply_text("Verbose")
+
+async def on_unknown(u, c):
+    await u.message.reply_text("UnknownRegex")
+
+async def on_conv(u, c):
+    await u.message.reply_text("Conv")
+
+def wire_more(app: Application):
+    app.add_handler(CallbackQueryHandler(on_cb_verbose, pattern=re.compile(r\"\"\"
+        item_   # prefix
+        \\d+     # digits
+    \"\"\", re.VERBOSE)))
+    app.add_handler(MessageHandler(filters.regex(re.compile(DYN_PAT)), on_unknown))
+    app.add_handler(ConversationHandler(
+        entry_points=[CommandHandler("conv", on_conv)],
+        states={},
+        fallbacks=[],
+    ))
+
+def handle_re(call):
+    if call.data.startswith("pay_"):
+        if call.data.startswith("admin_"):
+            if call.data == "admin_secret":
+                call.message.answer("Impossible")
+    if re.fullmatch(r"exact_\\d+", call.data, flags=re.IGNORECASE):
+        call.message.answer("ExactRe")
+""",
+        encoding="utf-8",
+    )
+    p = AstParser()
+    p.parse_dir(ptb_dir)
+    assert p.nodes["cmd:/run_b"].text_template == "ScreenB"
+    assert "cmd:/if_a" in p.nodes and "cmd:/if_b" in p.nodes
+    assert p.nodes["cmd:/if_a"].has_partial_filter is True
+    assert p.nodes["cmd:/if_b"].has_partial_filter is True
+    assert "cb:admin_secret" not in p.nodes
+    # ConversationHandler with empty fallbacks=[], but unknown DYN_PAT MessageHandler triggers unparsed!
+    assert len(p.unparsed_registrations) == 1
+    assert any(r.match_full and r.regex_flags == re.IGNORECASE for r in p.nodes[r"cb:re:exact_\d+"].routes or [])
+
+    kb_test = Keyboard(
+        name="k",
+        rows=[[
+            Button(text="GoodVerb", callback_data="item_42"),
+            Button(text="MidNoMatch", callback_data="x_item_42"),
+            Button(text="FullBad", callback_data="pre_exact_7"),
+            Button(text="FullGood", callback_data="EXACT_7"),
+        ]],
+    )
+    start_node = MessageNode(id="cmd:/start", title="/start", keyboard=kb_test)
+    p.nodes["cmd:/start"] = start_node
+    bm = GraphAnalyzer(p.nodes, p.keyboards).build_map()
+    dead_cbs = {e.callback_data for e in bm.edges if e.status == "dead_end"}
+    assert "item_42" not in dead_cbs
+    assert "x_item_42" in dead_cbs
+    assert "pre_exact_7" in dead_cbs
+    assert "EXACT_7" not in dead_cbs
+
+    # Mixed [known, unknown] vs empty fallbacks=[]
+    mixed_dir = tmp_path / "mixed_ptb"
+    mixed_dir.mkdir()
+    (mixed_dir / "m.py").write_text(
+        """
+from telegram.ext import Application, CommandHandler
+async def ok(u, c): await u.message.reply_text("OK")
+def setup(app: Application):
+    app.add_handlers([CommandHandler("ok", ok), mystery_handler])
+""",
+        encoding="utf-8",
+    )
+    p_mix = AstParser()
+    p_mix.parse_dir(mixed_dir)
+    assert "cmd:/ok" in p_mix.nodes
+    assert len(p_mix.unparsed_registrations) == 1
+
+    # Pure empty fallbacks=[] triggers zero unparsed_registrations
+    clean_conv = tmp_path / "clean_conv"
+    clean_conv.mkdir()
+    (clean_conv / "c.py").write_text(
+        """
+from telegram.ext import Application, CommandHandler, ConversationHandler
+async def entry(u, c): await u.message.reply_text("E")
+def setup(app: Application):
+    app.add_handler(ConversationHandler(entry_points=[CommandHandler("e", entry)], states={}, fallbacks=[]))
+""",
+        encoding="utf-8",
+    )
+    p_clean = AstParser()
+    p_clean.parse_dir(clean_conv)
+    assert "cmd:/e" in p_clean.nodes
+    assert p_clean.unparsed_registrations == []
+    assert RoutePattern("callback", "abc", "regex", match_full=True).matches("abc_extra") is False

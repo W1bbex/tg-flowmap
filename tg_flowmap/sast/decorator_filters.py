@@ -94,16 +94,16 @@ def _regexp_mode_from_start(call: ast.Call, active_constants: dict[str, Any]) ->
     return True
 
 
-def _regexp_specs_from_node(expr: ast.AST, active_constants: dict[str, Any]) -> list[tuple[str, int]]:
-    out: list[tuple[str, int]] = []
+def _regexp_specs_from_node(expr: ast.AST, active_constants: dict[str, Any]) -> list[tuple[str, int, bool]]:
+    out: list[tuple[str, int, bool]] = []
     if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "compile" and expr.args:
         flags_expr = expr.args[1] if len(expr.args) >= 2 else next((kw.value for kw in expr.keywords if kw.arg == "flags"), None)
-        flags_val, _ = _eval_re_flags(flags_expr)
+        flags_val, flags_ok = _eval_re_flags(flags_expr)
         for pat in _iter_eval_strings(expr.args[0], active_constants):
-            out.append((pat, flags_val))
+            out.append((pat, flags_val, flags_ok))
         return out
     for pat in _iter_eval_strings(expr, active_constants):
-        out.append((pat, 0))
+        out.append((pat, 0, True))
     return out
 
 
@@ -130,6 +130,10 @@ def _eval_re_flags(expr: Optional[ast.AST]) -> tuple[int, bool]:
         "DOTALL": int(re.DOTALL),
         "A": int(re.ASCII),
         "ASCII": int(re.ASCII),
+        "X": int(re.VERBOSE),
+        "VERBOSE": int(re.VERBOSE),
+        "U": int(re.UNICODE),
+        "UNICODE": int(re.UNICODE),
     }
     if name in flag_map:
         return flag_map[name], True
@@ -147,6 +151,7 @@ def callback_matches_route(value: str, route: RoutePattern, dynamic: bool) -> bo
             route.value,
             regex_flags=route.regex_flags,
             match_from_start=route.match_from_start,
+            match_full=route.match_full,
         ):
             return False
         return all(callback_matches_route(value, c, dynamic) for c in route.constraints)
@@ -162,6 +167,7 @@ def match_callback_regex(
     *,
     regex_flags: int = 0,
     match_from_start: bool = False,
+    match_full: bool = False,
 ) -> bool:
     """Matches concrete or dynamic `$var`/`*` callback patterns against a callback regex."""
     if not cb or not raw_regex or len(raw_regex) > 256:
@@ -171,6 +177,8 @@ def match_callback_regex(
     except re.error:
         return False
     def _matches(text: str) -> bool:
+        if match_full:
+            return compiled.fullmatch(text) is not None
         return (compiled.match(text) if match_from_start else compiled.search(text)) is not None
     if "$" not in cb and "*" not in cb:
         return _matches(cb)
@@ -582,10 +590,11 @@ def _eval_callback_filter_expr(
                             _normalization(expr.func.value),
                             regex_flags=rflags,
                             match_from_start=from_start,
-                        )
+                        ),
+                        has_unknown_alternative=not flags_ok,
                     )
                     for p_node in pattern_nodes
-                    for item, rflags in _regexp_specs_from_node(p_node, active_constants)
+                    for item, rflags, flags_ok in _regexp_specs_from_node(p_node, active_constants)
                 ]
                 return _dedupe_callback_specs(specs) if specs else None
             if attr == "filter":
@@ -814,9 +823,18 @@ def _eval_command_call_specs(
         for arg in node.args:
             eval_arg = arg.value if isinstance(arg, ast.Starred) else arg
             if isinstance(eval_arg, ast.Call) and (getattr(eval_arg.func, "attr", None) or getattr(eval_arg.func, "id", "")) == "compile" and eval_arg.args:
+                flags_expr = eval_arg.args[1] if len(eval_arg.args) >= 2 else next((kw.value for kw in eval_arg.keywords if kw.arg == "flags"), None)
+                rflags, flags_ok = _eval_re_flags(flags_expr)
                 for pat in _iter_eval_strings(eval_arg.args[0], active_constants):
                     clean_pat = pat if pat.startswith("/") else f"/{pat.lstrip('^')}"
-                    specs.append(CommandRouteSpec(f"re:{pat}", "command", RoutePattern("command", clean_pat, "regex")))
+                    specs.append(
+                        CommandRouteSpec(
+                            f"re:{pat}",
+                            "command",
+                            RoutePattern("command", clean_pat, "regex", regex_flags=rflags),
+                            has_unknown_alternative=not flags_ok,
+                        )
+                    )
                 continue
             for cmd in _iter_eval_strings(eval_arg, active_constants):
                 clean = cmd.lstrip("/")
@@ -852,9 +870,9 @@ def _eval_command_call_specs(
         for p_node in pattern_nodes:
             if call_name == "regexp":
                 from_start = _regexp_mode_from_start(node, active_constants)
-                for item, rflags in _regexp_specs_from_node(p_node, active_constants):
+                for item, rflags, flags_ok in _regexp_specs_from_node(p_node, active_constants):
                     route = RoutePattern("text", item, "regex", norm, regex_flags=rflags, match_from_start=from_start)
-                    specs.append(CommandRouteSpec(f"re:{item}", "text_pattern", route))
+                    specs.append(CommandRouteSpec(f"re:{item}", "text_pattern", route, has_unknown_alternative=not flags_ok))
                 continue
             for item in _iter_eval_strings(p_node, active_constants):
                 if call_name == "startswith":

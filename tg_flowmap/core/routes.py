@@ -18,6 +18,7 @@ class RoutePattern:
     constraints: tuple[RoutePattern, ...] = ()
     regex_flags: int = 0
     match_from_start: bool = False
+    match_full: bool = False
 
     @property
     def label(self) -> str:
@@ -55,7 +56,12 @@ class RoutePattern:
                 return False
             try:
                 compiled = re.compile(self.value, self.regex_flags)
-                matched = compiled.match(value) if self.match_from_start else compiled.search(value)
+                if self.match_full:
+                    matched = compiled.fullmatch(value)
+                elif self.match_from_start:
+                    matched = compiled.match(value)
+                else:
+                    matched = compiled.search(value)
                 return matched is not None
             except re.error:
                 return False
@@ -102,4 +108,5 @@ def intersect_routes(left: RoutePattern, right: RoutePattern) -> RoutePattern | 
         constraints=constraints,
         regex_flags=left.regex_flags,
         match_from_start=left.match_from_start,
+        match_full=left.match_full,
     )

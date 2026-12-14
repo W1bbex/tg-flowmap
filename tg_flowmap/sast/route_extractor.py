@@ -429,9 +429,12 @@ class RouteExtractor:
             self._inspect_if_route(node, filepath, guards, state_scope=state_scope, handler_id=handler_id)
             self._walk_ast(node.test, filepath, guards, scope_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id, owner_class=owner_class)
             body_debug = in_debug_guard or _is_debug_guard_if(node.test, active_constants)
-            outer_routes = self._extract_patterns(node.test, filepath)
-            cb_outer = [r for r in outer_routes if r.kind == "callback"]
-            if cb_outer:
+            outer_strict, _ = self._extract_patterns_strict(node.test, filepath)
+            body_impossible = outer_strict is None
+            cb_outer = [r for r in (outer_strict or []) if r.kind == "callback"]
+            if body_impossible:
+                body_guards = guards
+            elif cb_outer:
                 body_guards = (
                     list(dict.fromkeys(
                         n for o in cb_outer for g in guards
@@ -440,17 +443,63 @@ class RouteExtractor:
                     if guards
                     else cb_outer
                 )
+                if guards and not body_guards:
+                    body_impossible = True
             else:
                 body_guards = guards
-            b1 = self._walk_stmt_seq(node.body, filepath, body_guards, scope_bindings, body_debug, state_scope=state_scope, handler_id=handler_id, owner_class=owner_class)
-            b2 = self._walk_stmt_seq(node.orelse, filepath, guards, scope_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id, owner_class=owner_class)
-            for src_b in (b1, b2):
-                for bk, bv in src_b.items():
-                    existing_b = scope_bindings.get(bk)
-                    if existing_b is None:
-                        scope_bindings[bk] = bv
-                    elif isinstance(existing_b, (ast.List, ast.Tuple)) and isinstance(bv, ast.List) and len(bv.elts) > len(existing_b.elts):
-                        scope_bindings[bk] = bv
+
+            before_bindings = dict(scope_bindings)
+            b1: dict[str, ast.AST] = (
+                dict(scope_bindings)
+                if body_impossible
+                else self._walk_stmt_seq(
+                    node.body,
+                    filepath,
+                    body_guards,
+                    scope_bindings,
+                    body_debug,
+                    state_scope=state_scope,
+                    handler_id=handler_id,
+                    owner_class=owner_class,
+                )
+            )
+            b2 = self._walk_stmt_seq(
+                node.orelse,
+                filepath,
+                guards,
+                scope_bindings,
+                in_debug_guard,
+                state_scope=state_scope,
+                handler_id=handler_id,
+                owner_class=owner_class,
+            )
+            all_keys = set(b1.keys()) | set(b2.keys())
+            for bk in all_keys:
+                prev_b = before_bindings.get(bk)
+                v1 = b1.get(bk)
+                v2 = b2.get(bk)
+                changed1 = v1 is not None and v1 is not prev_b
+                changed2 = v2 is not None and v2 is not prev_b
+                if changed1 and changed2:
+                    merged_elts: list[ast.expr] = []
+                    base_elts: list[ast.expr] = list(prev_b.elts) if isinstance(prev_b, (ast.List, ast.Tuple)) else []
+                    for src_v in (v1, v2):
+                        if isinstance(src_v, (ast.List, ast.Tuple)):
+                            cand_elts = list(src_v.elts)
+                            if base_elts and len(cand_elts) >= len(base_elts) and cand_elts[: len(base_elts)] == base_elts:
+                                cand_elts = cand_elts[len(base_elts) :]
+                            for elt in cand_elts:
+                                if elt not in merged_elts:
+                                    merged_elts.append(elt)
+                        elif isinstance(src_v, ast.expr) and src_v not in merged_elts:
+                            merged_elts.append(src_v)
+                    combined_list = ast.List(elts=[*base_elts, *merged_elts], ctx=ast.Load())
+                    setattr(combined_list, "_tg_conditional", True)
+                    scope_bindings[bk] = combined_list
+                elif changed1 and v1 is not None:
+                    scope_bindings[bk] = v1
+                elif changed2 and v2 is not None:
+                    scope_bindings[bk] = v2
             return
 
         if isinstance(node, ast.Try):
@@ -468,7 +517,7 @@ class RouteExtractor:
             return
 
         if isinstance(node, (ast.For, ast.AsyncFor)):
-            self._walk_ast(node.iter, filepath, guards, scope_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id)
+            self._walk_ast(node.iter, filepath, guards, scope_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id, owner_class=owner_class)
             iter_expr: ast.AST = node.iter
             if isinstance(iter_expr, ast.Name) and iter_expr.id in scope_bindings:
                 iter_expr = scope_bindings[iter_expr.id]
@@ -494,15 +543,15 @@ class RouteExtractor:
                             if isinstance(t_elt, ast.Name):
                                 step_bindings[t_elt.id] = v_elt
                     for stmt in node.body:
-                        self._walk_ast(stmt, filepath, guards, step_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id)
+                        self._walk_ast(stmt, filepath, guards, step_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id, owner_class=owner_class)
             else:
                 next_bindings = dict(scope_bindings)
                 if isinstance(node.target, ast.Name):
                     next_bindings[node.target.id] = iter_expr
                 for stmt in node.body:
-                    self._walk_ast(stmt, filepath, guards, next_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id)
+                    self._walk_ast(stmt, filepath, guards, next_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id, owner_class=owner_class)
             for stmt in node.orelse:
-                self._walk_ast(stmt, filepath, guards, scope_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id)
+                self._walk_ast(stmt, filepath, guards, scope_bindings, in_debug_guard, state_scope=state_scope, handler_id=handler_id, owner_class=owner_class)
             return
 
         if isinstance(node, ast.Match):
@@ -613,7 +662,10 @@ class RouteExtractor:
         state_scope: Optional[str] = None,
         handler_id: Optional[str] = None,
     ) -> None:
-        routes = self._extract_patterns(if_node.test, filepath)
+        routes_strict, has_unknown_flags = self._extract_patterns_strict(if_node.test, filepath)
+        if routes_strict is None:
+            return
+        routes = routes_strict
         if guards:
             routes = list(dict.fromkeys(
                 narrowed
@@ -674,6 +726,7 @@ class RouteExtractor:
             aliases=aliases,
             callback_aliases=[r.label for r in routes if r.kind == "callback" and r != primary],
             routes=routes,
+            has_partial_filter=has_unknown_flags,
             state_scope=state_scope,
             handler_id=handler_id,
         )
@@ -684,15 +737,23 @@ class RouteExtractor:
         return [(route.value if route.kind == "command" else route.label, "callback" if route.kind == "callback" else "command")
                 for route in self._extract_patterns(test_node, filepath)]
 
-    def _extract_patterns(self, node: ast.AST, filepath: Path | None) -> list[RoutePattern]:
+    def _extract_patterns_strict(self, node: ast.AST, filepath: Path | None) -> tuple[Optional[list[RoutePattern]], bool]:
+        from tg_flowmap.sast.decorator_filters import _eval_re_flags
+
         if isinstance(node, ast.BoolOp):
-            children = [self._extract_patterns(value, filepath) for value in node.values]
+            children = [self._extract_patterns_strict(value, filepath) for value in node.values]
+            any_unknown_flags = any(u for _, u in children)
             if isinstance(node.op, ast.Or):
-                return list(dict.fromkeys(route for child in children for route in child))
+                valid_lists = [r for r, _ in children if r is not None]
+                if not valid_lists and children:
+                    return None, any_unknown_flags
+                return list(dict.fromkeys(route for child in valid_lists for route in child)), any_unknown_flags
             by_source: dict[str, list[RoutePattern]] = {}
-            for child in children:
+            for child_routes, _ in children:
+                if child_routes is None:
+                    return None, any_unknown_flags
                 for source in ("callback", "message"):
-                    incoming = [r for r in child if (r.kind == "callback") == (source == "callback")]
+                    incoming = [r for r in child_routes if (r.kind == "callback") == (source == "callback")]
                     if not incoming:
                         continue
                     if source not in by_source:
@@ -703,13 +764,13 @@ class RouteExtractor:
                         if (route := intersect_routes(left, right)) is not None
                     ]
                     if not matched:
-                        return []
+                        return None, any_unknown_flags
                     by_source[source] = matched
-            return list(dict.fromkeys(r for routes in by_source.values() for r in routes))
+            return list(dict.fromkeys(r for routes in by_source.values() for r in routes)), any_unknown_flags
 
         constants = get_constants_for_file(self.state, filepath)
         if isinstance(node, ast.Compare):
-            return extract_comparison_patterns(node, constants)
+            return extract_comparison_patterns(node, constants), False
         if isinstance(node, ast.Call):
             if (
                 isinstance(node.func, ast.Attribute)
@@ -720,15 +781,31 @@ class RouteExtractor:
             ):
                 re_source = classify_operand_source(node.args[1])
                 if re_source is not None:
-                    pat = self._unwrap_regex_pattern(node.args[0], constants)
+                    pat, pat_flags, pat_flags_ok = self._unwrap_regex_pattern_and_flags(node.args[0], constants)
+                    call_flags_expr = node.args[2] if len(node.args) >= 3 else self._kw_arg(node, "flags")
+                    call_flags, call_flags_ok = _eval_re_flags(call_flags_expr)
+                    rflags = pat_flags | call_flags
+                    flags_ok = pat_flags_ok and call_flags_ok
+                    from_start = node.func.attr == "match"
+                    full_match = node.func.attr == "fullmatch"
                     if pat:
                         if re_source != "callback" and (pat.startswith("^/") or pat.startswith("/")):
-                            return [RoutePattern("command", pat, "regex")]
+                            return [
+                                RoutePattern("command", pat, "regex", regex_flags=rflags, match_from_start=from_start, match_full=full_match)
+                            ], not flags_ok
                         if re_source == "callback":
-                            return [RoutePattern("callback", pat, "regex")]
-                        return [RoutePattern("text", pat, "regex")]
-            return extract_prefix_patterns(node, constants)
-        return []
+                            return [
+                                RoutePattern("callback", pat, "regex", regex_flags=rflags, match_from_start=from_start, match_full=full_match)
+                            ], not flags_ok
+                        return [
+                            RoutePattern("text", pat, "regex", regex_flags=rflags, match_from_start=from_start, match_full=full_match)
+                        ], not flags_ok
+            return extract_prefix_patterns(node, constants), False
+        return [], False
+
+    def _extract_patterns(self, node: ast.AST, filepath: Path | None) -> list[RoutePattern]:
+        routes, _ = self._extract_patterns_strict(node, filepath)
+        return routes or []
 
     @staticmethod
     def _decorator_kind(dec: ast.AST) -> str:
@@ -1044,14 +1121,15 @@ class RouteExtractor:
 
     @staticmethod
     def _unwrap_regex_pattern(pat_expr: ast.AST, active_constants: dict[str, Any]) -> Optional[str]:
-        pat, _ = RouteExtractor._unwrap_regex_pattern_and_flags(pat_expr, active_constants)
+        pat, _, _ = RouteExtractor._unwrap_regex_pattern_and_flags(pat_expr, active_constants)
         return pat
 
     @staticmethod
-    def _unwrap_regex_pattern_and_flags(pat_expr: ast.AST, active_constants: dict[str, Any]) -> tuple[Optional[str], int]:
+    def _unwrap_regex_pattern_and_flags(pat_expr: ast.AST, active_constants: dict[str, Any]) -> tuple[Optional[str], int, bool]:
         from tg_flowmap.sast.decorator_filters import _eval_re_flags
         target = pat_expr
         flags_val = 0
+        flags_ok = True
         if isinstance(target, ast.Call):
             fn_name = getattr(target.func, "attr", None) or getattr(target.func, "id", "") or ""
             if fn_name == "compile" and target.args:
@@ -1060,12 +1138,48 @@ class RouteExtractor:
                     if len(target.args) >= 2
                     else next((kw.value for kw in target.keywords if kw.arg == "flags"), None)
                 )
-                flags_val, _ = _eval_re_flags(flags_expr)
+                flags_val, flags_ok = _eval_re_flags(flags_expr)
                 target = target.args[0]
         val = _ast_to_value(target, {}, active_constants)
         if isinstance(val, str) and val and not val.startswith("$"):
-            return val, flags_val
-        return None, 0
+            return val, flags_val, flags_ok
+        return None, 0, flags_ok
+
+    def _expand_ptb_expr_detailed(
+        self,
+        expr: ast.AST,
+        scope_bindings: dict[str, ast.AST],
+        visited: Optional[set[str]] = None,
+    ) -> tuple[list[ast.Call], bool, bool]:
+        seen = set() if visited is None else set(visited)
+        is_cond = bool(getattr(expr, "_tg_conditional", False))
+        if isinstance(expr, ast.Name):
+            if expr.id in seen or expr.id not in scope_bindings:
+                return [], True, False
+            seen.add(expr.id)
+            calls, unresolved, sub_cond = self._expand_ptb_expr_detailed(scope_bindings[expr.id], scope_bindings, seen)
+            return calls, unresolved, (is_cond or sub_cond)
+        if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+            out: list[ast.Call] = []
+            unresolved = False
+            for elt in expr.elts:
+                sub_calls, sub_unres, sub_cond = self._expand_ptb_expr_detailed(elt, scope_bindings, seen)
+                out.extend(sub_calls)
+                unresolved = unresolved or sub_unres
+                is_cond = is_cond or sub_cond
+            return out, unresolved, is_cond
+        if isinstance(expr, ast.Dict):
+            out = []
+            unresolved = any(k is None for k in expr.keys)
+            for val in expr.values:
+                sub_calls, sub_unres, sub_cond = self._expand_ptb_expr_detailed(val, scope_bindings, seen)
+                out.extend(sub_calls)
+                unresolved = unresolved or sub_unres
+                is_cond = is_cond or sub_cond
+            return out, unresolved, is_cond
+        if isinstance(expr, ast.Call):
+            return [expr], False, is_cond
+        return [], True, is_cond
 
     def _expand_ptb_expr(
         self,
@@ -1073,25 +1187,8 @@ class RouteExtractor:
         scope_bindings: dict[str, ast.AST],
         visited: Optional[set[str]] = None,
     ) -> list[ast.Call]:
-        seen = set() if visited is None else set(visited)
-        if isinstance(expr, ast.Name):
-            if expr.id in seen or expr.id not in scope_bindings:
-                return []
-            seen.add(expr.id)
-            return self._expand_ptb_expr(scope_bindings[expr.id], scope_bindings, seen)
-        if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
-            out: list[ast.Call] = []
-            for elt in expr.elts:
-                out.extend(self._expand_ptb_expr(elt, scope_bindings, seen))
-            return out
-        if isinstance(expr, ast.Dict):
-            out = []
-            for val in expr.values:
-                out.extend(self._expand_ptb_expr(val, scope_bindings, seen))
-            return out
-        if isinstance(expr, ast.Call):
-            return [expr]
-        return []
+        calls, _, _ = self._expand_ptb_expr_detailed(expr, scope_bindings, visited)
+        return calls
 
     @staticmethod
     def _resolve_scope_expr(
@@ -1112,6 +1209,7 @@ class RouteExtractor:
         scope_bindings: dict[str, ast.AST],
         in_debug_guard: bool,
         owner_class: Optional[str] = None,
+        is_conditional: bool = False,
     ) -> int:
         ctor = getattr(call.func, "attr", None) or getattr(call.func, "id", "") or ""
         active_constants = get_constants_for_file(self.state, filepath)
@@ -1175,6 +1273,7 @@ class RouteExtractor:
                             inline_kb=inline_kb,
                             aliases=[],
                             routes=[RoutePattern("command", f"/{clean}")],
+                            has_partial_filter=is_conditional,
                         )
                     else:
                         trig = f"{prefix}{clean}"
@@ -1190,6 +1289,7 @@ class RouteExtractor:
                             inline_kb=inline_kb,
                             aliases=[trig],
                             routes=[RoutePattern("text", trig)],
+                            has_partial_filter=is_conditional,
                         )
                     count += 1
             return count
@@ -1204,7 +1304,7 @@ class RouteExtractor:
             )
             lineno = src_line or getattr(call, "lineno", 0)
             if pat_expr is not None:
-                pat, rflags = self._unwrap_regex_pattern_and_flags(pat_expr, active_constants)
+                pat, rflags, flags_ok = self._unwrap_regex_pattern_and_flags(pat_expr, active_constants)
                 if not pat:
                     return 0
                 self._add_node(
@@ -1217,7 +1317,8 @@ class RouteExtractor:
                     trigger_pattern=f"re:{pat}",
                     kb_ref=kb_ref,
                     inline_kb=inline_kb,
-                    routes=[RoutePattern("callback", pat, "regex", regex_flags=rflags)],
+                    routes=[RoutePattern("callback", pat, "regex", regex_flags=rflags, match_from_start=True)],
+                    has_partial_filter=is_conditional or (not flags_ok),
                 )
                 return 1
             self._add_node(
@@ -1240,24 +1341,27 @@ class RouteExtractor:
             entry_expr = self._kw_arg(call, "entry_points") or (call.args[0] if len(call.args) >= 1 else None)
             states_expr = self._kw_arg(call, "states") or (call.args[1] if len(call.args) >= 2 else None)
             fallback_expr = self._kw_arg(call, "fallbacks") or (call.args[2] if len(call.args) >= 3 else None)
+            any_branch = False
+            any_unresolved = False
             for branch_expr in (entry_expr, states_expr, fallback_expr):
                 if branch_expr is None:
                     continue
-                sub_calls = self._expand_ptb_expr(branch_expr, scope_bindings)
-                if not sub_calls:
+                any_branch = True
+                sub_calls, has_unresolved, branch_cond = self._expand_ptb_expr_detailed(branch_expr, scope_bindings)
+                if has_unresolved:
+                    any_unresolved = True
                     self.state.unparsed_registrations.append(
                         (filepath, getattr(branch_expr, "lineno", getattr(call, "lineno", 0)), "ConversationHandler")
                     )
-                    continue
                 for sub_call in sub_calls:
                     sub_res = self._parse_ptb_handler_call(
-                        sub_call, filepath, scope_bindings, in_debug_guard, owner_class=owner_class
+                        sub_call, filepath, scope_bindings, in_debug_guard, owner_class=owner_class, is_conditional=(is_conditional or branch_cond)
                     )
                     if sub_res <= 0:
                         sub_ctor = getattr(sub_call.func, "attr", None) or getattr(sub_call.func, "id", "") or "handler"
                         self.state.unparsed_registrations.append((filepath, getattr(sub_call, "lineno", 0), sub_ctor))
                     total += sub_res
-            return total
+            return total if (total > 0 or any_unresolved or not any_branch) else 1
 
         if ctor in _PTB_NON_NAV_HANDLERS:
             return 1
@@ -1279,10 +1383,11 @@ class RouteExtractor:
             if arg0 is None:
                 return 0
             pat_flags = 0
+            flags_ok = True
             if isinstance(arg0, ast.Call) and getattr(arg0.func, "attr", None) == "compile" and arg0.args:
-                pat_val, pat_flags = self._unwrap_regex_pattern_and_flags(arg0, active_constants)
+                pat_val, pat_flags, flags_ok = self._unwrap_regex_pattern_and_flags(arg0, active_constants)
                 if not pat_val:
-                    return 1
+                    return 0
                 patterns = [pat_val]
             else:
                 patterns = _iter_eval_strings(arg0, active_constants)
@@ -1311,6 +1416,7 @@ class RouteExtractor:
                     inline_kb=inline_kb,
                     aliases=aliases,
                     routes=[route],
+                    has_partial_filter=is_conditional or (not flags_ok),
                 )
             return len(patterns)
 
@@ -1333,16 +1439,19 @@ class RouteExtractor:
         )
         if target_expr is None:
             return False
-        calls = self._expand_ptb_expr(target_expr, scope_bindings)
+        calls, has_unresolved, is_cond = self._expand_ptb_expr_detailed(target_expr, scope_bindings)
+        has_tg_framework = bool(self.state.file_frameworks.get(str(filepath)))
         if not calls:
-            return False
+            return has_tg_framework and not has_unresolved
+        if has_unresolved and has_tg_framework:
+            self.state.unparsed_registrations.append((filepath, getattr(node, "lineno", 0), node.func.attr))
         handled = 0
         for sub_call in calls:
             sub_res = self._parse_ptb_handler_call(
-                sub_call, filepath, scope_bindings, in_debug_guard, owner_class=owner_class
+                sub_call, filepath, scope_bindings, in_debug_guard, owner_class=owner_class, is_conditional=is_cond
             )
-            if sub_res <= 0:
+            if sub_res <= 0 and has_tg_framework:
                 sub_ctor = getattr(sub_call.func, "attr", None) or getattr(sub_call.func, "id", "") or node.func.attr
                 self.state.unparsed_registrations.append((filepath, getattr(sub_call, "lineno", 0), sub_ctor))
             handled += sub_res
-        return handled > 0 or len(calls) > 0
+        return handled > 0 or (has_tg_framework and bool(calls))
