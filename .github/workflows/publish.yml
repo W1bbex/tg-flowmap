@@ -1,0 +1,48 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build twine
+
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: python
+        run: |
+          import tomllib, os, sys
+          with open("pyproject.toml", "rb") as f:
+              pkg_version = tomllib.load(f)["project"]["version"]
+          tag_version = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          if pkg_version != tag_version:
+              print(f"Mismatch: tag={tag_version} != pyproject.toml={pkg_version}", file=sys.stderr)
+              sys.exit(1)
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Check distribution metadata
+        run: twine check dist/*
+
+      - name: Publish package to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
