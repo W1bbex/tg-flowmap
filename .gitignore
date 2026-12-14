@@ -10,6 +10,7 @@ dist/
 .env*
 !.env.example
 config.json
+manual_answers.json
 *.session
 *.session-journal
 *.db
