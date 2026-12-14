@@ -282,3 +282,36 @@ def test_auth_hardens_session_file_and_dedicated_dir_permissions(tmp_path, monke
     assert (key(journal_file), 0o600) in chmod_calls
     assert "0600" in caplog.text
 
+
+def test_shared_external_dir_not_chmodded_and_utf8_write_limit(tmp_path, monkeypatch):
+    from pathlib import Path
+    import tg_flowmap.dast.auth as auth_mod
+    from tg_flowmap.core.fs_utils import atomic_write_bytes
+
+    # Existing external shared dir must NOT be chmod'd when session lives outside root_dir
+    shared_dir = tmp_path / "shared_tmp"
+    shared_dir.mkdir()
+    root_dir = tmp_path / "project"
+    root_dir.mkdir()
+    ext_sess = shared_dir / "my.session"
+    ext_sess.write_bytes(b"s")
+    chmod_calls = []
+
+    real_stat = Path.stat
+    monkeypatch.setattr(auth_mod, "_is_posix", lambda: True)
+    monkeypatch.setattr(auth_mod.os, "chmod", lambda p, m: chmod_calls.append((str(p).replace("\\", "/"), m)))
+    monkeypatch.setattr(
+        Path,
+        "stat",
+        lambda self, *a, **kw: __import__("os").stat_result(((real_stat(self).st_mode & ~0o7777) | 0o755, *real_stat(self)[1:])),
+    )
+    auth_mod.harden_session_permissions(ext_sess, root_dir=root_dir, precreate=False)
+    shared_dir_str = str(shared_dir).replace("\\", "/")
+    assert shared_dir_str not in [p for p, _ in chmod_calls]
+    assert any(p.endswith("/my.session") and m == 0o600 for p, m in chmod_calls)
+
+    # Multi-byte UTF-8 temp filename stays <= 255 bytes
+    cyr_target = tmp_path / ("я" * 120 + ".json")
+    atomic_write_bytes(cyr_target, b"{}", mode=0o600)
+    assert cyr_target.read_bytes() == b"{}"
+

@@ -35,13 +35,17 @@ def harden_session_permissions(
     """Ограничивает права доступа к файлам Telethon-сессии (0600, и 0700 для выделенной подпапки) на POSIX."""
     paths = _session_storage_paths(session_path)
     session_file = paths[0]
+    parent_was_missing = not session_file.parent.exists()
     session_file.parent.mkdir(parents=True, exist_ok=True)
     if not _is_posix():
         return
 
     if root_dir is not None:
         try:
-            if session_file.parent.resolve() != root_dir.resolve():
+            parent_resolved = session_file.parent.resolve()
+            root_resolved = root_dir.resolve()
+            inside_root_subdir = parent_resolved != root_resolved and parent_resolved.is_relative_to(root_resolved)
+            if (inside_root_subdir or parent_was_missing) and parent_resolved != root_resolved:
                 dir_mode = stat.S_IMODE(session_file.parent.stat().st_mode)
                 if dir_mode & 0o077:
                     logger.warning(

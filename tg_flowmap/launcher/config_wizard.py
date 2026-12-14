@@ -83,9 +83,9 @@ def _write_template_if_missing(cfg_path: Path) -> None:
     example_path = SCRIPT_DIR / "config.example.json"
     pkg_example = PACKAGE_DATA_DIR / "config.example.json"
     if example_path.exists():
-        atomic_write_text(cfg_path, example_path.read_text(encoding="utf-8"))
+        atomic_write_text(cfg_path, example_path.read_text(encoding="utf-8"), mode=0o600)
     elif pkg_example.exists():
-        atomic_write_text(cfg_path, pkg_example.read_text(encoding="utf-8"))
+        atomic_write_text(cfg_path, pkg_example.read_text(encoding="utf-8"), mode=0o600)
     else:
         atomic_write_text(
             cfg_path,
@@ -101,6 +101,7 @@ def _write_template_if_missing(cfg_path: Path) -> None:
                 },
                 indent=2,
             ),
+            mode=0o600,
         )
 
 
@@ -191,7 +192,7 @@ def _quick_configure_telethon(cfg_path: Path) -> bool:
             "max_actions_per_bot": 300,
         }
     try:
-        atomic_write_text(cfg_path, json.dumps(config_data, ensure_ascii=False, indent=2))
+        atomic_write_text(cfg_path, json.dumps(config_data, ensure_ascii=False, indent=2), mode=0o600)
         if HAS_RICH_UI:
             console.print(f"\n[green]✔ Ключи сохранены в {cfg_path.name} (защищён в .gitignore).[/green]\n")
         else:
@@ -305,7 +306,7 @@ def configure_speed_profile(cfg_path: Path) -> bool:
     config_data["speed_profile"] = selected
     config_data.update(SPEED_PROFILES[selected])
     try:
-        atomic_write_text(cfg_path, json.dumps(config_data, ensure_ascii=False, indent=2))
+        atomic_write_text(cfg_path, json.dumps(config_data, ensure_ascii=False, indent=2), mode=0o600)
         if HAS_RICH_UI:
             console.print(f"[green]✔ Профиль скорости '{selected}' сохранён в {cfg_path.name}.[/green]")
         else:
