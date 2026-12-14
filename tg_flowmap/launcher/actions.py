@@ -7,7 +7,13 @@ import sys
 from pathlib import Path
 
 from tg_flowmap import __version__
-from tg_flowmap.cli import resolve_sast_output_stem, run_analysis, run_compare, run_dast_scan, validate_sast_target
+from tg_flowmap.cli import (
+    reserved_sast_output_stem,
+    run_analysis,
+    run_compare,
+    run_dast_scan,
+    validate_sast_target,
+)
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
@@ -50,69 +56,69 @@ def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
         return 1
 
     target_out_dir = output_dir or get_output_dir()
-    bot_name, collision_renamed = resolve_sast_output_stem(target_path, target_out_dir)
-    if collision_renamed:
-        info_msg = f"ℹ️ В {target_out_dir} уже есть отчёт другого проекта; имя изменено на '{bot_name}'."
+    with reserved_sast_output_stem(target_path, target_out_dir) as (bot_name, collision_renamed):
+        if collision_renamed:
+            info_msg = f"ℹ️ В {target_out_dir} уже есть отчёт другого проекта; имя изменено на '{bot_name}'."
+            if HAS_RICH_UI:
+                console.print(f"[yellow]{info_msg}[/yellow]")
+            else:
+                print(info_msg)
+
+        output_html = target_out_dir / f"{bot_name}_map.html"
+        output_md = target_out_dir / f"{bot_name}_report.md"
+        output_json = target_out_dir / f"{bot_name}_data.json"
+
+        bot_token = load_env_token(target_path)
+        parser = AstParser()
+        if target_path.is_file():
+            parser.parse_file(target_path)
+        else:
+            parser.parse_dir(target_path)
+
+        uncached_emoji_ids: list[str] = []
+        if parser.custom_emoji_ids and not bot_token:
+            from tg_flowmap.sast.emoji import get_default_cache_dir, load_cached_emoji
+
+            cache_dir = get_default_cache_dir()
+            if cache_dir is None:
+                uncached_emoji_ids = list(parser.custom_emoji_ids)
+            else:
+                uncached_emoji_ids = [eid for eid in parser.custom_emoji_ids if not load_cached_emoji(eid, cache_dir)]
+
+        if uncached_emoji_ids and not bot_token and sys.stdin.isatty():
+            msg = f"✨ В коде обнаружено {len(uncached_emoji_ids)} некэшированных Telegram Premium эмодзи."
+            if HAS_RICH_UI:
+                console.print(f"\n[bold magenta]{msg}[/bold magenta]")
+            else:
+                print(f"\n{msg}")
+
+            if is_interactive():
+                raw_tok = questionary.password(
+                    "🔑 Токен бота для стикеров (Enter для пропуска):",
+                    style=CUSTOM_STYLE,
+                ).ask()
+            else:
+                raw_tok = getpass.getpass("🔑 Токен бота для стикеров (Enter для пропуска): ").strip()
+
+            if raw_tok:
+                bot_token = raw_tok.strip()
+
         if HAS_RICH_UI:
-            console.print(f"[yellow]{info_msg}[/yellow]")
+            console.print(f"\n[bold cyan]🚀 Анализ своего бота:[/bold cyan] [underline]{target_path.resolve()}[/underline]")
         else:
-            print(info_msg)
+            print(f"\n🚀 Запуск анализа для: {target_path.resolve()}")
 
-    output_html = target_out_dir / f"{bot_name}_map.html"
-    output_md = target_out_dir / f"{bot_name}_report.md"
-    output_json = target_out_dir / f"{bot_name}_data.json"
-
-    bot_token = load_env_token(target_path)
-    parser = AstParser()
-    if target_path.is_file():
-        parser.parse_file(target_path)
-    else:
-        parser.parse_dir(target_path)
-
-    uncached_emoji_ids: list[str] = []
-    if parser.custom_emoji_ids and not bot_token:
-        from tg_flowmap.sast.emoji import get_default_cache_dir, load_cached_emoji
-
-        cache_dir = get_default_cache_dir()
-        if cache_dir is None:
-            uncached_emoji_ids = list(parser.custom_emoji_ids)
-        else:
-            uncached_emoji_ids = [eid for eid in parser.custom_emoji_ids if not load_cached_emoji(eid, cache_dir)]
-
-    if uncached_emoji_ids and not bot_token and sys.stdin.isatty():
-        msg = f"✨ В коде обнаружено {len(uncached_emoji_ids)} некэшированных Telegram Premium эмодзи."
-        if HAS_RICH_UI:
-            console.print(f"\n[bold magenta]{msg}[/bold magenta]")
-        else:
-            print(f"\n{msg}")
-
-        if is_interactive():
-            raw_tok = questionary.password(
-                "🔑 Токен бота для стикеров (Enter для пропуска):",
-                style=CUSTOM_STYLE,
-            ).ask()
-        else:
-            raw_tok = getpass.getpass("🔑 Токен бота для стикеров (Enter для пропуска): ").strip()
-
-        if raw_tok:
-            bot_token = raw_tok.strip()
-
-    if HAS_RICH_UI:
-        console.print(f"\n[bold cyan]🚀 Анализ своего бота:[/bold cyan] [underline]{target_path.resolve()}[/underline]")
-    else:
-        print(f"\n🚀 Запуск анализа для: {target_path.resolve()}")
-
-    exit_code = run_analysis(
-        target_path=target_path,
-        output_html=output_html,
-        output_md=output_md,
-        output_json=output_json,
-        bot_token=bot_token,
-        parser=parser,
-    )
-    if exit_code == 0:
-        open_in_browser(output_html)
-    return exit_code
+        exit_code = run_analysis(
+            target_path=target_path,
+            output_html=output_html,
+            output_md=output_md,
+            output_json=output_json,
+            bot_token=bot_token,
+            parser=parser,
+        )
+        if exit_code == 0:
+            open_in_browser(output_html)
+        return exit_code
 
 
 def handle_sast_action() -> None:

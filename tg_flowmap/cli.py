@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -8,12 +9,13 @@ import re
 import sys
 import traceback
 from pathlib import Path
+from typing import Iterator
 
 from tg_flowmap import __version__
 from tg_flowmap.compare_loader import load_target_data
 from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.env import load_env_token
-from tg_flowmap.core.fs_utils import atomic_write_text
+from tg_flowmap.core.fs_utils import atomic_write_text, truncate_utf8_bytes
 from tg_flowmap.core.models import BotMap
 from tg_flowmap.launcher.ui import setup_console_utf8
 from tg_flowmap.sast.analyzer import GraphAnalyzer
@@ -61,10 +63,11 @@ def _load_sast_emojis(
 
 
 def _trim_stem(stem: str, max_len: int = 180) -> str:
-    if len(stem) <= max_len:
+    if len(stem.encode("utf-8")) <= max_len:
         return stem
     digest = hashlib.sha1(stem.encode("utf-8")).hexdigest()[:8]
-    return f"{stem[: max_len - 9]}_{digest}"
+    prefix = truncate_utf8_bytes(stem, max(1, max_len - 9)) or "report"
+    return f"{prefix}_{digest}"
 
 
 def resolve_sast_output_stem(
@@ -138,6 +141,20 @@ def resolve_sast_output_stem(
         stem = _trim_stem(f"{hashed_stem}_{suffix}")
         suffix += 1
     return stem, True
+
+
+@contextmanager
+def reserved_sast_output_stem(target_path: Path, out_dir: Path) -> Iterator[tuple[str, bool]]:
+    """Reserves an output stem via lock file and releases the lock on exit."""
+    stem, collision_renamed = resolve_sast_output_stem(target_path, out_dir, reserve=True)
+    lock_file = out_dir / f".{stem}.sast.lock"
+    try:
+        yield stem, collision_renamed
+    finally:
+        try:
+            lock_file.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _print_sast_summary(parser: AstParser, bot_map: BotMap, target_path: Path) -> None:
@@ -482,11 +499,9 @@ def main() -> None:
             print(f"[ERROR] {target_err}", file=sys.stderr)
             sys.exit(1)
         out_dir = Path(getattr(args, "output_dir", "output"))
-        stem, collision_renamed = resolve_sast_output_stem(target, out_dir, reserve=True)
-        if collision_renamed:
-            print(f"ℹ️ Обнаружен отчёт другого исходника в {out_dir}; артефакты сохранены с префиксом '{stem}'.")
-        lock_file = out_dir / f".{stem}.sast.lock"
-        try:
+        with reserved_sast_output_stem(target, out_dir) as (stem, collision_renamed):
+            if collision_renamed:
+                print(f"ℹ️ Обнаружен отчёт другого исходника в {out_dir}; артефакты сохранены с префиксом '{stem}'.")
             exit_code = run_analysis(
                 target_path=target,
                 output_md=out_dir / f"{stem}_report.md",
@@ -495,11 +510,6 @@ def main() -> None:
                 strict=args.strict,
                 bot_token=args.token,
             )
-        finally:
-            try:
-                lock_file.unlink(missing_ok=True)
-            except OSError:
-                pass
         sys.exit(exit_code)
 
     if args.subcommand in ("dast", "crawl", "bot"):

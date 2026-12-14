@@ -547,3 +547,27 @@ def test_configure_speed_profile_and_cli_speed_flag(tmp_path: Path):
     assert len(captured_cfgs) == 1
     assert captured_cfgs[0].speed_profile == "safe"
     assert captured_cfgs[0].delay_min == 2.0
+
+
+def test_execute_sast_scan_reserves_stem_on_collision(tmp_path: Path):
+    bot_a = tmp_path / "app_a" / "bot.py"
+    bot_a.parent.mkdir()
+    bot_a.write_text("# a", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    # Pre-existing active lock for 'bot' held by a different project forces fallback stem
+    (out_dir / ".bot.sast.lock").write_text("C:/other/project/bot.py", encoding="utf-8")
+    seen_stems = []
+
+    def fake_run_analysis(**kwargs):
+        seen_stems.append(kwargs["output_json"].name)
+        return 1
+
+    with (
+        patch("tg_flowmap.launcher.actions.run_analysis", side_effect=fake_run_analysis),
+        patch("tg_flowmap.launcher.actions.open_in_browser"),
+    ):
+        execute_sast_scan(bot_a, output_dir=out_dir)
+
+    assert seen_stems == ["app_a_bot_data.json"]
+    assert not (out_dir / ".app_a_bot.sast.lock").exists()
