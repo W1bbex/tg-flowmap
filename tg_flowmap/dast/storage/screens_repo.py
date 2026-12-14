@@ -46,11 +46,19 @@ class ScreensRepository:
         self._db = db
 
     def register_bot(self, username: str, chat_id: int | None = None) -> None:
-        self._db.exec(
-            "INSERT INTO bots(username, chat_id) VALUES(?,?) "
-            "ON CONFLICT(username) DO UPDATE SET chat_id=COALESCE(excluded.chat_id, chat_id)",
-            (username, chat_id),
-        )
+        with self._db.transaction() as conn:
+            if chat_id is not None:
+                row = conn.execute("SELECT chat_id FROM bots WHERE username=?", (username,)).fetchone()
+                if row is not None and row["chat_id"] is not None and int(row["chat_id"]) != int(chat_id):
+                    raise ValueError(
+                        f"Бот {username} уже привязан к другому chat_id ({row['chat_id']} != {chat_id}); "
+                        "сбросьте состояние бота перед сменой владельца."
+                    )
+            conn.execute(
+                "INSERT INTO bots(username, chat_id) VALUES(?,?) "
+                "ON CONFLICT(username) DO UPDATE SET chat_id=COALESCE(excluded.chat_id, chat_id)",
+                (username, chat_id),
+            )
 
     def set_bot_status(self, username: str, status: str, error: str | None = None) -> None:
         ts = utcnow()

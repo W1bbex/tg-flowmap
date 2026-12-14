@@ -137,6 +137,12 @@ async def _setup_bot_runner(
             await asyncio.to_thread(state.register_bot, username)
             await asyncio.to_thread(state.set_bot_status, username, "error", msg)
             return None, f"error: {msg}"
+        existing = await asyncio.to_thread(state.bot_info, username)
+        existing_chat_id = existing.get("chat_id") if existing else None
+        if existing_chat_id is not None and getattr(entity, "id", None) is not None and int(existing_chat_id) != int(entity.id):
+            msg = f"bot chat_id mismatch ({existing_chat_id} != {entity.id})"
+            logger.error("Отказ обхода %s: изменился chat_id (%s -> %s), чтобы не смешать данные разных ботов.", username, existing_chat_id, entity.id)
+            return None, f"error: {msg}"
         await asyncio.to_thread(state.register_bot, username, entity.id)
     except Exception as e:  # noqa: BLE001
         logger.error("Ошибка разрешения бота %s: %s", username, e, exc_info=True)

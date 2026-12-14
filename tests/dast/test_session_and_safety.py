@@ -315,3 +315,51 @@ def test_shared_external_dir_not_chmodded_and_utf8_write_limit(tmp_path, monkeyp
     atomic_write_bytes(cyr_target, b"{}", mode=0o600)
     assert cyr_target.read_bytes() == b"{}"
 
+
+def test_scheduler_rejects_bot_chat_id_mismatch(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import tg_flowmap.dast.scheduler as sched_mod
+    from tg_flowmap.dast.ratelimit import FloodGate, GlobalLimiter
+    from tg_flowmap.dast.safety import SafetyFilter
+    from tg_flowmap.dast.state import State
+
+    root_dir = tmp_path / "project"
+    root_dir.mkdir()
+    cfg = Config(root=root_dir, api_id=12345, api_hash="0123456789abcdef")
+    state = State(cfg.db_path)
+    try:
+        state.register_bot("@reused_bot", chat_id=1001)
+        with pytest.raises(ValueError, match="chat_id"):
+            state.register_bot("@reused_bot", chat_id=2002)
+
+        async def _fake_resolve(*_a, **_kw):
+            return SimpleNamespace(id=2002, bot=True)
+
+        monkeypatch.setattr(sched_mod, "_resolve_entity", _fake_resolve)
+        handlers = []
+        task, err = asyncio.run(
+            sched_mod._setup_bot_runner(
+                client=SimpleNamespace(),
+                events=SimpleNamespace(),
+                cfg=cfg,
+                state=state,
+                safety=SafetyFilter(cfg),
+                manual_answers={},
+                global_limiter=GlobalLimiter(0.01),
+                flood_gate=FloodGate(),
+                semaphore=asyncio.Semaphore(1),
+                username="@reused_bot",
+                resume=False,
+                writers=[],
+                crawlers={},
+                handlers=handlers,
+            )
+        )
+        assert task is None
+        assert err and "mismatch" in err
+        assert handlers == []
+        assert state.bot_info("@reused_bot")["chat_id"] == 1001
+    finally:
+        state.close()
+
