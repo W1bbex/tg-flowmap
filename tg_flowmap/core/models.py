@@ -24,6 +24,8 @@ class Button:
     callback_dynamic: Optional[bool] = None
     callback_structured_route: bool = False
     unverified: bool = False
+    request_kind: Optional[str] = None
+    dead_end: bool = False
     switch_inline_query_current_chat: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
@@ -45,6 +47,10 @@ class Button:
         }
         if self.unverified:
             res["unverified"] = True
+        if self.request_kind:
+            res["request_kind"] = self.request_kind
+        if self.dead_end:
+            res["dead_end"] = True
         return res
 
 

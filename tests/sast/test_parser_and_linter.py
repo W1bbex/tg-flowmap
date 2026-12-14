@@ -1369,3 +1369,79 @@ async def push_feed():
     ).build_map()
     assert not [i for i in bm3.issues if i.issue_type == "incomplete_coverage"]
 
+
+def test_literal_65b_callbacks_with_stars_or_dollars_fail_strict(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+
+    bot_file = tmp_path / "lit_65.py"
+    bot_file.write_text(
+        """
+from aiogram import Router
+from aiogram.filters import CommandStart
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+router = Router()
+STATIC_STAR = "a" * 64 + "*"
+STATIC_DOLLAR = "b" * 60 + "$fake"
+
+@router.message(CommandStart())
+async def start(message):
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="ConstStar", callback_data="x" * 64 + "*")],
+        [InlineKeyboardButton(text="ConstDollar", callback_data="y" * 61 + "$var")],
+        [InlineKeyboardButton(text="VarStar", callback_data=STATIC_STAR)],
+        [InlineKeyboardButton(text="VarDollar", callback_data=STATIC_DOLLAR)],
+        [InlineKeyboardButton(text="FstrDollar", callback_data=f"{'z' * 61}$lit")],
+    ])
+    await message.answer("Hi", reply_markup=kb)
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    len_issues = [i for i in bmap.issues if i.issue_type == "callback_too_long"]
+    assert len(len_issues) == 5
+    assert all(i.severity == "error" for i in len_issues)
+    assert run_analysis(tmp_path, strict=True) == 1
+
+
+def test_request_buttons_are_unverified_not_dead_end(tmp_path: Path):
+    from tg_flowmap.cli import run_analysis
+
+    (tmp_path / "req.py").write_text(
+        """
+from aiogram import F, Router
+from aiogram.filters import CommandStart
+from aiogram.types import KeyboardButton, KeyboardButtonPollType, KeyboardButtonRequestUsers, ReplyKeyboardMarkup
+
+router = Router()
+
+@router.message(CommandStart())
+async def start(message):
+    kb = ReplyKeyboardMarkup(keyboard=[[
+        KeyboardButton(text="Локация", request_location=True),
+        KeyboardButton(text="Контакт", request_contact=True),
+        KeyboardButton(text="Опрос", request_poll=KeyboardButtonPollType(type="quiz")),
+        KeyboardButton(text="Выбор", request_user=KeyboardButtonRequestUsers(request_id=1)),
+    ]], resize_keyboard=True)
+    await message.answer("Share", reply_markup=kb)
+
+@router.message(F.text == "Локация")
+async def decoy_text(message):
+    await message.answer("Must not link request button by text")
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    btns = parser.nodes["cmd:/start"].keyboard.all_buttons()
+    assert [b.request_kind for b in btns] == ["location", "contact", "poll", "user"]
+    assert all(b.unverified is True for b in btns)
+
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    assert not [i for i in bmap.issues if i.issue_type == "dead_end"]
+    assert not [e for e in bmap.edges if e.from_node_id == "cmd:/start" and e.to_node_id == "txt:Локация"]
+    assert bmap.stats["unverified_buttons"] == 4
+    assert run_analysis(tmp_path, strict=True) == 0
+

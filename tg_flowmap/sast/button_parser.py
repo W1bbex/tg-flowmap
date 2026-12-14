@@ -23,6 +23,74 @@ _ACTION_KWARG_NAMES = (
     "callback_game",
     "pay",
 )
+_REQUEST_KWARG_TO_KIND = {
+    "request_contact": "contact",
+    "request_location": "location",
+    "request_poll": "poll",
+    "request_user": "user",
+    "request_users": "users",
+    "request_chat": "chat",
+}
+
+
+def _detect_request_kind(
+    fields: dict[str, Any],
+    raw_fields: dict[str, ast.AST],
+) -> str | None:
+    for kw_name, kind in _REQUEST_KWARG_TO_KIND.items():
+        if kw_name not in raw_fields and kw_name not in fields:
+            continue
+        raw_node = raw_fields.get(kw_name)
+        val = fields.get(kw_name)
+        if isinstance(raw_node, ast.Constant) and raw_node.value in (None, False, 0, ""):
+            continue
+        if val in (False, 0, "") and not isinstance(raw_node, (ast.Call, ast.Dict)):
+            continue
+        return kind
+    return None
+
+
+def _expr_has_dynamic_source(
+    expr: ast.AST | None,
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+    _seen: set[str] | None = None,
+) -> bool:
+    if expr is None or isinstance(expr, ast.Constant):
+        return False
+    if isinstance(expr, ast.JoinedStr):
+        for part in expr.values:
+            if not isinstance(part, ast.FormattedValue):
+                continue
+            if _expr_has_dynamic_source(part.value, local_vars, active_constants, _seen):
+                return True
+            val = _ast_to_value(part.value, local_vars, active_constants)
+            if val is None or (isinstance(val, str) and (val.startswith("$") or "*" in val)):
+                return True
+        return False
+    if isinstance(expr, ast.BinOp):
+        return _expr_has_dynamic_source(expr.left, local_vars, active_constants, _seen) or _expr_has_dynamic_source(
+            expr.right, local_vars, active_constants, _seen
+        )
+    if isinstance(expr, ast.Name):
+        seen = _seen if _seen is not None else set()
+        if expr.id in seen:
+            return True
+        if expr.id in local_vars:
+            bound = local_vars[expr.id]
+            if isinstance(bound, list):
+                next_seen = seen | {expr.id}
+                return any(_expr_has_dynamic_source(item, local_vars, active_constants, next_seen) for item in bound if isinstance(item, ast.AST))
+            if isinstance(bound, str) and not (bound.startswith("$") or "*" in bound):
+                return False
+            if isinstance(bound, (int, float, bool)):
+                return False
+        if expr.id in active_constants:
+            cval = active_constants[expr.id]
+            if isinstance(cval, (str, int, float, bool)):
+                return False
+        return True
+    return True
 
 
 def is_button_constructor_call(call_node: ast.Call) -> bool:
@@ -177,6 +245,7 @@ def _build_button_from_fields(
     *,
     callback_structured_route: bool = False,
     unverified: bool = False,
+    request_kind: str | None = None,
 ) -> Button:
     icon_emoji = fields.get("icon_custom_emoji_id")
     if icon_emoji:
@@ -195,21 +264,9 @@ def _build_button_from_fields(
     switch_current_val = fields.get("switch_inline_query_current_chat")
     callback_expr = raw_fields.get("callback_data")
     callback_dynamic = False
-    if not isinstance(callback_expr, ast.Constant) and isinstance(cb, str):
-        has_var_placeholder = re.search(r"\$[A-Za-z_][A-Za-z0-9_]*", cb) is not None
-        if has_var_placeholder:
-            callback_dynamic = True
-        elif "*" in cb:
-            if isinstance(callback_expr, ast.JoinedStr):
-                callback_dynamic = any(
-                    (
-                        (v := _ast_to_value(part.value, local_vars, active_constants)) is None
-                        or (isinstance(v, str) and (v.startswith("$") or "*" in v))
-                    )
-                    for part in callback_expr.values
-                    if isinstance(part, ast.FormattedValue)
-                )
-            else:
+    if callback_expr is not None and isinstance(cb, str):
+        if _expr_has_dynamic_source(callback_expr, local_vars, active_constants):
+            if re.search(r"\$[A-Za-z_][A-Za-z0-9_]*", cb) is not None or "*" in cb:
                 callback_dynamic = True
     switch_chosen_val = _extract_action_field_value(
         raw_fields.get("switch_inline_query_chosen_chat"),
@@ -227,13 +284,15 @@ def _build_button_from_fields(
         raw_fields.get("callback_game"), fields.get("callback_game"), local_vars, active_constants, allow_empty_dict=True
     )
     pay_val = bool(fields.get("pay")) if "pay" in fields else None
+    effective_unverified = bool(unverified or request_kind is not None)
 
     return Button(
         text=text,
         callback_data=cb,
         callback_dynamic=callback_dynamic,
         callback_structured_route=callback_structured_route,
-        unverified=unverified,
+        unverified=effective_unverified,
+        request_kind=request_kind,
         url=url,
         web_app=web_app_val,
         switch_inline_query=str(switch_inline_val) if switch_inline_val is not None else None,
@@ -296,6 +355,7 @@ def parse_button_dict(
         custom_emoji_ids=custom_emoji_ids,
         lineno=getattr(elt_node, "lineno", None),
         callback_structured_route=structured_cb,
+        request_kind=_detect_request_kind(d, raw_nodes),
     )
 
 
@@ -505,8 +565,11 @@ def parse_button_call(
                 structured_cb = second_structured
             raw_kwargs.setdefault("callback_data", second_arg)
 
-    is_unverified = not is_ctor and not any(name in raw_kwargs for name in _ACTION_KWARG_NAMES)
-    if is_unverified and (text_val is None or text_val == ""):
+    req_kind = _detect_request_kind(kwargs, raw_kwargs)
+    is_unverified = (req_kind is not None) or (
+        not is_ctor and not any(name in raw_kwargs for name in _ACTION_KWARG_NAMES)
+    )
+    if is_unverified and req_kind is None and (text_val is None or text_val == ""):
         raw_name = getattr(elt_node.func, "attr", None) or getattr(elt_node.func, "id", "")
         text_val = raw_name or "Button"
 
@@ -522,6 +585,7 @@ def parse_button_call(
         lineno=getattr(elt_node, "lineno", None),
         callback_structured_route=structured_cb,
         unverified=is_unverified,
+        request_kind=req_kind,
     )
 
 

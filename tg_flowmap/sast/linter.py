@@ -179,7 +179,7 @@ def lint_button(btn: Button, node: MessageNode) -> list[Issue]:
     cb_str = str(btn.callback_data) if btn.callback_data is not None else ""
     raw_cb_bytes = len(cb_str.encode("utf-8")) if cb_str else 0
     if raw_cb_bytes > 64:
-        has_placeholders = bool(_CALLBACK_PLACEHOLDER_RE.search(cb_str))
+        has_placeholders = bool(btn.callback_dynamic) and bool(_CALLBACK_PLACEHOLDER_RE.search(cb_str))
         static_cb_bytes = len(_CALLBACK_PLACEHOLDER_RE.sub("", cb_str).encode("utf-8")) if has_placeholders else raw_cb_bytes
         if has_placeholders and static_cb_bytes <= 64:
             issues.append(
