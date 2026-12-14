@@ -17,6 +17,22 @@ def _safe_markdown_fence(lines: list[str], min_len: int = 3) -> str:
     return "`" * max(min_len, max_run + 1)
 
 
+def _coerce_screens_list(raw_screens: Any) -> list[Any]:
+    if isinstance(raw_screens, dict):
+        out: list[Any] = []
+        for key, item in raw_screens.items():
+            if isinstance(item, dict):
+                merged = dict(item)
+                merged.setdefault("screen_id", key)
+                if not merged.get("title") and not merged.get("text") and not merged.get("text_normalized"):
+                    merged["title"] = str(key)
+                out.append(merged)
+            else:
+                out.append({"screen_id": str(key), "title": str(key)})
+        return out
+    return list(raw_screens)
+
+
 def _format_screen_buttons(raw_buttons: Any) -> str:
     if not raw_buttons or not isinstance(raw_buttons, (list, tuple)):
         return "нет кнопок"
@@ -125,7 +141,7 @@ def generate_llm_benchmark_prompt(
     ]
 
     if bot_a_screens:
-        screens_a = list(bot_a_screens.values()) if isinstance(bot_a_screens, dict) else list(bot_a_screens)
+        screens_a = _coerce_screens_list(bot_a_screens)
         block_a = []
         for s in screens_a[:30]:
             name = _extract_screen_name(s)
@@ -141,7 +157,7 @@ def generate_llm_benchmark_prompt(
         lines.append("")
 
     if bot_b_screens:
-        screens_b = list(bot_b_screens.values()) if isinstance(bot_b_screens, dict) else list(bot_b_screens)
+        screens_b = _coerce_screens_list(bot_b_screens)
         block_b = []
         for s in screens_b[:30]:
             name = _extract_screen_name(s)

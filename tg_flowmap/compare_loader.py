@@ -31,8 +31,13 @@ def _looks_like_source_path(target: str) -> bool:
 
 def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = None) -> dict | None:
     """Загружает метрики и список экранов из исходников бота или из DAST `graph.json`."""
-    p = Path(target)
-    if p.exists():
+    stripped = (target or "").strip()
+    if not stripped:
+        logger.error("Источник для сравнения не указан (пустой путь).")
+        return None
+    p = Path(stripped)
+    explicit_local_path = "/" in stripped or "\\" in stripped or not stripped.startswith("@")
+    if explicit_local_path and p.exists():
         if p.is_file() and p.suffix.lower() != ".py":
             logger.error("Неподдерживаемый тип файла %s: для SAST-анализа требуется .py.", p)
             return None
@@ -68,11 +73,21 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
             definite_menu_commands=parser.definite_menu_commands,
             skipped_files=parser.skipped_files,
             skipped_directories=parser.skipped_directories,
+            has_bot_signals=parser.has_bot_signals,
+            unparsed_registrations=parser.unparsed_registrations,
+            no_python_sources=(not parser.parsed_files and not parser.skipped_files and not parser.nodes),
+            target_path=p,
+            discovered_callbacks=parser.state.discovered_callbacks,
         )
         bot_map = analyzer.build_map()
+        incomplete_cov = any(i.issue_type == "incomplete_coverage" for i in bot_map.issues)
+        if incomplete_cov:
+            logger.warning("Неполный статический анализ %s: обнаружены нераспознанные обработчики или пустой граф.", p)
         return {
             "skipped_files": skipped_count,
             "skipped_directories": skipped_dirs,
+            "incomplete_coverage": incomplete_cov,
+            "issues": [{"issue_type": i.issue_type, "message": i.message} for i in bot_map.issues if i.issue_type in ("incomplete_coverage", "no_sources", "syntax_error", "directory_error")],
             "metrics": BotComparator.extract_metrics_from_bot_map(bot_map),
             "screens": [
                 {
@@ -128,16 +143,32 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
             if not isinstance(nodes_data, (list, dict)):
                 logger.warning("Некорректная структура графа в %s: отсутствует корректное поле 'nodes' или 'screens'.", cand)
                 return None
-            nodes = (
-                list(nodes_data.values())
-                if isinstance(nodes_data, dict)
-                else list(nodes_data)
-            )
+            nodes: list[dict] = []
+            if isinstance(nodes_data, dict):
+                for k, v in nodes_data.items():
+                    if isinstance(v, dict):
+                        node_copy = dict(v)
+                        node_copy.setdefault("id", str(k))
+                        node_copy.setdefault("screen_id", str(k))
+                        if not node_copy.get("title") and not node_copy.get("text") and not node_copy.get("text_normalized"):
+                            node_copy["title"] = str(k)
+                        nodes.append(node_copy)
+                    else:
+                        nodes.append(v)
+            else:
+                nodes = list(nodes_data)
             raw_edges = graph_data.get("edges")
             edges = [] if raw_edges is None else raw_edges
             if (not isinstance(edges, list) or not all(isinstance(edge, dict) for edge in edges)
                 or not all(isinstance(node, dict) for node in nodes)):
                 raise ValueError("ожидались списки объектов для экранов и переходов")
+            schema_warnings: list[str] = []
+            for n in nodes:
+                raw_btns = n.get("buttons")
+                if raw_btns is not None and not isinstance(raw_btns, list):
+                    schema_warnings.append(
+                        f"Некорректный тип поля buttons у экрана {n.get('id') or n.get('screen_id') or '?'}: ожидался список."
+                    )
             owners: set[str] = set()
             top_bot = graph_data.get("bot")
             if isinstance(top_bot, str) and top_bot.strip():
@@ -149,24 +180,37 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
             if owners and owners != {norm_bot}:
                 logger.error("Снимок %s принадлежит другому боту (%s вместо %s).", cand, ", ".join(sorted(owners)), norm_bot)
                 return None
-            screens_list = [
+            screens_list: list[dict] = [
                 {
                     "screen_id": n.get("id") or n.get("screen_id"),
                     "title": (
-                        (n.get("text_normalized") or n.get("text") or n.get("id") or "").splitlines()[0][:40]
-                        if (n.get("text_normalized") or n.get("text"))
-                        else (n.get("id") or n.get("screen_id"))
+                        n.get("title")
+                        or (
+                            (n.get("text_normalized") or n.get("text") or n.get("id") or "").splitlines()[0][:40]
+                            if (n.get("text_normalized") or n.get("text"))
+                            else (n.get("id") or n.get("screen_id"))
+                        )
                     ),
-                    "buttons": n.get("buttons") or [],
+                    "buttons": n.get("buttons") if isinstance(n.get("buttons"), list) else [],
                 }
                 for n in nodes
             ]
             raw_meta = graph_data.get("crawl_meta")
-            crawl_meta = raw_meta if isinstance(raw_meta, dict) else {"status": "unknown", "complete": None}
+            if "crawl_meta" in graph_data and not isinstance(raw_meta, dict):
+                schema_warnings.append("Некорректный тип поля crawl_meta в graph.json: ожидался объект.")
+                crawl_meta: dict = {"status": "unknown", "complete": None}
+            elif isinstance(raw_meta, dict):
+                crawl_meta = dict(raw_meta)
+                if "complete" in crawl_meta and crawl_meta["complete"] is not None and not isinstance(crawl_meta["complete"], bool):
+                    schema_warnings.append("Некорректный тип crawl_meta.complete: ожидалось булево значение.")
+                    crawl_meta["complete"] = None
+            else:
+                crawl_meta = {"status": "unknown", "complete": None}
             return {
                 "metrics": BotComparator.extract_metrics_from_dast_graph(graph_data, nodes, edges),
                 "screens": screens_list,
                 "crawl_meta": crawl_meta,
+                **({"schema_warnings": list(dict.fromkeys(schema_warnings))} if schema_warnings else {}),
             }
         except (OSError, ValueError, TypeError, AttributeError) as e:
             logger.warning("Ошибка загрузки данных графа из %s: %s", cand, e)

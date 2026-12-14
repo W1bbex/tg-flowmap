@@ -27,9 +27,37 @@ def _count_node_keyboard_buttons(node: dict[str, Any]) -> int:
 
 def count_dast_buttons(nodes: list[dict], edges: list) -> int:
     """Counts edges as a fallback for graphs saved without button metadata."""
-    if any("buttons" in node for node in nodes):
-        return sum(len(node.get("buttons") or []) for node in nodes)
-    return len(edges)
+    if any("buttons" in node and isinstance(node.get("buttons"), list) for node in nodes):
+        return sum(len(btns) for node in nodes if isinstance((btns := node.get("buttons")), list))
+    return len(edges) if isinstance(edges, list) else 0
+
+
+def _collect_dast_schema_warnings(data: dict[str, Any]) -> list[str]:
+    warnings: list[str] = []
+    raw_summary = data.get("summary")
+    if "summary" in data and raw_summary is not None and not isinstance(raw_summary, dict):
+        warnings.append("Некорректный тип поля `summary`: ожидался JSON-объект.")
+    elif isinstance(raw_summary, dict):
+        for key in ("screens_count", "total_screens", "screens", "buttons_count", "total_buttons", "buttons", "dead_ends", "missing_back", "max_depth"):
+            val = raw_summary.get(key)
+            if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val < 0):
+                warnings.append(f"Некорректное значение `summary.{key}` ({val!r}): ожидалось целое число >= 0.")
+        raw_nodes = data.get("nodes") if "nodes" in data else data.get("screens")
+        if isinstance(raw_nodes, (list, dict)):
+            actual_screens = len(raw_nodes)
+            sum_screens = _first_not_none(raw_summary, "screens_count", "total_screens", "screens")
+            if isinstance(sum_screens, int) and not isinstance(sum_screens, bool) and sum_screens != actual_screens:
+                warnings.append(
+                    f"Противоречие в снимке: `summary` указывает {sum_screens} экранов, но фактически найдено {actual_screens}."
+                )
+    raw_meta = data.get("crawl_meta")
+    if "crawl_meta" in data and raw_meta is not None and not isinstance(raw_meta, dict):
+        warnings.append("Некорректный тип поля `crawl_meta`: ожидался JSON-объект.")
+    elif isinstance(raw_meta, dict):
+        comp = raw_meta.get("complete")
+        if "complete" in raw_meta and comp is not None and not isinstance(comp, bool):
+            warnings.append("Некорректный тип поля `crawl_meta.complete`: ожидалось булево значение.")
+    return warnings
 
 
 class BotComparator:
@@ -131,15 +159,20 @@ class BotComparator:
     def extract_metrics_from_dast_graph(data: dict, nodes: list[dict], edges: list) -> dict:
         raw_summary = data.get("summary")
         summary = raw_summary if isinstance(raw_summary, dict) else {}
-        buttons = _first_not_none(summary, "buttons_count", "total_buttons", "buttons")
-        depth = summary.get("max_depth")
+
+        def _valid_int(v: Any) -> int | None:
+            return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+        buttons = _valid_int(_first_not_none(summary, "buttons_count", "total_buttons", "buttons"))
+        depth = _valid_int(summary.get("max_depth"))
         if depth is None:
             depth = max((n["depth"] for n in nodes if type(n.get("depth")) is int and n["depth"] >= 0), default=None)
+        screens_sum = _valid_int(_first_not_none(summary, "screens_count", "total_screens", "screens"))
         return {
-            "screens_count": _first_not_none(summary, "screens_count", "total_screens", "screens", default=len(nodes)),
+            "screens_count": screens_sum if screens_sum is not None else len(nodes),
             "buttons_count": count_dast_buttons(nodes, edges) if buttons is None else buttons,
-            "dead_ends": summary.get("dead_ends"),
-            "missing_back": summary.get("missing_back"),
+            "dead_ends": _valid_int(summary.get("dead_ends")),
+            "missing_back": _valid_int(summary.get("missing_back")),
             "max_depth": depth,
         }
 
@@ -164,17 +197,15 @@ class BotComparator:
                 if isinstance(data["nodes"], list):
                     return self._extract_metrics_from_dast_graph(data)
                 return self.extract_metrics_from_bot_map(data)
-            if isinstance(data.get("screens"), list):
+            if isinstance(data.get("screens"), (list, dict)):
                 return self._extract_metrics_from_dast_graph(data)
-            if isinstance(data.get("screens"), dict):
-                return self.extract_metrics_from_bot_map({"nodes": data["screens"]})
             return {}
 
         def _extract(data: Any) -> Dict[str, Any]:
             if isinstance(data, dict):
                 if "metrics" in data and isinstance(data["metrics"], dict):
                     return data["metrics"]
-                if isinstance(data.get("nodes"), list) or isinstance(data.get("screens"), list) or (
+                if isinstance(data.get("nodes"), list) or isinstance(data.get("screens"), (list, dict)) or (
                     "crawl_meta" in data and isinstance(data.get("nodes", data.get("screens")), dict)
                 ):
                     return self._extract_metrics_from_dast_graph(data)
@@ -222,14 +253,25 @@ class BotComparator:
                 warnings.append(f"> Неполный анализ {name} — недоступно каталогов: {skipped_dirs}, число файлов неизвестно.")
             if "no_sources" in issue_types:
                 warnings.append(f"> Неполный анализ {name} — исходные файлы Python не найдены.")
+            if data.get("incomplete_coverage") or "incomplete_coverage" in issue_types:
+                warnings.append(f"> Неполное SAST-покрытие {name} — обнаружены нераспознанные регистрации или пустой граф маршрутов.")
+            schema_warns = list(data.get("schema_warnings") or [])
+            if not schema_warns:
+                schema_warns = _collect_dast_schema_warnings(data)
+            for sw in dict.fromkeys(schema_warns):
+                warnings.append(f"> Некорректная схема снимка {name}: {sw}")
             if data.get("fallback_snapshot"):
                 warnings.append(f"> Для {name} использован снимок из резервного каталога `{data['fallback_snapshot']}`.")
             crawl_meta = data.get("crawl_meta")
             if isinstance(crawl_meta, dict):
                 complete = crawl_meta.get("complete")
+                if not isinstance(complete, bool):
+                    complete = None
                 status = crawl_meta.get("status") or "unknown"
                 rem = crawl_meta.get("frontier_remaining")
                 depth_limited = crawl_meta.get("depth_limited_actions")
+                stale_actions = crawl_meta.get("unreachable_stale_actions")
+                exhausted_actions = crawl_meta.get("exhausted_actions")
                 limit_reason = crawl_meta.get("limit_reason")
                 run_started = crawl_meta.get("run_started")
                 if complete is False:
@@ -238,6 +280,10 @@ class BotComparator:
                         notes.append("новый обход не запускался")
                     if type(rem) is int and rem > 0:
                         notes.append(f"осталось в очереди: {rem}")
+                    if type(stale_actions) is int and stale_actions > 0:
+                        notes.append(f"потерянные маршруты (stale), пропущено действий: {stale_actions}")
+                    if type(exhausted_actions) is int and exhausted_actions > 0:
+                        notes.append(f"исчерпаны повторы действий: {exhausted_actions}")
                     if type(depth_limited) is int and depth_limited > 0:
                         notes.append(f"ограничено по глубине (max_depth), пропущено действий: {depth_limited}")
                     elif limit_reason == "max_depth":

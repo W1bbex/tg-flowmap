@@ -204,9 +204,12 @@ def test_load_env_token_from_bot_file_parent(tmp_path: Path, monkeypatch):
 
 
 def test_env_token_logs_warning_on_unreadable_dotenv(tmp_path: Path, monkeypatch, caplog):
+    import tg_flowmap.core.env as env_mod
+
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("BOT_TOKEN", raising=False)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(env_mod, "__file__", str(tmp_path / "pkg" / "core" / "env.py"))
 
     (tmp_path / ".env").mkdir()
     with caplog.at_level("WARNING", logger="tg_flowmap.core.env"):

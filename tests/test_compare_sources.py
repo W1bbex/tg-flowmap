@@ -254,3 +254,56 @@ def test_compare_rejects_missing_source_path_and_mismatched_snapshot_owner(tmp_p
         encoding="utf-8",
     )
     assert load_target_data("@missing_bot", tmp_path) is None
+
+
+def test_compare_incomplete_sast_at_bot_shadow_schema_warnings_legacy_dict_and_long_paths(tmp_path, monkeypatch):
+    from tg_flowmap.core.fs_utils import atomic_write_text
+    from tg_flowmap.core.models import BotMap, MessageNode
+    from tg_flowmap.sast.markdown_report import build_sast_markdown_report
+
+    # 1. Incomplete SAST propagates to comparison + LLM prompt
+    inc_bot = tmp_path / "inc_bot"
+    inc_bot.mkdir()
+    (inc_bot / "bot.py").write_text(
+        "from telegram.ext import Application, MessageHandler, filters\n"
+        "def wire(app): app.add_handler(MessageHandler(filters.ALL, fn))\n",
+        encoding="utf-8",
+    )
+    sast_data = load_target_data(str(inc_bot), tmp_path / "out")
+    assert sast_data is not None and sast_data["incomplete_coverage"] is True
+    comp = BotComparator("MyBot", sast_data, "Other", {"summary": {"screens": 1, "buttons": 1}})
+    exported_inc = comp.export(tmp_path / "exp_inc")
+    assert "Неполное SAST-покрытие" in exported_inc["comparison"].read_text(encoding="utf-8")
+    assert "Неполное SAST-покрытие" in exported_inc["llm_prompt"].read_text(encoding="utf-8")
+
+    # 2. Local directory '@shadow' must not shadow '@shadow' snapshot
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "@shadow").mkdir()
+    snap_dir = tmp_path / "out" / "shadow"
+    snap_dir.mkdir(parents=True)
+    (snap_dir / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "s1", "text": "Snap", "buttons": "oops"}], "edges": [], "crawl_meta": {"status": "done", "complete": "false"}}),
+        encoding="utf-8",
+    )
+    assert load_target_data("", tmp_path / "out") is None
+    loaded_snap = load_target_data("@shadow", tmp_path / "out")
+    assert loaded_snap is not None
+    assert any("buttons" in w for w in loaded_snap.get("schema_warnings", []))
+    assert any("complete" in w for w in loaded_snap.get("schema_warnings", []))
+
+    # 3. Legacy dict 'screens' classifies as DAST and preserves keys in LLM prompt
+    legacy = {"screens": {"menu_screen": {"buttons": ["Go"]}, "help_screen": {"buttons": ["Back"]}}, "edges": []}
+    comp_leg = BotComparator("LegBot", legacy, "Raw", {"nodes": [], "edges": []})
+    metrics_leg, _ = comp_leg._resolve_metrics()
+    assert metrics_leg["screens_count"] == 2
+    assert metrics_leg["buttons_count"] == 2
+    prompt_leg = comp_leg.export(tmp_path / "exp_leg")["llm_prompt"].read_text(encoding="utf-8")
+    assert "[menu_screen]" in prompt_leg and "[help_screen]" in prompt_leg
+
+    # 4. Header name for Path('.') + clamped atomic write temp name
+    from pathlib import Path
+    md = build_sast_markdown_report(BotMap(nodes={"s": MessageNode(id="s", title="S")}), Path("."))
+    assert md.splitlines()[0].strip().endswith(tmp_path.name)
+    long_target = tmp_path / ("a" * 240 + ".md")
+    atomic_write_text(long_target, "ok")
+    assert long_target.read_text(encoding="utf-8") == "ok"
