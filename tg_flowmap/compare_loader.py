@@ -6,7 +6,7 @@ import json
 import logging
 from pathlib import Path
 
-from tg_flowmap.core.comparator import BotComparator
+from tg_flowmap.core.comparator import BotComparator, _collect_dast_schema_warnings
 from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.sast.analyzer import GraphAnalyzer
@@ -19,12 +19,14 @@ def _looks_like_source_path(target: str) -> bool:
     """Returns True when target syntactically refers to a filesystem path rather than a bot username."""
     stripped = target.strip()
     low = stripped.lower()
-    if not stripped or stripped.startswith("@") or low.startswith(("https://", "http://", "tg://", "t.me/", "telegram.me/")):
+    if not stripped or low.startswith(("https://", "http://", "tg://", "t.me/", "telegram.me/")):
+        return False
+    if "/" in stripped or "\\" in stripped:
+        return True
+    if stripped.startswith("@"):
         return False
     return (
-        "/" in stripped
-        or "\\" in stripped
-        or stripped in (".", "..")
+        stripped in (".", "..")
         or Path(stripped).suffix.lower() in (".py", ".json", ".txt", ".md")
     )
 
@@ -162,7 +164,7 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
             if (not isinstance(edges, list) or not all(isinstance(edge, dict) for edge in edges)
                 or not all(isinstance(node, dict) for node in nodes)):
                 raise ValueError("ожидались списки объектов для экранов и переходов")
-            schema_warnings: list[str] = []
+            schema_warnings: list[str] = _collect_dast_schema_warnings(graph_data)
             for n in nodes:
                 raw_btns = n.get("buttons")
                 if raw_btns is not None and not isinstance(raw_btns, list):

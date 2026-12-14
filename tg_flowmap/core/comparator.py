@@ -1,10 +1,73 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+import os
 from pathlib import Path
-from typing import Any, Dict
+import threading
+import time
+from typing import Any, Dict, Iterator
 
 from tg_flowmap.core.fs_utils import atomic_write_text
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
+
+
+_EXPORT_THREAD_LOCK = threading.Lock()
+
+
+@contextmanager
+def _export_pair_lock(output_dir: Path, timeout: float = 5.0) -> Iterator[None]:
+    lock_path = output_dir / ".compare_export.lock"
+    acquired_file = False
+    deadline = time.monotonic() + timeout
+    with _EXPORT_THREAD_LOCK:
+        while True:
+            try:
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                try:
+                    os.write(fd, str(os.getpid()).encode("ascii"))
+                finally:
+                    os.close(fd)
+                acquired_file = True
+                break
+            except FileExistsError:
+                try:
+                    if time.time() - lock_path.stat().st_mtime > 30.0:
+                        lock_path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.01)
+            except OSError:
+                break
+        try:
+            yield
+        finally:
+            if acquired_file:
+                try:
+                    lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+def _is_dast_nodes_dict(data: dict[str, Any]) -> bool:
+    nodes_val = data.get("nodes")
+    if not isinstance(nodes_val, dict):
+        return False
+    if "crawl_meta" in data:
+        return True
+    if isinstance(data.get("stats"), dict) or isinstance(data.get("issues"), list):
+        return False
+    dict_items = [v for v in nodes_val.values() if isinstance(v, dict)]
+    if not dict_items:
+        return isinstance(data.get("edges"), list)
+    has_sast_marker = any("keyboard" in v or "trigger_type" in v or "node_type" in v for v in dict_items)
+    has_dast_marker = any(
+        "buttons" in v or "depth_min" in v or "screen_id" in v or "text_normalized" in v
+        for v in dict_items
+    )
+    return has_dast_marker and not has_sast_marker
 
 
 def _first_not_none(mapping: dict[str, Any], *keys: str, default: Any = None) -> Any:
@@ -194,7 +257,7 @@ class BotComparator:
     def _resolve_metrics(self) -> tuple[Dict[str, Any], Dict[str, Any]]:
         def _extract_from_graph_or_map(data: dict[str, Any]) -> Dict[str, Any]:
             if "nodes" in data:
-                if isinstance(data["nodes"], list):
+                if isinstance(data["nodes"], list) or _is_dast_nodes_dict(data):
                     return self._extract_metrics_from_dast_graph(data)
                 return self.extract_metrics_from_bot_map(data)
             if isinstance(data.get("screens"), (list, dict)):
@@ -205,8 +268,11 @@ class BotComparator:
             if isinstance(data, dict):
                 if "metrics" in data and isinstance(data["metrics"], dict):
                     return data["metrics"]
-                if isinstance(data.get("nodes"), list) or isinstance(data.get("screens"), (list, dict)) or (
-                    "crawl_meta" in data and isinstance(data.get("nodes", data.get("screens")), dict)
+                if (
+                    isinstance(data.get("nodes"), list)
+                    or _is_dast_nodes_dict(data)
+                    or isinstance(data.get("screens"), (list, dict))
+                    or ("crawl_meta" in data and isinstance(data.get("nodes", data.get("screens")), dict))
                 ):
                     return self._extract_metrics_from_dast_graph(data)
                 if "summary" in data and isinstance(data["summary"], dict):
@@ -351,13 +417,9 @@ class BotComparator:
         prompt_path = output_dir / "llm_prompt.md"
 
         metrics_a, metrics_b = self._resolve_metrics()
-
         comp_text = self.build_comparison_markdown()
-        atomic_write_text(comparison_path, comp_text)
-
         screens_a = self._extract_export_screens(self.bot_a_data)
         screens_b = self._extract_export_screens(self.bot_b_data)
-
         prompt_text = generate_llm_benchmark_prompt(
             bot_a_name=self.bot_a_name,
             bot_a_metrics=metrics_a,
@@ -367,7 +429,9 @@ class BotComparator:
             bot_b_screens=screens_b,
             source_warnings=self._source_warnings(),
         )
-        atomic_write_text(prompt_path, prompt_text)
+        with _export_pair_lock(output_dir):
+            atomic_write_text(comparison_path, comp_text)
+            atomic_write_text(prompt_path, prompt_text)
 
         return {
             "comparison": comparison_path,

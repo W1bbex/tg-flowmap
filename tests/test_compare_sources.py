@@ -307,3 +307,65 @@ def test_compare_incomplete_sast_at_bot_shadow_schema_warnings_legacy_dict_and_l
     long_target = tmp_path / ("a" * 240 + ".md")
     atomic_write_text(long_target, "ok")
     assert long_target.read_text(encoding="utf-8") == "ok"
+
+
+def test_compare_path_prefix_at_summary_warnings_legacy_dict_nodes_and_atomic_pair(tmp_path):
+    from unittest.mock import patch
+
+    out_dir = tmp_path / "out"
+    snap_dir = out_dir / "demo_bot"
+    snap_dir.mkdir(parents=True)
+    bad_summary_graph = {
+        "nodes": [{"id": "s1", "buttons": [{"label": "Go"}]}],
+        "edges": [],
+        "summary": {"screens": 99, "buttons": 1},
+    }
+    (snap_dir / "graph.json").write_text(json.dumps(bad_summary_graph), encoding="utf-8")
+
+    # Missing path prefixed with '@' must NOT resolve to '@demo_bot' snapshot
+    assert load_target_data("@demo_bot/missing.json", out_dir) is None
+
+    # CLI compare path must preserve DAST summary contradiction warnings
+    loaded = load_target_data("@demo_bot", out_dir)
+    assert loaded is not None
+    assert any("summary" in w for w in loaded.get("schema_warnings", []))
+    comp = BotComparator("Snap", loaded, "Other", {"summary": {"screens": 1, "buttons": 1}})
+    exported = comp.export(tmp_path / "exp_sum")
+    assert "99" in exported["comparison"].read_text(encoding="utf-8")
+    assert "Некорректная схема снимка Snap" in exported["comparison"].read_text(encoding="utf-8")
+    assert "Некорректная схема снимка Snap" in exported["llm_prompt"].read_text(encoding="utf-8")
+
+    # Direct API classifies legacy DAST dict 'nodes' without crawl_meta consistently with llm_exporter
+    legacy_nodes_dict = {
+        "nodes": {"scr1": {"text": "Home", "buttons": [{"label": "Catalog"}]}},
+        "edges": [],
+    }
+    direct_comp = BotComparator("Legacy", legacy_nodes_dict, "Raw", {"nodes": [], "edges": []})
+    direct_metrics, _ = direct_comp._resolve_metrics()
+    assert direct_metrics["buttons_count"] == 1
+    direct_out = direct_comp.export(tmp_path / "exp_direct")
+    assert "| Всего интерактивных действий | 1 | 0 | — |" in direct_out["comparison"].read_text(encoding="utf-8")
+    assert "Catalog" in direct_out["llm_prompt"].read_text(encoding="utf-8")
+
+    # Concurrent/interleaved export keeps comparison.md & llm_prompt.md paired from a single run
+    pair_dir = tmp_path / "pair"
+    comp_a = BotComparator("BotA", {"summary": {"screens": 1, "buttons": 1}}, "Ref", {"summary": {"screens": 1, "buttons": 1}})
+    comp_b = BotComparator("BotB", {"summary": {"screens": 2, "buttons": 2}}, "Ref", {"summary": {"screens": 1, "buttons": 1}})
+    orig_generate = BotComparator.export
+
+    interleaved_once = {"done": False}
+    from tg_flowmap.core import comparator as comp_mod
+    real_gen = comp_mod.generate_llm_benchmark_prompt
+
+    def interleaved_gen(*args, **kwargs):
+        if not interleaved_once["done"] and kwargs.get("bot_a_name") == "BotA":
+            interleaved_once["done"] = True
+            orig_generate(comp_b, pair_dir)
+        return real_gen(*args, **kwargs)
+
+    with patch.object(comp_mod, "generate_llm_benchmark_prompt", side_effect=interleaved_gen):
+        comp_a.export(pair_dir)
+
+    comp_md = (pair_dir / "comparison.md").read_text(encoding="utf-8")
+    prompt_md = (pair_dir / "llm_prompt.md").read_text(encoding="utf-8")
+    assert ("BotA" in comp_md and "BotA" in prompt_md) or ("BotB" in comp_md and "BotB" in prompt_md)
