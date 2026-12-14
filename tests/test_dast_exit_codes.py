@@ -129,11 +129,12 @@ def test_run_py_delegates_to_cli_when_extra_flags_passed(tmp_path, monkeypatch):
 def test_cli_version_flags():
     """Verifies tg-flowmap --version and -v run without target requirement errors."""
     import subprocess
+    from tg_flowmap import __version__
 
     res_long = subprocess.run([sys.executable, "-m", "tg_flowmap", "--version"], capture_output=True, text=True)
     assert res_long.returncode == 0
-    assert "tg-flowmap 1.0.0" in res_long.stdout
+    assert f"tg-flowmap {__version__}" in res_long.stdout
 
     res_short = subprocess.run([sys.executable, "-m", "tg_flowmap", "-v"], capture_output=True, text=True)
     assert res_short.returncode == 0
-    assert "tg-flowmap 1.0.0" in res_short.stdout
+    assert f"tg-flowmap {__version__}" in res_short.stdout
