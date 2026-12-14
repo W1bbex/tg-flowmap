@@ -232,10 +232,17 @@ def resolve_handler_function(
         if isinstance(handler_expr.value, ast.Name):
             recv = handler_expr.value.id
             if recv in ("self", "cls"):
+                cls_methods = state.module_class_methods.get(file_str, {})
                 if owner_class:
-                    cls_hit = state.module_class_methods.get(file_str, {}).get((owner_class, attr))
+                    cls_hit = cls_methods.get((owner_class, attr))
                     if cls_hit is not None:
                         return cls_hit
+                    return None
+                attr_hits = [fn_pair for (_cls_n, m_name), fn_pair in cls_methods.items() if m_name == attr]
+                if len(attr_hits) == 1:
+                    return attr_hits[0]
+                if len(attr_hits) > 1:
+                    return None
                 local_fn = state.module_functions.get(file_str, {}).get(attr)
                 if local_fn is not None:
                     return local_fn

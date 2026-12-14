@@ -641,6 +641,7 @@ class CommandParser:
                 if items is not None and 0 < len(items) <= _MAX_STATIC_LOOP_ITERS:
                     loop_scope = _clone_bindings(scope_bindings)
                     all_ok = True
+                    broke_out = False
                     for item in items:
                         if not _bind_loop_target(stmt.target, item, loop_scope):
                             all_ok = False
@@ -649,18 +650,36 @@ class CommandParser:
                         for sub_stmt in stmt.body:
                             if isinstance(sub_stmt, ast.Break):
                                 hit_break = True
+                                broke_out = True
                                 break
                             if isinstance(sub_stmt, ast.Continue):
                                 break
-                            if isinstance(sub_stmt, ast.If) and sub_stmt.body and not sub_stmt.orelse and isinstance(sub_stmt.body[-1], (ast.Continue, ast.Break)):
+                            if (
+                                isinstance(sub_stmt, ast.If)
+                                and sub_stmt.body
+                                and not sub_stmt.orelse
+                                and isinstance(sub_stmt.body[-1], (ast.Continue, ast.Break))
+                            ):
                                 cond_val = _ast_to_value(
                                     sub_stmt.test,
                                     _first_exprs(loop_scope),
                                     active_constants,
                                 )
                                 if cond_val is True:
+                                    if len(sub_stmt.body) > 1:
+                                        definitely_assigned.update(
+                                            self._scan_block(
+                                                list(sub_stmt.body[:-1]),
+                                                tree=tree,
+                                                scope_bindings=loop_scope,
+                                                module_bindings=module_bindings,
+                                                active_constants=active_constants,
+                                                return_entries=return_entries,
+                                            )
+                                        )
                                     if isinstance(sub_stmt.body[-1], ast.Break):
                                         hit_break = True
+                                        broke_out = True
                                     break
                             definitely_assigned.update(
                                 self._scan_block(
@@ -675,7 +694,7 @@ class CommandParser:
                         if hit_break:
                             break
                     if all_ok:
-                        if stmt.orelse:
+                        if stmt.orelse and not broke_out:
                             definitely_assigned.update(
                                 self._scan_block(
                                     list(stmt.orelse),

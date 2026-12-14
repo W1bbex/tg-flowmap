@@ -41,11 +41,12 @@ class _StaticRecord:
 
 
 class _StaticEnumMember:
-    """Internal representation of an Enum member supporting `.value` and scalar conversion."""
+    """Internal representation of an Enum member supporting `.name`, `.value`, and scalar conversion."""
 
-    __slots__ = ("value",)
+    __slots__ = ("name", "value")
 
-    def __init__(self, value: Any) -> None:
+    def __init__(self, name: str, value: Any) -> None:
+        self.name = name
         self.value = value
 
     def __str__(self) -> str:
@@ -409,7 +410,7 @@ def _eval_attribute(
         if node.attr == "value":
             return parent_val.value
         if node.attr == "name":
-            return str(parent_val.value)
+            return parent_val.name
         return None
     if parent_val and isinstance(parent_val, str) and parent_val.startswith("$"):
         return f"{parent_val}.{node.attr}"
@@ -439,17 +440,27 @@ def _eval_call(
                     return dict_obj[key]
             except TypeError:
                 return default
-            if key is not None and not isinstance(key, (dict, list, set)):
-                str_key = _safe_to_str(key, "str")
-                if str_key is not None and str_key in dict_obj:
-                    return dict_obj[str_key]
             return default
 
-    # Support dict(other_dict)
-    if isinstance(node.func, ast.Name) and node.func.id == "dict" and node.args:
-        arg_val = evaluate_ast_node(node.args[0], local_vars, global_vars, depth + 1, max_depth)
-        if isinstance(arg_val, dict):
-            return dict(arg_val)
+    # Support dict(other_dict, **kwargs) and dict(**kwargs)
+    if isinstance(node.func, ast.Name) and node.func.id == "dict":
+        if len(node.args) > 1:
+            return None
+        out: Dict[Any, Any] = {}
+        if node.args:
+            arg_val = evaluate_ast_node(node.args[0], local_vars, global_vars, depth + 1, max_depth)
+            if not isinstance(arg_val, dict):
+                return None
+            out.update(arg_val)
+        for kw in node.keywords:
+            if kw.arg is None:
+                unpacked = evaluate_ast_node(kw.value, local_vars, global_vars, depth + 1, max_depth)
+                if not isinstance(unpacked, dict):
+                    return None
+                out.update(unpacked)
+            else:
+                out[kw.arg] = evaluate_ast_node(kw.value, local_vars, global_vars, depth + 1, max_depth)
+        return out
 
     # Support dict.keys(), dict.values(), dict.items()
     if (
@@ -550,6 +561,18 @@ def _eval_call(
     return None
 
 
+def _normalize_static_dict_key(key_val: Any) -> Any:
+    if key_val is None or (isinstance(key_val, str) and key_val.startswith("$")):
+        return None
+    if isinstance(key_val, int) and not isinstance(key_val, bool) and _safe_to_str(key_val) is None:
+        return None
+    try:
+        hash(key_val)
+    except TypeError:
+        return None
+    return key_val
+
+
 def _eval_dict(
     node: ast.Dict,
     local_vars: Dict[str, Any],
@@ -564,10 +587,11 @@ def _eval_dict(
             if isinstance(unpacked, dict):
                 d.update(unpacked)
         else:
-            key_val = evaluate_ast_node(k, local_vars, global_vars, depth + 1, max_depth)
-            key_str = _safe_to_str(key_val) if key_val is not None else None
-            if key_str is not None:
-                d[key_str] = evaluate_ast_node(v, local_vars, global_vars, depth + 1, max_depth)
+            key_val = _normalize_static_dict_key(
+                evaluate_ast_node(k, local_vars, global_vars, depth + 1, max_depth)
+            )
+            if key_val is not None:
+                d[key_val] = evaluate_ast_node(v, local_vars, global_vars, depth + 1, max_depth)
     return d
 
 
@@ -625,9 +649,6 @@ def _eval_subscript(
         try:
             if key in val:
                 return val[key]
-            key_str = _safe_to_str(key)
-            if key_str is not None and key_str in val:
-                return val[key_str]
         except TypeError:
             return None
     elif isinstance(val, (list, tuple)) and isinstance(key, int):
@@ -752,11 +773,12 @@ def _eval_dict_comp(
         return None
     out: dict[Any, Any] = {}
     for env in envs:
-        k = evaluate_ast_node(node.key, env, global_vars, depth + 1, max_depth)
+        k = _normalize_static_dict_key(
+            evaluate_ast_node(node.key, env, global_vars, depth + 1, max_depth)
+        )
         v = evaluate_ast_node(node.value, env, global_vars, depth + 1, max_depth)
-        k_str = _safe_to_str(k) if k is not None else None
-        if k_str is not None:
-            out[k_str] = v
+        if k is not None:
+            out[k] = v
     return out
 
 
@@ -843,11 +865,24 @@ def extract_module_constants(tree: ast.AST) -> Dict[str, Any]:
             for b in node.bases
         ):
             enum_fields: Dict[str, Any] = {}
+            canonical_by_val: Dict[tuple[type, Any], _StaticEnumMember] = {}
             for stmt in node.body:
-                if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant):
-                    for target in stmt.targets:
-                        if isinstance(target, ast.Name):
-                            enum_fields[target.id] = _StaticEnumMember(stmt.value.value)
+                if isinstance(stmt, ast.Assign):
+                    raw_val = evaluate_ast_node(stmt.value, local_vars=enum_fields, global_vars=constants)
+                    is_alias_or_member = isinstance(raw_val, _StaticEnumMember)
+                    member_val = raw_val.value if is_alias_or_member else raw_val
+                    if isinstance(stmt.value, ast.Constant) or is_alias_or_member or (
+                        isinstance(member_val, (str, int, float, bool))
+                        and not (isinstance(member_val, str) and member_val.startswith("$"))
+                    ):
+                        for target in stmt.targets:
+                            if isinstance(target, ast.Name):
+                                cache_key = (type(member_val), member_val)
+                                member = canonical_by_val.get(cache_key)
+                                if member is None:
+                                    member = _StaticEnumMember(target.id, member_val)
+                                    canonical_by_val[cache_key] = member
+                                enum_fields[target.id] = member
             if enum_fields:
                 constants[node.name] = _StaticRecord(enum_fields)
     return constants

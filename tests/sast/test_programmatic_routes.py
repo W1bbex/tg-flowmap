@@ -628,3 +628,52 @@ async def setup(bot):
     ).build_map()
     ghosts = [i for i in bm_ghost.issues if i.issue_type == "ghost_command"]
     assert len(ghosts) == 1 and ghosts[0].severity == "warning"
+
+
+def test_evaluator_enum_dict_types_and_loop_break_handling(tmp_path: Path):
+    import ast
+    from tg_flowmap.sast.command_parser import CommandParser
+    from tg_flowmap.sast.evaluator import evaluate_ast_node, extract_module_constants
+    from tg_flowmap.sast.parse_state import AstParseState
+
+    # 1. Evaluator: Enum.name vs Enum.value, dict(base, go='new'), int 1 vs str '1'
+    ev_src = """
+from enum import Enum
+class Page(Enum):
+    STORE = "shop"
+    ALIAS = STORE
+BASE = {"go": "old"}
+MAPPED = {1: "int_val", "1": "str_val"}
+"""
+    ev_tree = ast.parse(ev_src)
+    consts = extract_module_constants(ev_tree)
+    assert evaluate_ast_node(ast.parse("Page.STORE.name", mode="eval").body, {}, consts) == "STORE"
+    assert evaluate_ast_node(ast.parse("Page.STORE.value", mode="eval").body, {}, consts) == "shop"
+    assert evaluate_ast_node(ast.parse("Page.ALIAS.name", mode="eval").body, {}, consts) == "STORE"
+    d_override = evaluate_ast_node(ast.parse("dict(BASE, go='new')", mode="eval").body, {}, consts)
+    assert d_override == {"go": "new"}
+    assert evaluate_ast_node(ast.parse("MAPPED[1]", mode="eval").body, {}, consts) == "int_val"
+    assert evaluate_ast_node(ast.parse("MAPPED['1']", mode="eval").body, {}, consts) == "str_val"
+    assert evaluate_ast_node(ast.parse("dict(MAPPED).get(1)", mode="eval").body, {}, consts) == "int_val"
+    assert evaluate_ast_node(ast.parse("{1: 'a', '1': 'b'}", mode="eval").body, {}, consts) == {1: "a", "1": "b"}
+
+    # 2. CommandParser: for/break/else executes prefix before break and skips else on break
+    cmd_tree = ast.parse(
+        """
+from aiogram.types import BotCommand
+async def setup(bot):
+    cmds = []
+    for x in ("start", "stop"):
+        if x == "start":
+            cmds.append(BotCommand(command="start", description="Go"))
+            break
+    else:
+        cmds.append(BotCommand(command="fallback", description="Else"))
+    await bot.set_my_commands(cmds)
+"""
+    )
+    cp_state = AstParseState()
+    cp = CommandParser(cp_state)
+    cp.extract_set_my_commands(cmd_tree, tmp_path / "cmds.py")
+    assert cp_state.registered_menu_commands == {"start"}
+
