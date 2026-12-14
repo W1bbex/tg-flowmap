@@ -15,6 +15,7 @@ from tg_flowmap.sast.builder_utils import (
     iter_scope_nodes,
     resolve_as_markup_call,
 )
+from tg_flowmap.sast.button_parser import deduplicate_rows
 from tg_flowmap.sast.evaluator import _ast_to_value
 from tg_flowmap.sast.keyboard_parser import KeyboardParser
 from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file, resolve_handler_function
@@ -98,6 +99,8 @@ class _DispatchBodyState:
     builders: dict[str, list[Button]] = field(default_factory=dict)
     builder_types: dict[str, str] = field(default_factory=dict)
     builder_adjust: dict[str, BuilderAdjust] = field(default_factory=dict)
+    tuple_call_bindings: dict[str, tuple[ast.Call, int]] = field(default_factory=dict)
+    helper_tuple_texts: dict[str, str] = field(default_factory=dict)
 
 
 def _is_dispatch_call(func_low: str) -> bool:
@@ -153,8 +156,11 @@ class DispatchParser:
         self,
         body: list[ast.stmt],
         active_constants: dict[str, Any],
+        initial_vars: dict[str, Any] | None = None,
     ) -> _DispatchBodyState:
         state = _DispatchBodyState()
+        if initial_vars:
+            state.local_body_vars.update(initial_vars)
         for stmt in body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
@@ -171,8 +177,182 @@ class DispatchParser:
                     local_body_nodes=state.local_body_nodes,
                     evaluate_assigned=True,
                     parse_buttons_fn=self.keyboard_parser.parse_button_elements,
+                    tuple_call_bindings=state.tuple_call_bindings,
                 )
         return state
+
+    @staticmethod
+    def _bind_call_arguments(
+        fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+        call_val: ast.Call,
+        outer_vars: dict[str, Any],
+        outer_consts: dict[str, Any],
+    ) -> dict[str, Any]:
+        bound: dict[str, Any] = {}
+        pos_args = [a.arg for a in getattr(fn_node.args, "posonlyargs", ())] + [
+            a.arg for a in getattr(fn_node.args, "args", ())
+        ]
+        for idx, arg_expr in enumerate(call_val.args):
+            if idx >= len(pos_args):
+                break
+            val = _ast_to_value(arg_expr, outer_vars, outer_consts)
+            if val is not None:
+                bound[pos_args[idx]] = val
+        for kw in call_val.keywords:
+            if kw.arg:
+                val = _ast_to_value(kw.value, outer_vars, outer_consts)
+                if val is not None:
+                    bound[kw.arg] = val
+        return bound
+
+    @staticmethod
+    def _iter_return_nodes(body: list[ast.stmt]) -> list[ast.Return]:
+        returns: list[ast.Return] = []
+
+        def _walk(stmts: list[ast.stmt]) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if isinstance(stmt, ast.Return):
+                    returns.append(stmt)
+                    continue
+                for child_list_name in ("body", "orelse", "finalbody"):
+                    child_list = getattr(stmt, child_list_name, None)
+                    if isinstance(child_list, list):
+                        _walk(child_list)
+                for handler in getattr(stmt, "handlers", ()) or ():
+                    if isinstance(getattr(handler, "body", None), list):
+                        _walk(handler.body)
+                for case in getattr(stmt, "cases", ()) or ():
+                    if isinstance(getattr(case, "body", None), list):
+                        _walk(case.body)
+
+        _walk(body)
+        return returns
+
+    def _merge_keyboard_branches(
+        self,
+        branches: list[tuple[str, Optional[str], Optional[Keyboard], int]],
+        filepath: Path,
+        default_text: str = "",
+    ) -> tuple[str, Optional[str], Optional[Keyboard]]:
+        if not branches:
+            return default_text, None, None
+        resolved_pairs: list[tuple[str, Optional[str], Optional[Keyboard], Optional[Keyboard], int]] = []
+        for text, kb_name, inline_kb, lineno in branches:
+            resolved_kb = inline_kb
+            if resolved_kb is None and kb_name:
+                resolved_kb = self.keyboard_parser.get_keyboard(kb_name, filepath)
+            resolved_pairs.append((text, kb_name, inline_kb, resolved_kb, lineno))
+
+        if len(resolved_pairs) == 1:
+            t, kbn, ikb, _, _ = resolved_pairs[0]
+            return t or default_text, kbn, ikb
+
+        ref_names = [kbn for _, kbn, ikb, _, _ in resolved_pairs if kbn and ikb is None]
+        if len(ref_names) == len(resolved_pairs) and len(set(ref_names)) == 1:
+            first_text = next((t for t, _, _, _, _ in resolved_pairs if t), default_text)
+            return first_text, ref_names[0], None
+
+        non_empty = [p for p in resolved_pairs if p[3] is not None and p[3].rows]
+        if not non_empty:
+            for t, kbn, ikb, _, _ in resolved_pairs:
+                if kbn or ikb:
+                    return t or default_text, kbn, ikb
+            return default_text, None, None
+        if len(non_empty) == 1:
+            t, kbn, ikb, _, _ = non_empty[0]
+            return t or default_text, kbn, ikb
+
+        primary_type = getattr(non_empty[0][3], "keyboard_type", "inline") or "inline"
+        compatible = [p for p in non_empty if (getattr(p[3], "keyboard_type", "inline") or "inline") == primary_type]
+        if len(compatible) == 1:
+            t, kbn, ikb, _, _ = compatible[0]
+            return t or default_text, kbn, ikb
+
+        merged_rows_raw: list[list[Button]] = []
+        best_text = default_text
+        best_btn_count = -1
+        for t, _, _, kb_obj, _ in compatible:
+            assert kb_obj is not None
+            merged_rows_raw.extend(kb_obj.rows)
+            cnt = len(kb_obj.all_buttons())
+            if t and cnt > best_btn_count:
+                best_text = t
+                best_btn_count = cnt
+        if not best_text:
+            best_text = next((t for t, _, _, _, _ in resolved_pairs if t), default_text)
+        merged_rows = deduplicate_rows(merged_rows_raw)
+        anchor_lineno = compatible[0][4] or 0
+        merged_kb = Keyboard(
+            name=_scoped_inline_kb_name("merged", filepath, anchor_lineno),
+            rows=merged_rows,
+            keyboard_type=primary_type,
+            source_file=str(filepath),
+            line_number=anchor_lineno or None,
+        )
+        return best_text, None, merged_kb
+
+    def _resolve_render_helper_call(
+        self,
+        call_val: ast.Call,
+        tuple_idx: Optional[int],
+        lineno: int,
+        filepath: Path,
+        outer_state: _DispatchBodyState,
+        outer_consts: dict[str, Any],
+        *,
+        _helper_depth: int = 0,
+    ) -> tuple[Optional[str], Optional[str], Optional[Keyboard]]:
+        if _helper_depth >= 3:
+            return None, None, None
+        resolved_fn = resolve_handler_function(self.state, call_val.func, filepath)
+        if resolved_fn is None:
+            return None, None, None
+        fn_node, fn_path = resolved_fn
+        fn_consts = get_constants_for_file(self.state, fn_path)
+        bound_vars = self._bind_call_arguments(fn_node, call_val, outer_state.local_body_vars, outer_consts)
+        fn_state = self._collect_dispatch_body_state(fn_node.body, fn_consts, initial_vars=bound_vars)
+
+        branches: list[tuple[str, Optional[str], Optional[Keyboard], int]] = []
+        fallback_text: Optional[str] = None
+        for ret in self._iter_return_nodes(fn_node.body):
+            if ret.value is None:
+                continue
+            ret_val = ret.value.value if isinstance(ret.value, ast.Await) else ret.value
+            if tuple_idx is not None:
+                if not isinstance(ret_val, (ast.Tuple, ast.List)) or len(ret_val.elts) <= tuple_idx:
+                    continue
+                target_expr = ret_val.elts[tuple_idx]
+                text_str = ""
+                if tuple_idx != 0 and ret_val.elts:
+                    tv = _ast_to_value(ret_val.elts[0], fn_state.local_body_vars, fn_consts)
+                    if isinstance(tv, str) and tv:
+                        text_str = tv
+                        if fallback_text is None:
+                            fallback_text = tv
+            else:
+                target_expr = ret_val
+                text_str = ""
+            if isinstance(target_expr, ast.Constant) and target_expr.value is None:
+                continue
+            kb_name, inline_kb = self._resolve_reply_markup_kw(
+                target_expr,
+                getattr(ret, "lineno", lineno),
+                fn_path,
+                fn_state,
+                fn_consts,
+                _helper_depth=_helper_depth + 1,
+            )
+            if kb_name is not None or inline_kb is not None:
+                branches.append((text_str, kb_name, inline_kb, getattr(ret, "lineno", lineno)))
+
+        if not branches:
+            return fallback_text, None, None
+        merged_text, merged_kb_name, merged_inline = self._merge_keyboard_branches(
+            branches, fn_path, default_text=fallback_text or ""
+        )
+        return (merged_text or fallback_text), merged_kb_name, merged_inline
 
     def _is_known_keyboard(self, name: str, filepath: Path) -> bool:
         return (
@@ -191,6 +371,7 @@ class DispatchParser:
         active_constants: dict[str, Any],
         *,
         allow_fallback_alias: bool,
+        _helper_depth: int = 0,
     ) -> tuple[Optional[str], Optional[Keyboard]]:
         c_func = getattr(call_val.func, "attr", None) or getattr(call_val.func, "id", "") or ""
         qual_func = extract_receiver_name(call_val.func) or c_func
@@ -243,10 +424,20 @@ class DispatchParser:
             if parsed_inline:
                 inline_kb = inline_kb or parsed_inline
             elif c_func != "as_markup":
+                _, h_kb_name, h_inline = self._resolve_render_helper_call(
+                    call_val, None, lineno, filepath, state, active_constants, _helper_depth=_helper_depth
+                )
+                if h_kb_name or h_inline:
+                    return h_kb_name, h_inline
                 kb_name = self.keyboard_parser.specialize_keyboard_call(
                     call_val, lookup_name, state.local_body_vars, filepath
                 )
         elif c_func != "as_markup":
+            _, h_kb_name, h_inline = self._resolve_render_helper_call(
+                call_val, None, lineno, filepath, state, active_constants, _helper_depth=_helper_depth
+            )
+            if h_kb_name or h_inline:
+                return h_kb_name, h_inline
             kb_name = self.keyboard_parser.specialize_keyboard_call(
                 call_val, lookup_name, state.local_body_vars, filepath
             )
@@ -260,9 +451,20 @@ class DispatchParser:
         filepath: Path,
         state: _DispatchBodyState,
         active_constants: dict[str, Any],
+        *,
+        _helper_depth: int = 0,
     ) -> tuple[Optional[str], Optional[Keyboard]]:
         kb_name: Optional[str] = None
         inline_kb: Optional[Keyboard] = None
+        if var_id in state.tuple_call_bindings and var_id not in state.local_body_nodes:
+            call_val, idx = state.tuple_call_bindings[var_id]
+            h_text, h_kb_name, h_inline = self._resolve_render_helper_call(
+                call_val, idx, lineno, filepath, state, active_constants, _helper_depth=_helper_depth
+            )
+            if h_text:
+                state.helper_tuple_texts[var_id] = h_text
+            if h_kb_name or h_inline:
+                return h_kb_name, h_inline
         if var_id not in state.local_body_nodes:
             if var_id in state.builders and state.builders[var_id]:
                 built = build_keyboard_from_builder(
@@ -313,6 +515,7 @@ class DispatchParser:
                 state,
                 active_constants,
                 allow_fallback_alias=True,
+                _helper_depth=_helper_depth,
             )
             if cand_inline and not inline_kb:
                 inline_kb = cand_inline
@@ -328,6 +531,8 @@ class DispatchParser:
         filepath: Path,
         state: _DispatchBodyState,
         active_constants: dict[str, Any],
+        *,
+        _helper_depth: int = 0,
     ) -> tuple[Optional[str], Optional[Keyboard]]:
         return self._resolve_markup_call_node(
             call_val,
@@ -337,6 +542,7 @@ class DispatchParser:
             state,
             active_constants,
             allow_fallback_alias=False,
+            _helper_depth=_helper_depth,
         )
 
     def _resolve_reply_markup_kw(
@@ -346,7 +552,11 @@ class DispatchParser:
         filepath: Path,
         state: _DispatchBodyState,
         active_constants: dict[str, Any],
+        *,
+        _helper_depth: int = 0,
     ) -> tuple[Optional[str], Optional[Keyboard]]:
+        if isinstance(markup_node, ast.Await):
+            markup_node = markup_node.value
         if isinstance(markup_node, ast.Dict):
             parsed = self.keyboard_parser.parse_keyboard_expr(
                 markup_node,
@@ -358,12 +568,16 @@ class DispatchParser:
             )
             return None, parsed
         if isinstance(markup_node, ast.Name):
-            return self._resolve_name_markup(markup_node.id, lineno, filepath, state, active_constants)
+            return self._resolve_name_markup(
+                markup_node.id, lineno, filepath, state, active_constants, _helper_depth=_helper_depth
+            )
         if isinstance(markup_node, ast.Attribute):
             attr_name = markup_node.attr
             full_name = extract_receiver_name(markup_node) or attr_name
             if full_name in state.local_body_nodes:
-                return self._resolve_name_markup(full_name, lineno, filepath, state, active_constants)
+                return self._resolve_name_markup(
+                    full_name, lineno, filepath, state, active_constants, _helper_depth=_helper_depth
+                )
             parts = full_name.split(".")
             candidates = [full_name]
             if len(parts) > 2:
@@ -374,7 +588,9 @@ class DispatchParser:
                     return cand, None
             return attr_name, None
         if isinstance(markup_node, ast.Call):
-            return self._resolve_call_markup(markup_node, lineno, filepath, state, active_constants)
+            return self._resolve_call_markup(
+                markup_node, lineno, filepath, state, active_constants, _helper_depth=_helper_depth
+            )
         return None, None
 
     def find_message_dispatch(
@@ -392,7 +608,7 @@ class DispatchParser:
         state = self._collect_dispatch_body_state(body, active_constants)
 
         fallback_toast: Optional[str] = None
-        dispatches: list[tuple[str, Optional[str], Optional[Keyboard], bool]] = []
+        dispatches: list[tuple[str, Optional[str], Optional[Keyboard], bool, int]] = []
         helper_calls: list[ast.Call] = []
 
         for stmt in body:
@@ -414,6 +630,8 @@ class DispatchParser:
                 call_pos_text = ""
                 call_kb_name: Optional[str] = None
                 call_inline_kb: Optional[Keyboard] = None
+                call_markup_var: Optional[str] = None
+                call_lineno = getattr(subnode, "lineno", 0)
 
                 for kw in subnode.keywords:
                     if kw.arg in ("text", "caption") and not call_kw_text:
@@ -421,7 +639,9 @@ class DispatchParser:
                         if isinstance(val, str) and val:
                             call_kw_text = val
                     elif kw.arg == "reply_markup":
-                        lineno = getattr(kw.value, "lineno", getattr(subnode, "lineno", 0))
+                        if isinstance(kw.value, ast.Name):
+                            call_markup_var = kw.value.id
+                        lineno = getattr(kw.value, "lineno", call_lineno)
                         cand_kb_name, cand_inline_kb = self._resolve_reply_markup_kw(
                             kw.value, lineno, filepath, state, active_constants
                         )
@@ -441,21 +661,36 @@ class DispatchParser:
                         ):
                             call_pos_text = val
                             break
+                        if isinstance(arg, ast.Name) and arg.id in state.tuple_call_bindings and not call_markup_var:
+                            t_call, t_idx = state.tuple_call_bindings[arg.id]
+                            if t_idx == 0:
+                                h_text, _, _ = self._resolve_render_helper_call(
+                                    t_call, 0, call_lineno, filepath, state, active_constants
+                                )
+                                if h_text:
+                                    call_pos_text = h_text
+                                    break
 
                 call_text = call_kw_text or call_pos_text
+                if not call_text and call_markup_var and call_markup_var in state.helper_tuple_texts:
+                    call_text = state.helper_tuple_texts[call_markup_var]
                 if is_toast and not (call_kb_name or call_inline_kb):
                     if call_text and not fallback_toast:
                         fallback_toast = call_text
                     continue
-                dispatches.append((call_text, call_kb_name, call_inline_kb, is_markup_only))
+                dispatches.append((call_text, call_kb_name, call_inline_kb, is_markup_only, call_lineno))
 
         last_preceding_text = ""
-        for call_text, call_kb_name, call_inline_kb, is_markup_only in dispatches:
+        kb_branches: list[tuple[str, Optional[str], Optional[Keyboard], int]] = []
+        for call_text, call_kb_name, call_inline_kb, is_markup_only, call_lineno in dispatches:
             if call_kb_name is not None or call_inline_kb is not None:
                 chosen_text = call_text or (last_preceding_text if is_markup_only else "")
-                return chosen_text, call_kb_name, call_inline_kb
-            if call_text and not last_preceding_text:
+                kb_branches.append((chosen_text, call_kb_name, call_inline_kb, call_lineno))
+            elif call_text and not last_preceding_text:
                 last_preceding_text = call_text
+
+        if kb_branches:
+            return self._merge_keyboard_branches(kb_branches, filepath, default_text=last_preceding_text)
 
         if _depth == 0 and helper_calls:
             for h_call in helper_calls:
@@ -490,16 +725,16 @@ class DispatchParser:
                             outer_text = val
                             break
                 if outer_kb_name is not None or outer_inline_kb is not None:
-                    first_text = next((t for t, _, _, _ in dispatches if t), "")
+                    first_text = next((t for t, _, _, _, _ in dispatches if t), "")
                     return outer_text or first_text, outer_kb_name, outer_inline_kb
                 sub_text, sub_kb_ref, sub_inline_kb = self.find_message_dispatch(
                     fn_node.body, fn_path, _depth=1
                 )
                 if sub_kb_ref is not None or sub_inline_kb is not None:
-                    first_text = next((t for t, _, _, _ in dispatches if t), "")
+                    first_text = next((t for t, _, _, _, _ in dispatches if t), "")
                     return sub_text or outer_text or first_text, sub_kb_ref, sub_inline_kb
 
-        for call_text, _kb_name, _inline_kb, _is_markup_only in dispatches:
+        for call_text, _kb_name, _inline_kb, _is_markup_only, _lineno in dispatches:
             if call_text:
                 return call_text, None, None
 
