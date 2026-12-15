@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 import re
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -436,8 +437,14 @@ class GraphAnalyzer:
 
         root_keyboards = self._collect_root_keyboard_names()
         explicit_back_nodes: Set[str] = set()
+        mapped_nodes = dict(self.nodes)
         for node_id, node in self.nodes.items():
-            if self._resolve_node_edges(node_id, node, root_keyboards):
+            if node.keyboard is None:
+                continue
+            # Dead-end flags belong to this map, not the parser or earlier builds.
+            rows = [[replace(btn, dead_end=False) for btn in row] for row in node.keyboard.rows]
+            mapped_nodes[node_id] = replace(node, keyboard=replace(node.keyboard, rows=rows))
+            if self._resolve_node_edges(node_id, mapped_nodes[node_id], root_keyboards):
                 explicit_back_nodes.add(node_id)
 
         self._connect_hub_returns()
@@ -464,9 +471,9 @@ class GraphAnalyzer:
             )
         )
 
-        stats = compute_map_stats(self.nodes, self.edges, self.issues)
+        stats = compute_map_stats(mapped_nodes, self.edges, self.issues)
         return BotMap(
-            nodes=dict(self.nodes),
+            nodes=mapped_nodes,
             edges=list(self.edges),
             issues=list(self.issues),
             stats=stats,

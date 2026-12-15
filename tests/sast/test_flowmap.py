@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 
+import pytest
 
 from tg_flowmap.cli import run_analysis
 from tg_flowmap.core.models import Button, Keyboard, MessageNode
@@ -112,6 +114,47 @@ def test_analyzer_detects_dead_ends_and_broken_emojis():
         assert len(len_issues) >= 1
     finally:
         temp_path.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(
+    ("keyboard_type", "callback", "target_id"),
+    [("inline", "next", "cb:next"), ("reply", None, "txt:Next")],
+)
+def test_rebuild_map_recomputes_dead_ends(
+    tmp_path: Path, keyboard_type: str, callback: str | None, target_id: str
+) -> None:
+    button = Button(text="Next", callback_data=callback)
+    keyboard = Keyboard(name="menu", rows=[[button]], keyboard_type=keyboard_type)
+    nodes = {"cmd:/start": MessageNode(id="cmd:/start", title="Start", keyboard=keyboard)}
+    analyzer = GraphAnalyzer(nodes, {"menu": keyboard})
+    first = analyzer.build_map()
+    assert first.stats["dead_ends"] == 1
+
+    nodes[target_id] = MessageNode(id=target_id, title="Next")
+    rebuilt = analyzer.build_map()
+    assert [(edge.to_node_id, edge.status) for edge in rebuilt.edges] == [(target_id, "ok")]
+    assert rebuilt.stats["dead_ends"] == 0
+    assert "dead_end" not in rebuilt.to_dict()["nodes"]["cmd:/start"]["keyboard"]["rows"][0][0]
+    assert first.to_dict()["nodes"]["cmd:/start"]["keyboard"]["rows"][0][0]["dead_end"] is True
+    assert button.dead_end is False
+
+    html = tmp_path / "map.html"
+    HtmlVisualizer(rebuilt).render(html)
+    data, _ = json.JSONDecoder().raw_decode(html.read_text(encoding="utf-8").split("const rawData = ", 1)[1])
+    assert "dead_end" not in data["nodes"]["cmd:/start"]["keyboard"]["rows"][0][0]
+
+
+def test_analyzer_ignores_dead_end_marker_from_an_earlier_map() -> None:
+    button = Button(text="Next", callback_data="next", dead_end=True)
+    keyboard = Keyboard(name="menu", rows=[[button]])
+    nodes = {
+        "cmd:/start": MessageNode(id="cmd:/start", title="Start", keyboard=keyboard),
+        "cb:next": MessageNode(id="cb:next", title="Next"),
+    }
+    result = GraphAnalyzer(nodes, {}).build_map()
+    assert result.edges[0].status == "ok"
+    assert "dead_end" not in result.to_dict()["nodes"]["cmd:/start"]["keyboard"]["rows"][0][0]
+    assert button.dead_end is True
 
 
 def test_visualizer_renders_valid_html():
