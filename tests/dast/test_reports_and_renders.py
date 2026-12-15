@@ -389,7 +389,8 @@ def test_manual_answer_masked_in_reports(cfg, state, tmp_path):
 
     report = build_report_md(cfg, state, BOT)
     assert secret not in report
-    assert mask_secret(secret) in report or "скрыто" in report
+    assert "[скрыто]" in report
+    assert mask_secret(secret) not in report
     graph = build_graph(state, BOT)
     graph_str = str(graph)
     assert secret not in graph_str

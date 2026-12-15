@@ -6,6 +6,17 @@ from tg_flowmap.dast.storage.db import Database, utcnow
 from tg_flowmap.dast.tl_serial import clean
 
 
+def _route_path_json(path: list[dict]) -> str:
+    # Old routes can be extended in memory. Do not copy their secrets to new rows.
+    redacted = [
+        {key: value for key, value in step.items() if key != "text"}
+        if step.get("step_type") == "text"
+        else step
+        for step in path
+    ]
+    return json.dumps(redacted, ensure_ascii=False)
+
+
 class NavigationRepository:
     """Repository for graph edges, routes, frontier queue, progress, metrics, timeline, and errors."""
 
@@ -120,7 +131,7 @@ class NavigationRepository:
             conn.execute(
                 "INSERT INTO routes(bot, route_id, route_fingerprint, parent_route, "
                 "screen_id, path_json, depth, created_at) VALUES(?,?,?,?,?,?,?,?)",
-                (bot, route_id, route_fp, parent_route, screen_id, json.dumps(path, ensure_ascii=False), depth, utcnow()),
+                (bot, route_id, route_fp, parent_route, screen_id, _route_path_json(path), depth, utcnow()),
             )
             return route_id, True
 
@@ -148,7 +159,7 @@ class NavigationRepository:
         self._db.exec(
             "INSERT INTO frontier(bot, route_id, screen_id, path_json, depth, status, "
             "created_at) VALUES(?,?,?,?,?,'pending',?)",
-            (bot, route_id, screen_id, json.dumps(path, ensure_ascii=False), depth, utcnow()),
+            (bot, route_id, screen_id, _route_path_json(path), depth, utcnow()),
         )
 
     def pop_frontier(self, bot: str) -> dict | None:

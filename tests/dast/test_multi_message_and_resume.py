@@ -1,4 +1,4 @@
-"""Tests for multi-route convergence, crash resume, multi-message flows, and manual answer replay."""
+"""Tests for multi-route convergence, crash resume, multi-message flows, and manual answer privacy."""
 
 from __future__ import annotations
 
@@ -136,7 +136,7 @@ def test_extra_message_event_type_preserved(cfg, state, tmp_path):
     assert ev2["event_type"] == "edit"
 
 
-def test_manual_answer_not_repeated_and_replay_text_step(cfg, state, tmp_path):
+def test_manual_answer_not_replayed_or_recorded_in_route(cfg, state, tmp_path):
     menu = FakeMessage(1, "Main menu", reply_markup=inline_markup([[("Ask code", b"ask")]]))
     input_screen = FakeMessage(1, "Введите код:", reply_markup=None)
     result_screen = FakeMessage(2, "Verified menu", reply_markup=inline_markup([[("Deep", b"deep"), ("More", b"more")]]))
@@ -157,15 +157,29 @@ def test_manual_answer_not_repeated_and_replay_text_step(cfg, state, tmp_path):
         status = asyncio.run(crawler.run())
     finally:
         writer.close()
-    assert status == "done"
+    assert status == "paused"
 
     sent = getattr(nav, "sent_texts", []).count("12345")
-    assert 2 <= sent <= 4
-    assert b"more" in nav.presses and b"deep" in nav.presses
+    assert sent == 1
     verified = [s for s in state.screens_all(BOT) if s["text_norm"].startswith("verified menu")][0]
     route = [r for r in state.routes_all(BOT) if r["screen_id"] == verified["screen_id"]][0]
     text_steps = [st for st in route["path"] if st.get("step_type") == "text"]
-    assert text_steps and text_steps[0]["text"] == "12345"
+    assert text_steps and text_steps[0]["action"] == "manual answer: [скрыто]"
+    assert all("text" not in step for step in text_steps)
+
+    # Legacy rows can still exist, but nothing should be sent while replaying them.
+    legacy_path = [
+        dict(step, text="12345") if step.get("step_type") == "text" else step
+        for step in route["path"]
+    ]
+    before = (nav.starts, list(nav.sent_texts), list(nav.presses))
+    assert not asyncio.run(crawler.recovery.replay_path(verified["screen_id"], legacy_path, route["route_id"]))
+    assert (nav.starts, nav.sent_texts, nav.presses) == before
+
+    # Legacy parent steps are also redacted when copied to any newly written rows.
+    route_id, _ = state.upsert_route(BOT, "copy-route", "copy-fp", route["route_id"], verified["screen_id"], legacy_path, 3)
+    saved = next(row["path"] for row in state.routes_all(BOT) if row["route_id"] == route_id)
+    assert saved == route["path"]
 
 
 def test_start_multi_message_banner_then_menu_explored(cfg, state, tmp_path):

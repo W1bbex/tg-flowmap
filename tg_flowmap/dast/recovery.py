@@ -8,7 +8,7 @@ import logging
 from typing import Any
 
 from .crawler_context import CrawlerContext
-from .crawler_helpers import AbortScan, _outcome_event_type, mask_secret, select_nav_index
+from .crawler_helpers import AbortScan, _outcome_event_type, select_nav_index
 from .fingerprint import entry_context_of, match_button_instance
 from .observer import ScreenObserver
 
@@ -268,6 +268,9 @@ class RecoveryService:
     ) -> bool:
         """Возврат через /start + повтор пути с использованием актуальных button instances."""
         ctx = self.ctx
+        if any(step.get("step_type") == "text" for step in path):
+            # Manual input is never automatically replayed, including legacy paths.
+            return False
         await asyncio.to_thread(self._increment_restarts_checked)
         action_id = await ctx.logger.start_action(
             ctx.bot, "replay", {"target": target_screen_id, "steps": len(path)}
@@ -333,12 +336,6 @@ class RecoveryService:
                 await ctx.logger.finish_action(action_id, ctx.bot, "error", error=f"{type(exc).__name__}: {exc}")
             raise
 
-    def _record_replay_text_bump(self) -> None:
-        ctx = self.ctx
-        ctx.bump_action()
-        ctx.metrics.text_answers_sent += 1
-        ctx.state.metric_incr(ctx.bot, "text_answers_sent", 1)
-
     def _prepare_replay_step_button(self, step: dict):
         ctx = self.ctx
         cur_instances = (
@@ -370,33 +367,7 @@ class RecoveryService:
         ctx = self.ctx
         expected_screen = step["screen_id"]
         if step.get("step_type") == "text":
-            await ctx.ensure_action_budget_async()
-            outcome = await ctx.navigator.send_text(step.get("text") or "", why="replay")
-            await asyncio.to_thread(self._record_replay_text_bump)
-            if outcome.message is None:
-                await self.mark_stale(route_id, action_id, f"шаг {index}: нет ответа на текст")
-                return False
-            step_ctx = entry_context_of(
-                ctx.current_screen_id,
-                step.get("action_id") or step.get("button_fp"),
-                step.get("action"),
-            )
-            nav_res = await self._observer.observe_outcome_messages(
-                outcome, depth=index + 1, context_key=step_ctx
-            )
-            if nav_res is None:
-                await self.mark_stale(route_id, action_id, f"шаг {index}: нет валидного ответа на текст")
-                return False
-            nav_msg, ref, rowid = nav_res
-            if ref.screen_id != expected_screen:
-                await self.mark_stale(
-                    route_id,
-                    action_id,
-                    f"шаг {index}: несовпадение экрана после текста ({ref.screen_id} != {expected_screen})",
-                )
-                return False
-            ctx.set_position(ref.screen_id, nav_msg, rowid)
-            return True
+            return False
 
         btn, err_reason = await asyncio.to_thread(self._prepare_replay_step_button, step)
         if btn is None:
@@ -496,7 +467,7 @@ class RecoveryService:
         if getattr(outcome, "delivered", False) or outcome.message is not None:
             await asyncio.to_thread(ctx.state.progress_set, ctx.bot, once_key, "1")
         if outcome.message is not None:
-            masked = f"manual answer: {mask_secret(answer)}"
+            masked = "manual answer: [скрыто]"
             msgs = [(_outcome_event_type(outcome.kind), outcome.message)]
             for kind, m in (getattr(outcome, "extra_messages", None) or []):
                 msgs.append((_outcome_event_type(kind), m))
@@ -505,7 +476,7 @@ class RecoveryService:
             for i, (et, m) in enumerate(msgs):
                 is_nav = i == nav_idx
                 entry = masked if is_nav else f"{masked} (+{i})"
-                extra = {"step_type": "text", "text": answer} if is_nav else None
+                extra = {"step_type": "text"} if is_nav else None
                 ref, _created, rowid = await self._observer.observe(
                     m,
                     et,
