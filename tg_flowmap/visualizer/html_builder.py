@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from pathlib import Path
 
 from tg_flowmap.core.fs_utils import atomic_write_text
@@ -44,7 +45,6 @@ class HtmlVisualizer:
             .replace("&", "\\u0026")
         )
 
-        # Inject styles and scripts into the template first, then inject serialized data JSON
         coverage = [
             issue for issue in self.bot_map.issues
             if issue.issue_type in {"syntax_error", "directory_error", "no_sources", "incomplete_coverage"}
@@ -59,9 +59,14 @@ class HtmlVisualizer:
                 '<details class="coverage-notice"><summary>Карта неполная. Ошибок покрытия: '
                 f'{len(coverage)}</summary><ul>{items}</ul></details>'
             )
-        html_output = html_template.replace("__COVERAGE_NOTICE__", notice)
-        html_output = html_output.replace("/* __STYLES__ */", css_content)
-        html_output = html_output.replace("/* __SCRIPTS__ */", js_content)
-        html_output = html_output.replace("__DATA_JSON__", data_json)
+        replacements = {
+            "__COVERAGE_NOTICE__": notice,
+            "/* __STYLES__ */": css_content,
+            "/* __SCRIPTS__ */": js_content,
+            "__DATA_JSON__": data_json,
+        }
+        # Replace only tokens in the original template; injected text may contain them literally.
+        markers = re.compile("|".join(map(re.escape, replacements)))
+        html_output = markers.sub(lambda match: replacements[match[0]], html_template)
 
         atomic_write_text(output_path, html_output)
