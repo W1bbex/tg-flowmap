@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from textwrap import indent
+
+import pytest
 
 from tg_flowmap.cli import run_analysis
 from tg_flowmap.sast.analyzer import GraphAnalyzer
@@ -676,6 +679,61 @@ async def setup(bot):
     cp = CommandParser(cp_state)
     cp.extract_set_my_commands(cmd_tree, tmp_path / "cmds.py")
     assert cp_state.registered_menu_commands == {"start"}
+
+
+@pytest.mark.parametrize(
+    ("branches", "registration", "partial", "definite"),
+    [
+        (
+            'if flag:\n    handlers = [CommandHandler("a", show)]\nelse:\n    handlers = [CommandHandler("b", show)]',
+            "app.add_handlers(handlers)", {"a", "b"}, set(),
+        ),
+        (
+            'if flag:\n    handlers = [CommandHandler("a", show)]',
+            "app.add_handlers(handlers)", {"base", "a"}, set(),
+        ),
+        (
+            'if flag:\n    pass\nelse:\n    handlers = (CommandHandler("b", show),)',
+            "app.add_handlers(handlers)", {"base", "b"}, set(),
+        ),
+        (
+            'if flag:\n    handlers.append(CommandHandler("a", show))\nelse:\n    handlers.extend([CommandHandler("b", show)])',
+            "app.add_handlers(handlers)", {"a", "b"}, {"base"},
+        ),
+        (
+            'if flag:\n    handlers = [CommandHandler("a", show)]',
+            'handlers.append(CommandHandler("extra", show))\napp.add_handlers(handlers)', {"base", "a"}, {"extra"},
+        ),
+        (
+            'if flag:\n    handlers = [CommandHandler("a", show)]',
+            'handlers.extend([CommandHandler("extra", show)])\napp.add_handlers(handlers)', {"base", "a"}, {"extra"},
+        ),
+        (
+            'if flag:\n    handlers = [CommandHandler("a", show)]',
+            "for handler in handlers:\n    app.add_handler(handler)", {"base", "a"}, set(),
+        ),
+    ],
+    ids=["replace-both", "replace-if", "replace-else", "extend-both", "append", "extend", "loop"],
+)
+def test_ptb_handler_list_branch_values(
+    tmp_path: Path, branches: str, registration: str, partial: set[str], definite: set[str]
+) -> None:
+    bot = tmp_path / "bot.py"
+    bot.write_text(
+        "from telegram.ext import CommandHandler\n"
+        "def setup(app, flag):\n"
+        '    handlers = [CommandHandler("base", show)]\n'
+        f"{indent(branches, '    ')}\n"
+        f"{indent(registration, '    ')}\n",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot)
+    assert set(parser.nodes) == {f"cmd:/{name}" for name in partial | definite}
+    assert {key for key, node in parser.nodes.items() if node.has_partial_filter} == {
+        f"cmd:/{name}" for name in partial
+    }
+    assert parser.unparsed_registrations == []
 
 
 def test_ptb_regex_flags_anchors_loop_owner_class_and_conditional_handlers(tmp_path: Path):

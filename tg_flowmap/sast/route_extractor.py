@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from copy import copy
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -47,6 +48,12 @@ def _attr_chain(node: ast.AST) -> list[str]:
         parts.append(cur.id.lower())
     parts.reverse()
     return parts
+
+
+def _binding_elements(value: ast.AST | None) -> list[ast.expr]:
+    if isinstance(value, (ast.List, ast.Tuple)):
+        return value.elts
+    return [value] if isinstance(value, ast.expr) else []
 
 
 def _collect_block_bindings(stmts: list[ast.stmt]) -> dict[str, ast.AST]:
@@ -448,7 +455,6 @@ class RouteExtractor:
             else:
                 body_guards = guards
 
-            before_bindings = dict(scope_bindings)
             b1: dict[str, ast.AST] = (
                 dict(scope_bindings)
                 if body_impossible
@@ -473,33 +479,35 @@ class RouteExtractor:
                 handler_id=handler_id,
                 owner_class=owner_class,
             )
-            all_keys = set(b1.keys()) | set(b2.keys())
-            for bk in all_keys:
-                prev_b = before_bindings.get(bk)
-                v1 = b1.get(bk)
-                v2 = b2.get(bk)
-                changed1 = v1 is not None and v1 is not prev_b
-                changed2 = v2 is not None and v2 is not prev_b
-                if changed1 and changed2:
-                    merged_elts: list[ast.expr] = []
-                    base_elts: list[ast.expr] = list(prev_b.elts) if isinstance(prev_b, (ast.List, ast.Tuple)) else []
-                    for src_v in (v1, v2):
-                        if isinstance(src_v, (ast.List, ast.Tuple)):
-                            cand_elts = list(src_v.elts)
-                            if base_elts and len(cand_elts) >= len(base_elts) and cand_elts[: len(base_elts)] == base_elts:
-                                cand_elts = cand_elts[len(base_elts) :]
-                            for elt in cand_elts:
-                                if elt not in merged_elts:
-                                    merged_elts.append(elt)
-                        elif isinstance(src_v, ast.expr) and src_v not in merged_elts:
-                            merged_elts.append(src_v)
-                    combined_list = ast.List(elts=[*base_elts, *merged_elts], ctx=ast.Load())
-                    setattr(combined_list, "_tg_conditional", True)
-                    scope_bindings[bk] = combined_list
-                elif changed1 and v1 is not None:
-                    scope_bindings[bk] = v1
-                elif changed2 and v2 is not None:
-                    scope_bindings[bk] = v2
+            if body_impossible:
+                scope_bindings.update(b2)
+                return
+
+            for name in b1.keys() | b2.keys():
+                left, right = b1.get(name), b2.get(name)
+                if left is right:
+                    continue
+                previous = scope_bindings.get(name)
+                values = (self._resolve_scope_expr(left, b1), self._resolve_scope_expr(right, b2))
+                has_sequence = any(isinstance(v, (ast.List, ast.Tuple)) for v in values)
+                if not has_sequence and (left is previous or right is previous):
+                    # Preserve existing single-assignment behavior for scalar bindings.
+                    changed = right if left is previous else left
+                    if changed is not None:
+                        scope_bindings[name] = changed
+                    continue
+
+                # Inherited entries are already present on the paths where they survived.
+                # Mark individual alternatives so append/extend and loops retain certainty.
+                first, second = (_binding_elements(value) for value in values)
+                common = set(first).intersection(second)
+                elements: list[ast.expr] = []
+                for item in dict.fromkeys([*first, *second]):
+                    if item not in common:
+                        item = copy(item)
+                        setattr(item, "_tg_conditional", True)
+                    elements.append(item)
+                scope_bindings[name] = ast.List(elts=elements, ctx=ast.Load())
             return
 
         if isinstance(node, ast.Try):
@@ -1150,36 +1158,34 @@ class RouteExtractor:
         expr: ast.AST,
         scope_bindings: dict[str, ast.AST],
         visited: Optional[set[str]] = None,
-    ) -> tuple[list[ast.Call], bool, bool]:
+        *,
+        conditional: bool = False,
+    ) -> tuple[list[tuple[ast.Call, bool]], bool]:
+        """Return each registration with its own conditional flag, plus unresolved status."""
         seen = set() if visited is None else set(visited)
-        is_cond = bool(getattr(expr, "_tg_conditional", False))
+        conditional = conditional or bool(getattr(expr, "_tg_conditional", False))
         if isinstance(expr, ast.Name):
             if expr.id in seen or expr.id not in scope_bindings:
-                return [], True, False
+                return [], True
             seen.add(expr.id)
-            calls, unresolved, sub_cond = self._expand_ptb_expr_detailed(scope_bindings[expr.id], scope_bindings, seen)
-            return calls, unresolved, (is_cond or sub_cond)
-        if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
-            out: list[ast.Call] = []
-            unresolved = False
-            for elt in expr.elts:
-                sub_calls, sub_unres, sub_cond = self._expand_ptb_expr_detailed(elt, scope_bindings, seen)
-                out.extend(sub_calls)
-                unresolved = unresolved or sub_unres
-                is_cond = is_cond or sub_cond
-            return out, unresolved, is_cond
-        if isinstance(expr, ast.Dict):
-            out = []
-            unresolved = any(k is None for k in expr.keys)
-            for val in expr.values:
-                sub_calls, sub_unres, sub_cond = self._expand_ptb_expr_detailed(val, scope_bindings, seen)
-                out.extend(sub_calls)
-                unresolved = unresolved or sub_unres
-                is_cond = is_cond or sub_cond
-            return out, unresolved, is_cond
+            return self._expand_ptb_expr_detailed(scope_bindings[expr.id], scope_bindings, seen, conditional=conditional)
         if isinstance(expr, ast.Call):
-            return [expr], False, is_cond
-        return [], True, is_cond
+            return [(expr, conditional)], False
+        if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+            entries = expr.elts
+            unresolved = False
+        elif isinstance(expr, ast.Dict):
+            entries = expr.values
+            unresolved = any(k is None for k in expr.keys)
+        else:
+            return [], True
+
+        out: list[tuple[ast.Call, bool]] = []
+        for entry in entries:
+            calls, sub_unresolved = self._expand_ptb_expr_detailed(entry, scope_bindings, seen, conditional=conditional)
+            out.extend(calls)
+            unresolved = unresolved or sub_unresolved
+        return out, unresolved
 
     def _expand_ptb_expr(
         self,
@@ -1187,8 +1193,8 @@ class RouteExtractor:
         scope_bindings: dict[str, ast.AST],
         visited: Optional[set[str]] = None,
     ) -> list[ast.Call]:
-        calls, _, _ = self._expand_ptb_expr_detailed(expr, scope_bindings, visited)
-        return calls
+        calls, _ = self._expand_ptb_expr_detailed(expr, scope_bindings, visited)
+        return [call for call, _ in calls]
 
     @staticmethod
     def _resolve_scope_expr(
@@ -1347,13 +1353,13 @@ class RouteExtractor:
                 if branch_expr is None:
                     continue
                 any_branch = True
-                sub_calls, has_unresolved, branch_cond = self._expand_ptb_expr_detailed(branch_expr, scope_bindings)
+                sub_calls, has_unresolved = self._expand_ptb_expr_detailed(branch_expr, scope_bindings)
                 if has_unresolved:
                     any_unresolved = True
                     self.state.unparsed_registrations.append(
                         (filepath, getattr(branch_expr, "lineno", getattr(call, "lineno", 0)), "ConversationHandler")
                     )
-                for sub_call in sub_calls:
+                for sub_call, branch_cond in sub_calls:
                     sub_res = self._parse_ptb_handler_call(
                         sub_call, filepath, scope_bindings, in_debug_guard, owner_class=owner_class, is_conditional=(is_conditional or branch_cond)
                     )
@@ -1439,14 +1445,14 @@ class RouteExtractor:
         )
         if target_expr is None:
             return False
-        calls, has_unresolved, is_cond = self._expand_ptb_expr_detailed(target_expr, scope_bindings)
+        calls, has_unresolved = self._expand_ptb_expr_detailed(target_expr, scope_bindings)
         has_tg_framework = bool(self.state.file_frameworks.get(str(filepath)))
         if not calls:
             return has_tg_framework and not has_unresolved
         if has_unresolved and has_tg_framework:
             self.state.unparsed_registrations.append((filepath, getattr(node, "lineno", 0), node.func.attr))
         handled = 0
-        for sub_call in calls:
+        for sub_call, is_cond in calls:
             sub_res = self._parse_ptb_handler_call(
                 sub_call, filepath, scope_bindings, in_debug_guard, owner_class=owner_class, is_conditional=is_cond
             )
