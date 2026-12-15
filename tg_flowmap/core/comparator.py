@@ -3,52 +3,69 @@ from __future__ import annotations
 from contextlib import contextmanager
 import os
 from pathlib import Path
-import threading
 import time
 from typing import Any, Dict, Iterator
 
-from tg_flowmap.core.fs_utils import atomic_write_text
+from tg_flowmap.core.fs_utils import atomic_write_bytes, atomic_write_text
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
-
-
-_EXPORT_THREAD_LOCK = threading.Lock()
 
 
 @contextmanager
 def _export_pair_lock(output_dir: Path, timeout: float = 5.0) -> Iterator[None]:
     lock_path = output_dir / ".compare_export.lock"
-    acquired_file = False
     deadline = time.monotonic() + timeout
-    with _EXPORT_THREAD_LOCK:
-        while True:
-            try:
-                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                try:
-                    os.write(fd, str(os.getpid()).encode("ascii"))
-                finally:
-                    os.close(fd)
-                acquired_file = True
-                break
-            except FileExistsError:
-                try:
-                    if time.time() - lock_path.stat().st_mtime > 30.0:
-                        lock_path.unlink(missing_ok=True)
-                        continue
-                except OSError:
-                    pass
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(0.01)
-            except OSError:
-                break
+    while True:
         try:
-            yield
-        finally:
-            if acquired_file:
-                try:
-                    lock_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"Timed out acquiring export lock {lock_path}. "
+                    "If a previous process crashed, remove the lock only after confirming no exporter is active."
+                ) from exc
+            time.sleep(min(0.01, remaining))
+    try:
+        os.close(fd)
+        yield
+    finally:
+        lock_path.unlink(missing_ok=True)
+
+
+def _read_export_file(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _publish_export_pair(comparison: Path, comp_text: str, prompt: Path, prompt_text: str) -> None:
+    marker = comparison.parent / "comparison-export.incomplete"
+    marked_before = marker.exists()
+    previous = {path: _read_export_file(path) for path in (comparison, prompt)}
+
+    atomic_write_bytes(marker, b"Export in progress or incomplete. Do not use the report pair until this file is gone.\n")
+    try:
+        atomic_write_text(comparison, comp_text)
+        atomic_write_text(prompt, prompt_text)
+    except BaseException:
+        try:
+            # A write can be interrupted after replacement but before returning.
+            # Compare actual files, not a flag set after the write returns.
+            for path, prior in previous.items():
+                if _read_export_file(path) == prior:
+                    continue
+                if prior is None:
+                    path.unlink()
+                else:
+                    atomic_write_bytes(path, prior)
+            if not marked_before:
+                marker.unlink()
+        except OSError as rollback_error:
+            raise OSError(f"Export rollback failed; do not use the pair marked by {marker}") from rollback_error
+        raise
+    marker.unlink()
 
 
 def _is_dast_nodes_dict(data: dict[str, Any]) -> bool:
@@ -430,8 +447,7 @@ class BotComparator:
             source_warnings=self._source_warnings(),
         )
         with _export_pair_lock(output_dir):
-            atomic_write_text(comparison_path, comp_text)
-            atomic_write_text(prompt_path, prompt_text)
+            _publish_export_pair(comparison_path, comp_text, prompt_path, prompt_text)
 
         return {
             "comparison": comparison_path,

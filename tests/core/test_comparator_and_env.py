@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from tg_flowmap.core import comparator
+
 from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
@@ -352,3 +356,87 @@ def test_comparator_marks_identical_bot_names_with_side_labels(tmp_path: Path):
     assert "Мой бот (bot.py [A]) и Бот конкурента (bot.py [B])" in prompt_md
 
 
+
+
+def test_export_does_not_write_when_pair_lock_is_busy(tmp_path, monkeypatch):
+    prior = tmp_path / "comparison.md"
+    prior.write_bytes(b"old comparison")
+    lock_path = tmp_path / ".compare_export.lock"
+    lock_path.write_bytes(b"other publisher")
+    lock = comparator._export_pair_lock
+    monkeypatch.setattr(comparator, "_export_pair_lock", lambda path: lock(path, timeout=0))
+    with pytest.raises(TimeoutError, match="export lock"):
+        BotComparator("A", {}, "B", {}).export(tmp_path)
+    assert prior.read_bytes() == b"old comparison"
+    assert lock_path.read_bytes() == b"other publisher"
+    assert not (tmp_path / "llm_prompt.md").exists()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_export_restores_previous_output_if_prompt_write_fails(tmp_path, monkeypatch, existing):
+    comparison = tmp_path / "comparison.md"
+    prompt = tmp_path / "llm_prompt.md"
+    if existing:
+        comparison.write_bytes(b"previous comparison")
+        prompt.write_bytes(b"previous prompt")
+    orig = comparator.atomic_write_text
+
+    def fail_prompt(path, content):
+        if path == prompt:
+            raise OSError("prompt unavailable")
+        return orig(path, content)
+
+    monkeypatch.setattr(comparator, "atomic_write_text", fail_prompt)
+    with pytest.raises(OSError, match="prompt unavailable"):
+        BotComparator("A", {}, "B", {}).export(tmp_path)
+    if existing:
+        assert comparison.read_bytes() == b"previous comparison"
+        assert prompt.read_bytes() == b"previous prompt"
+    else:
+        assert not comparison.exists()
+        assert not prompt.exists()
+    assert not (tmp_path / ".compare_export.lock").exists()
+
+
+def test_export_flags_incomplete_pair_if_rollback_fails(tmp_path, monkeypatch):
+    (tmp_path / "comparison.md").write_bytes(b"previous comparison")
+    (tmp_path / "llm_prompt.md").write_bytes(b"previous prompt")
+    orig_text = comparator.atomic_write_text
+    orig_bytes = comparator.atomic_write_bytes
+
+    def fail_prompt(path, content):
+        if path.name == "llm_prompt.md":
+            raise OSError("prompt unavailable")
+        return orig_text(path, content)
+
+    def fail_restore(path, content):
+        if path.name == "comparison.md":
+            raise OSError("comparison rollback unavailable")
+        return orig_bytes(path, content)
+
+    monkeypatch.setattr(comparator, "atomic_write_text", fail_prompt)
+    monkeypatch.setattr(comparator, "atomic_write_bytes", fail_restore)
+    with pytest.raises(OSError, match="rollback failed"):
+        BotComparator("A", {}, "B", {}).export(tmp_path)
+    assert (tmp_path / "comparison-export.incomplete").exists()
+    assert not (tmp_path / ".compare_export.lock").exists()
+
+
+@pytest.mark.parametrize("filename", ["comparison.md", "llm_prompt.md"])
+def test_export_restores_previous_output_if_interrupted_after_replace(tmp_path, monkeypatch, filename):
+    before = {"comparison.md": b"old comparison", "llm_prompt.md": b"old prompt"}
+    for name, contents in before.items():
+        (tmp_path / name).write_bytes(contents)
+    orig = comparator.atomic_write_text
+
+    def interrupt_after_replace(path, content):
+        orig(path, content)
+        if path.name == filename:
+            assert path.read_bytes() != before[filename]
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(comparator, "atomic_write_text", interrupt_after_replace)
+    with pytest.raises(KeyboardInterrupt):
+        BotComparator("A", {}, "B", {}).export(tmp_path)
+    assert {name: (tmp_path / name).read_bytes() for name in before} == before
+    assert not (tmp_path / "comparison-export.incomplete").exists()
