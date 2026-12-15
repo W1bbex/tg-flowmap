@@ -58,7 +58,7 @@ def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
     target_out_dir = output_dir or get_output_dir()
     with reserved_sast_output_stem(target_path, target_out_dir) as (bot_name, collision_renamed):
         if collision_renamed:
-            info_msg = f"ℹ️ В {target_out_dir} уже есть отчёт другого проекта; имя изменено на '{bot_name}'."
+            info_msg = f"Имя отчёта в {target_out_dir} занято; используем '{bot_name}'."
             if HAS_RICH_UI:
                 console.print(f"[yellow]{info_msg}[/yellow]")
             else:

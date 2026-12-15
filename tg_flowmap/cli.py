@@ -10,6 +10,7 @@ import sys
 import traceback
 from pathlib import Path
 from typing import Iterator
+from uuid import uuid4
 
 from tg_flowmap import __version__
 from tg_flowmap.compare_loader import load_target_data
@@ -75,6 +76,7 @@ def resolve_sast_output_stem(
     out_dir: Path,
     *,
     reserve: bool = False,
+    _owner: str | None = None,
 ) -> tuple[str, bool]:
     """Resolves output artifact stem while avoiding silent cross-project overwrites."""
     resolved_target = str(target_path.resolve())
@@ -99,30 +101,24 @@ def resolve_sast_output_stem(
         lock_file = out_dir / f".{stem}.sast.lock"
         try:
             fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            # Even the same source must acquire a different reservation.
+            return False
+        keep_lock = False
+        try:
             try:
-                os.write(fd, resolved_target.encode("utf-8"))
+                owner = (_owner or uuid4().hex).encode("ascii")
+                if os.write(fd, owner) != len(owner):
+                    raise OSError("Incomplete SAST lock write")
             finally:
                 os.close(fd)
-            data_file = out_dir / f"{stem}_data.json"
-            if not _conflicts(stem):
-                if not data_file.exists():
-                    data_file.write_text(json.dumps({"source_path": resolved_target}), encoding="utf-8")
-                return True
-        except FileExistsError:
-            try:
-                owner = lock_file.read_text(encoding="utf-8", errors="replace").strip()
-                if owner == resolved_target:
-                    return True
-            except OSError:
-                pass
-            return False
-        except OSError:
-            return True
-        try:
-            lock_file.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return False
+            # Recheck after exclusive acquisition: another scan may have
+            # published artifacts since the optimistic check above.
+            keep_lock = not _conflicts(stem)
+            return keep_lock
+        finally:
+            if not keep_lock:
+                lock_file.unlink(missing_ok=True)
 
     if not _conflicts(base_stem) and _try_claim(base_stem):
         return base_stem, False
@@ -146,13 +142,15 @@ def resolve_sast_output_stem(
 @contextmanager
 def reserved_sast_output_stem(target_path: Path, out_dir: Path) -> Iterator[tuple[str, bool]]:
     """Reserves an output stem via lock file and releases the lock on exit."""
-    stem, collision_renamed = resolve_sast_output_stem(target_path, out_dir, reserve=True)
+    owner = uuid4().hex
+    stem, collision_renamed = resolve_sast_output_stem(target_path, out_dir, reserve=True, _owner=owner)
     lock_file = out_dir / f".{stem}.sast.lock"
     try:
         yield stem, collision_renamed
     finally:
         try:
-            lock_file.unlink(missing_ok=True)
+            if lock_file.read_text(encoding="ascii", errors="replace") == owner:
+                lock_file.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -501,7 +499,7 @@ def main() -> None:
         out_dir = Path(getattr(args, "output_dir", "output"))
         with reserved_sast_output_stem(target, out_dir) as (stem, collision_renamed):
             if collision_renamed:
-                print(f"ℹ️ Обнаружен отчёт другого исходника в {out_dir}; артефакты сохранены с префиксом '{stem}'.")
+                print(f"Имя отчёта в {out_dir} занято; используем '{stem}'.")
             exit_code = run_analysis(
                 target_path=target,
                 output_md=out_dir / f"{stem}_report.md",
