@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
@@ -40,6 +41,8 @@ from tg_flowmap.sast.parse_state import (
 
 if TYPE_CHECKING:
     from tg_flowmap.sast.keyboard_store import KeyboardStore
+
+_RegisteredHelper = tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]
 
 _KEYBOARD_VAR_HINTS = ("markup", "keyboard", "buttons", "menu", "kb")
 
@@ -279,15 +282,17 @@ class KeyboardParser:
                     has_list_return = True
         return has_button_expr and has_list_return
 
-    def _lookup_row_helper(
+    def _lookup_registered_helper(
         self,
         call_node: ast.Call,
         filepath: Optional[Path],
-    ) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+        lookup_scoped: Callable[[AstParseState, str, Path | None], _RegisteredHelper | None],
+        module_helpers: Mapping[str, Mapping[str, _RegisteredHelper]],
+    ) -> _RegisteredHelper | None:
         qual_name = extract_receiver_name(call_node.func)
         bare_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "") or ""
         if qual_name:
-            found = get_row_helper_for_file(self.state, qual_name, filepath)
+            found = lookup_scoped(self.state, qual_name, filepath)
             if found is not None:
                 return found
             if "." in qual_name:
@@ -302,48 +307,33 @@ class KeyboardParser:
                 hits = [
                     helper
                     for owner_file in dict.fromkeys(candidate_files)
-                    if (helper := self.state.module_row_helpers.get(owner_file, {}).get(fn_part)) is not None
+                    if (helper := module_helpers.get(owner_file, {}).get(fn_part)) is not None
                 ]
                 if len(hits) == 1:
                     return hits[0]
                 if len(hits) > 1:
                     return None
         if bare_name:
-            return get_row_helper_for_file(self.state, bare_name, filepath)
+            return lookup_scoped(self.state, bare_name, filepath)
         return None
+
+    def _lookup_row_helper(
+        self,
+        call_node: ast.Call,
+        filepath: Optional[Path],
+    ) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+        return self._lookup_registered_helper(
+            call_node, filepath, get_row_helper_for_file, self.state.module_row_helpers
+        )
 
     def _lookup_button_helper(
         self,
         call_node: ast.Call,
         filepath: Optional[Path],
     ) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
-        qual_name = extract_receiver_name(call_node.func)
-        bare_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "") or ""
-        if qual_name:
-            found = get_button_helper_for_file(self.state, qual_name, filepath)
-            if found is not None:
-                return found
-            if "." in qual_name:
-                mod_part, fn_part = qual_name.rsplit(".", 1)
-                target_file = filepath or self.state.current_filepath
-                imports = self.state.file_imports.get(str(target_file), {}) if target_file is not None else {}
-                candidate_files: list[str] = []
-                if mod_part in imports:
-                    candidate_files = _find_module_files(self.state, imports[mod_part])
-                elif "." not in mod_part:
-                    candidate_files = sorted(self.state.stem_to_files.get(mod_part, set()))
-                hits = [
-                    helper
-                    for owner_file in dict.fromkeys(candidate_files)
-                    if (helper := self.state.module_button_helpers.get(owner_file, {}).get(fn_part)) is not None
-                ]
-                if len(hits) == 1:
-                    return hits[0]
-                if len(hits) > 1:
-                    return None
-        if bare_name:
-            return get_button_helper_for_file(self.state, bare_name, filepath)
-        return None
+        return self._lookup_registered_helper(
+            call_node, filepath, get_button_helper_for_file, self.state.module_button_helpers
+        )
 
     def _bind_call_locals(
         self,

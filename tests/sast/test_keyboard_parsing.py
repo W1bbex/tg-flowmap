@@ -620,3 +620,40 @@ async def on_try(call):
     assert ("cmd:/start", "cb:lang:x") in edges
     assert ("cb:lang:x", "cb:nav:back") in edges
     assert [i for i in bmap.issues if i.issue_type == "dangling_handler"] == []
+
+
+def test_registered_keyboard_helper_qualification(tmp_path: Path):
+    import ast
+
+    from tg_flowmap.sast.keyboard_parser import KeyboardParser
+    from tg_flowmap.sast.keyboard_store import KeyboardStore
+    from tg_flowmap.sast.parse_state import AstParseState
+
+    def parse_call(source: str) -> ast.Call:
+        node = ast.parse(source, mode="eval").body
+        assert isinstance(node, ast.Call)
+        return node
+
+    caller = tmp_path / "handlers.py"
+    first = tmp_path / "main" / "helpers.py"
+    second = tmp_path / "other" / "helpers.py"
+    first_definition = ast.parse("def cell(): return 'first'").body[0]
+    second_definition = ast.parse("def cell(): return 'second'").body[0]
+    assert isinstance(first_definition, ast.FunctionDef)
+    assert isinstance(second_definition, ast.FunctionDef)
+    state = AstParseState()
+    state.current_filepath = caller
+    state.file_imports[str(caller)] = {"chosen": "main.helpers", "cell_alias": "main.helpers.cell"}
+    state.stem_to_files["helpers"] = {str(first), str(second)}
+    first_helper = (first_definition, first)
+    for helper_map in (state.module_row_helpers, state.module_button_helpers):
+        helper_map[str(first)] = {"cell": first_helper}
+        helper_map[str(second)] = {"cell": (second_definition, second)}
+        helper_map[str(caller)] = {"cell": (second_definition, caller)}
+
+    parser = KeyboardParser(state, KeyboardStore(state))
+    for lookup in (parser._lookup_row_helper, parser._lookup_button_helper):
+        assert lookup(parse_call("chosen.cell()"), None) == first_helper
+        assert lookup(parse_call("cell_alias()"), caller) == first_helper
+        # A qualified ambiguous reference must not fall back to the local "cell".
+        assert lookup(parse_call("helpers.cell()"), caller) is None
