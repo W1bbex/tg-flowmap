@@ -712,8 +712,12 @@ async def setup(bot):
             'if flag:\n    handlers = [CommandHandler("a", show)]',
             "for handler in handlers:\n    app.add_handler(handler)", {"base", "a"}, set(),
         ),
+        (
+            'if flag:\n    handlers = [CommandHandler("a", show)]\nelse:\n    handlers = [CommandHandler("b", show)]',
+            'handlers.append(CommandHandler("extra", show))\napp.add_handlers(handlers)', {"a", "b"}, {"extra"},
+        ),
     ],
-    ids=["replace-both", "replace-if", "replace-else", "extend-both", "append", "extend", "loop"],
+    ids=["replace-both", "replace-if", "replace-else", "extend-both", "append", "extend", "loop", "replace-both-then-append"],
 )
 def test_ptb_handler_list_branch_values(
     tmp_path: Path, branches: str, registration: str, partial: set[str], definite: set[str]
@@ -865,3 +869,32 @@ def setup(app: Application):
     assert "cmd:/e" in p_clean.nodes
     assert p_clean.unparsed_registrations == []
     assert RoutePattern("callback", "abc", "regex", match_full=True).matches("abc_extra") is False
+
+
+def test_merge_branch_bindings_preserves_inputs_and_marks_conditional_items() -> None:
+    import ast
+
+    from tg_flowmap.sast.route_extractor import _merge_branch_bindings
+
+    kept = ast.Constant(value="kept")
+    old_scalar = ast.Constant(value="old")
+    new_scalar = ast.Constant(value="new")
+    shared = ast.Constant(value="shared")
+    only_left = ast.Constant(value="left")
+    only_right = ast.Constant(value="right")
+
+    base = {"kept": kept, "scalar": old_scalar}
+    b1 = {"kept": kept, "scalar": old_scalar, "items": ast.List(elts=[shared, only_left], ctx=ast.Load())}
+    b2 = {"kept": kept, "scalar": new_scalar, "items": ast.List(elts=[shared, only_right], ctx=ast.Load())}
+    snapshot = (dict(base), dict(b1), dict(b2))
+
+    merged = _merge_branch_bindings(base, b1, b2)
+
+    assert "kept" not in merged
+    assert merged["scalar"] is new_scalar
+    assert isinstance(merged["items"], ast.List)
+    assert [elt.value for elt in merged["items"].elts] == ["shared", "left", "right"]  # type: ignore[attr-defined]
+    assert [getattr(elt, "_tg_conditional", False) for elt in merged["items"].elts] == [False, True, True]
+    assert (base, b1, b2) == snapshot
+    assert not hasattr(only_left, "_tg_conditional")
+    assert not hasattr(only_right, "_tg_conditional")

@@ -56,6 +56,53 @@ def _binding_elements(value: ast.AST | None) -> list[ast.expr]:
     return [value] if isinstance(value, ast.expr) else []
 
 
+def _resolve_scope_expr(
+    expr: Optional[ast.AST],
+    scope_bindings: dict[str, ast.AST],
+) -> Optional[ast.AST]:
+    cur = expr
+    seen: set[str] = set()
+    while isinstance(cur, ast.Name) and cur.id in scope_bindings and cur.id not in seen:
+        seen.add(cur.id)
+        cur = scope_bindings[cur.id]
+    return cur
+
+
+def _merge_branch_bindings(
+    base: dict[str, ast.AST],
+    b1: dict[str, ast.AST],
+    b2: dict[str, ast.AST],
+) -> dict[str, ast.AST]:
+    """Return updates for mutually exclusive paths without changing inputs."""
+    merged: dict[str, ast.AST] = {}
+    for name in b1.keys() | b2.keys():
+        left, right = b1.get(name), b2.get(name)
+        if left is right:
+            continue
+        previous = base.get(name)
+        values = (_resolve_scope_expr(left, b1), _resolve_scope_expr(right, b2))
+        has_sequence = any(isinstance(v, (ast.List, ast.Tuple)) for v in values)
+        if not has_sequence and (left is previous or right is previous):
+            # Preserve existing single-assignment behavior for scalar bindings.
+            changed = right if left is previous else left
+            if changed is not None:
+                merged[name] = changed
+            continue
+
+        # Inherited entries are already present on the paths where they survived.
+        # Mark individual alternatives so append/extend and loops retain certainty.
+        first, second = (_binding_elements(value) for value in values)
+        common = set(first).intersection(second)
+        elements: list[ast.expr] = []
+        for item in dict.fromkeys([*first, *second]):
+            if item not in common:
+                item = copy(item)
+                setattr(item, "_tg_conditional", True)
+            elements.append(item)
+        merged[name] = ast.List(elts=elements, ctx=ast.Load())
+    return merged
+
+
 def _collect_block_bindings(stmts: list[ast.stmt]) -> dict[str, ast.AST]:
     bindings: dict[str, ast.AST] = {}
 
@@ -483,31 +530,7 @@ class RouteExtractor:
                 scope_bindings.update(b2)
                 return
 
-            for name in b1.keys() | b2.keys():
-                left, right = b1.get(name), b2.get(name)
-                if left is right:
-                    continue
-                previous = scope_bindings.get(name)
-                values = (self._resolve_scope_expr(left, b1), self._resolve_scope_expr(right, b2))
-                has_sequence = any(isinstance(v, (ast.List, ast.Tuple)) for v in values)
-                if not has_sequence and (left is previous or right is previous):
-                    # Preserve existing single-assignment behavior for scalar bindings.
-                    changed = right if left is previous else left
-                    if changed is not None:
-                        scope_bindings[name] = changed
-                    continue
-
-                # Inherited entries are already present on the paths where they survived.
-                # Mark individual alternatives so append/extend and loops retain certainty.
-                first, second = (_binding_elements(value) for value in values)
-                common = set(first).intersection(second)
-                elements: list[ast.expr] = []
-                for item in dict.fromkeys([*first, *second]):
-                    if item not in common:
-                        item = copy(item)
-                        setattr(item, "_tg_conditional", True)
-                    elements.append(item)
-                scope_bindings[name] = ast.List(elts=elements, ctx=ast.Load())
+            scope_bindings.update(_merge_branch_bindings(scope_bindings, b1, b2))
             return
 
         if isinstance(node, ast.Try):
@@ -1128,11 +1151,6 @@ class RouteExtractor:
         return None
 
     @staticmethod
-    def _unwrap_regex_pattern(pat_expr: ast.AST, active_constants: dict[str, Any]) -> Optional[str]:
-        pat, _, _ = RouteExtractor._unwrap_regex_pattern_and_flags(pat_expr, active_constants)
-        return pat
-
-    @staticmethod
     def _unwrap_regex_pattern_and_flags(pat_expr: ast.AST, active_constants: dict[str, Any]) -> tuple[Optional[str], int, bool]:
         from tg_flowmap.sast.decorator_filters import _eval_re_flags
         target = pat_expr
@@ -1187,27 +1205,6 @@ class RouteExtractor:
             unresolved = unresolved or sub_unresolved
         return out, unresolved
 
-    def _expand_ptb_expr(
-        self,
-        expr: ast.AST,
-        scope_bindings: dict[str, ast.AST],
-        visited: Optional[set[str]] = None,
-    ) -> list[ast.Call]:
-        calls, _ = self._expand_ptb_expr_detailed(expr, scope_bindings, visited)
-        return [call for call, _ in calls]
-
-    @staticmethod
-    def _resolve_scope_expr(
-        expr: Optional[ast.AST],
-        scope_bindings: dict[str, ast.AST],
-    ) -> Optional[ast.AST]:
-        cur = expr
-        seen: set[str] = set()
-        while isinstance(cur, ast.Name) and cur.id in scope_bindings and cur.id not in seen:
-            seen.add(cur.id)
-            cur = scope_bindings[cur.id]
-        return cur
-
     def _parse_ptb_handler_call(
         self,
         call: ast.Call,
@@ -1226,15 +1223,15 @@ class RouteExtractor:
                 pref_expr = self._kw_arg(call, "prefix") or (call.args[0] if call.args else None)
                 cmd_expr = self._kw_arg(call, "command") or (call.args[1] if len(call.args) >= 2 else None)
                 cb_expr = self._kw_arg(call, "callback") or (call.args[2] if len(call.args) >= 3 else None)
-                pref_expr = self._resolve_scope_expr(pref_expr, scope_bindings)
+                pref_expr = _resolve_scope_expr(pref_expr, scope_bindings)
                 prefixes = _iter_eval_strings(pref_expr, active_constants) if pref_expr is not None else []
                 if not prefixes:
                     return 0
             else:
                 cmd_expr = self._kw_arg(call, "command") or (call.args[0] if call.args else None)
                 cb_expr = self._kw_arg(call, "callback") or (call.args[1] if len(call.args) >= 2 else None)
-            cmd_expr = self._resolve_scope_expr(cmd_expr, scope_bindings)
-            resolved_cb = self._resolve_scope_expr(cb_expr, scope_bindings)
+            cmd_expr = _resolve_scope_expr(cmd_expr, scope_bindings)
+            resolved_cb = _resolve_scope_expr(cb_expr, scope_bindings)
             if resolved_cb is not None:
                 cb_expr = resolved_cb
             if cmd_expr is None:
@@ -1377,7 +1374,7 @@ class RouteExtractor:
             cb_expr = self._kw_arg(call, "callback") or (call.args[1] if len(call.args) >= 2 else None)
             if filters_expr is None or cb_expr is None:
                 return 0
-            filters_expr = self._resolve_scope_expr(filters_expr, scope_bindings)
+            filters_expr = _resolve_scope_expr(filters_expr, scope_bindings)
             if filters_expr is None:
                 return 0
             if not isinstance(filters_expr, ast.Call):
@@ -1385,7 +1382,7 @@ class RouteExtractor:
             f_name = getattr(filters_expr.func, "attr", None) or getattr(filters_expr.func, "id", "") or ""
             if f_name.lower() not in ("regex", "text"):
                 return 1 if _is_non_nav_ptb_filter(filters_expr) else 0
-            arg0 = self._resolve_scope_expr(filters_expr.args[0], scope_bindings) if filters_expr.args else None
+            arg0 = _resolve_scope_expr(filters_expr.args[0], scope_bindings) if filters_expr.args else None
             if arg0 is None:
                 return 0
             pat_flags = 0
