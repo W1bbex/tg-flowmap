@@ -6,7 +6,11 @@ import json
 import logging
 from pathlib import Path
 
-from tg_flowmap.core.comparator import BotComparator, _collect_dast_schema_warnings
+from tg_flowmap.core.comparison_metrics import (
+    collect_dast_schema_warnings,
+    extract_metrics_from_bot_map,
+    extract_metrics_from_dast_graph,
+)
 from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.sast.analyzer import GraphAnalyzer
@@ -90,7 +94,7 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
             "skipped_directories": skipped_dirs,
             "incomplete_coverage": incomplete_cov,
             "issues": [{"issue_type": i.issue_type, "message": i.message} for i in bot_map.issues if i.issue_type in ("incomplete_coverage", "no_sources", "syntax_error", "directory_error")],
-            "metrics": BotComparator.extract_metrics_from_bot_map(bot_map),
+            "metrics": extract_metrics_from_bot_map(bot_map),
             "screens": [
                 {
                     "screen_id": nid,
@@ -164,7 +168,7 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
             if (not isinstance(edges, list) or not all(isinstance(edge, dict) for edge in edges)
                 or not all(isinstance(node, dict) for node in nodes)):
                 raise ValueError("ожидались списки объектов для экранов и переходов")
-            schema_warnings: list[str] = _collect_dast_schema_warnings(graph_data)
+            schema_warnings: list[str] = collect_dast_schema_warnings(graph_data)
             for n in nodes:
                 raw_btns = n.get("buttons")
                 if raw_btns is not None and not isinstance(raw_btns, list):
@@ -209,7 +213,7 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
             else:
                 crawl_meta = {"status": "unknown", "complete": None}
             return {
-                "metrics": BotComparator.extract_metrics_from_dast_graph(graph_data, nodes, edges),
+                "metrics": extract_metrics_from_dast_graph(graph_data, nodes, edges),
                 "screens": screens_list,
                 "crawl_meta": crawl_meta,
                 **({"schema_warnings": list(dict.fromkeys(schema_warnings))} if schema_warnings else {}),

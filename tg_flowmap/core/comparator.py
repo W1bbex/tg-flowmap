@@ -6,6 +6,14 @@ from pathlib import Path
 import time
 from typing import Any, Dict, Iterator
 
+from tg_flowmap.core.comparison_metrics import (
+    collect_dast_schema_warnings,
+    count_dast_buttons as count_dast_buttons,
+    extract_metrics_from_bot_map,
+    extract_metrics_from_dast,
+    extract_metrics_from_dast_graph,
+    extract_snapshot_metrics,
+)
 from tg_flowmap.core.fs_utils import atomic_write_bytes, atomic_write_text
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
 
@@ -68,78 +76,6 @@ def _publish_export_pair(comparison: Path, comp_text: str, prompt: Path, prompt_
     marker.unlink()
 
 
-def _is_dast_nodes_dict(data: dict[str, Any]) -> bool:
-    nodes_val = data.get("nodes")
-    if not isinstance(nodes_val, dict):
-        return False
-    if "crawl_meta" in data:
-        return True
-    if isinstance(data.get("stats"), dict) or isinstance(data.get("issues"), list):
-        return False
-    dict_items = [v for v in nodes_val.values() if isinstance(v, dict)]
-    if not dict_items:
-        return isinstance(data.get("edges"), list)
-    has_sast_marker = any("keyboard" in v or "trigger_type" in v or "node_type" in v for v in dict_items)
-    has_dast_marker = any(
-        "buttons" in v or "depth_min" in v or "screen_id" in v or "text_normalized" in v
-        for v in dict_items
-    )
-    return has_dast_marker and not has_sast_marker
-
-
-def _first_not_none(mapping: dict[str, Any], *keys: str, default: Any = None) -> Any:
-    for key in keys:
-        val = mapping.get(key)
-        if val is not None:
-            return val
-    return default
-
-
-def _count_node_keyboard_buttons(node: dict[str, Any]) -> int:
-    kb = node.get("keyboard")
-    if not isinstance(kb, dict):
-        return 0
-    rows = kb.get("rows")
-    if not isinstance(rows, (list, tuple)):
-        return 0
-    return sum(len(row) for row in rows if isinstance(row, (list, tuple)))
-
-
-def count_dast_buttons(nodes: list[dict], edges: list) -> int:
-    """Counts edges as a fallback for graphs saved without button metadata."""
-    if any("buttons" in node and isinstance(node.get("buttons"), list) for node in nodes):
-        return sum(len(btns) for node in nodes if isinstance((btns := node.get("buttons")), list))
-    return len(edges) if isinstance(edges, list) else 0
-
-
-def _collect_dast_schema_warnings(data: dict[str, Any]) -> list[str]:
-    warnings: list[str] = []
-    raw_summary = data.get("summary")
-    if "summary" in data and raw_summary is not None and not isinstance(raw_summary, dict):
-        warnings.append("Некорректный тип поля `summary`: ожидался JSON-объект.")
-    elif isinstance(raw_summary, dict):
-        for key in ("screens_count", "total_screens", "screens", "buttons_count", "total_buttons", "buttons", "dead_ends", "missing_back", "max_depth"):
-            val = raw_summary.get(key)
-            if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val < 0):
-                warnings.append(f"Некорректное значение `summary.{key}` ({val!r}): ожидалось целое число >= 0.")
-        raw_nodes = data.get("nodes") if "nodes" in data else data.get("screens")
-        if isinstance(raw_nodes, (list, dict)):
-            actual_screens = len(raw_nodes)
-            sum_screens = _first_not_none(raw_summary, "screens_count", "total_screens", "screens")
-            if isinstance(sum_screens, int) and not isinstance(sum_screens, bool) and sum_screens != actual_screens:
-                warnings.append(
-                    f"Противоречие в снимке: `summary` указывает {sum_screens} экранов, но фактически найдено {actual_screens}."
-                )
-    raw_meta = data.get("crawl_meta")
-    if "crawl_meta" in data and raw_meta is not None and not isinstance(raw_meta, dict):
-        warnings.append("Некорректный тип поля `crawl_meta`: ожидался JSON-объект.")
-    elif isinstance(raw_meta, dict):
-        comp = raw_meta.get("complete")
-        if "complete" in raw_meta and comp is not None and not isinstance(comp, bool):
-            warnings.append("Некорректный тип поля `crawl_meta.complete`: ожидалось булево значение.")
-    return warnings
-
-
 class BotComparator:
     """
     Compares two Telegram bots (SAST vs DAST, SAST vs SAST, DAST vs DAST)
@@ -162,99 +98,9 @@ class BotComparator:
         self.bot_a_data = bot_a_data
         self.bot_b_data = bot_b_data
 
-    @staticmethod
-    def extract_metrics_from_bot_map(bot_map: Any) -> Dict[str, Any]:
-        """Extracts normalized metrics from a SAST BotMap object or dict."""
-        if hasattr(bot_map, "nodes"):
-            screens_count = len(bot_map.nodes)
-            buttons_count = sum(
-                len(n.keyboard.all_buttons())
-                for n in bot_map.nodes.values()
-                if n.keyboard
-            )
-            dead_ends = sum(1 for iss in bot_map.issues if getattr(iss, "issue_type", "") == "dead_end")
-            missing_back = sum(1 for iss in bot_map.issues if getattr(iss, "issue_type", "") == "missing_back")
-            return {
-                "screens_count": screens_count,
-                "buttons_count": buttons_count,
-                "dead_ends": dead_ends,
-                "missing_back": missing_back,
-                "max_depth": "AST Static",
-            }
-        elif isinstance(bot_map, dict):
-            raw_nodes = bot_map.get("nodes")
-            nodes = raw_nodes if isinstance(raw_nodes, (dict, list)) else {}
-            raw_issues = bot_map.get("issues")
-            issues = raw_issues if isinstance(raw_issues, list) else []
-            screens_count = len(nodes)
-            node_iterable = nodes.values() if isinstance(nodes, dict) else nodes
-            buttons_count = sum(
-                _count_node_keyboard_buttons(n)
-                for n in node_iterable
-                if isinstance(n, dict)
-            )
-            dead_ends = sum(
-                1 for iss in issues
-                if (iss.get("issue_type") if isinstance(iss, dict) else getattr(iss, "issue_type", "")) == "dead_end"
-            )
-            missing_back = sum(
-                1 for iss in issues
-                if (iss.get("issue_type") if isinstance(iss, dict) else getattr(iss, "issue_type", "")) == "missing_back"
-            )
-            return {
-                "screens_count": screens_count,
-                "buttons_count": buttons_count,
-                "dead_ends": dead_ends,
-                "missing_back": missing_back,
-                "max_depth": "AST Static",
-            }
-        return {"screens_count": 0, "buttons_count": 0, "dead_ends": 0, "missing_back": 0, "max_depth": "N/A"}
-
-    @staticmethod
-    def extract_metrics_from_dast(dast_summary: Dict[str, Any]) -> Dict[str, Any]:
-        """Extracts normalized metrics from DAST scan result or state summary."""
-        raw_summary = dast_summary.get("summary") if isinstance(dast_summary, dict) else None
-        summary = (
-            raw_summary
-            if isinstance(raw_summary, dict)
-            else (dast_summary if isinstance(dast_summary, dict) else {})
-        )
-        return {
-            "screens_count": _first_not_none(summary, "screens_count", "total_screens", "screens", default=0),
-            "buttons_count": _first_not_none(summary, "buttons_count", "total_buttons", "buttons", default=0),
-            "dead_ends": summary.get("dead_ends"),
-            "missing_back": summary.get("missing_back"),
-            "max_depth": summary.get("max_depth"),
-        }
-
-    @staticmethod
-    def _extract_metrics_from_dast_graph(data: Dict[str, Any]) -> Dict[str, Any]:
-        raw_nodes = data.get("nodes") if data.get("nodes") is not None else data.get("screens")
-        nodes_seq = raw_nodes.values() if isinstance(raw_nodes, dict) else (raw_nodes or [])
-        nodes = [n for n in nodes_seq if isinstance(n, dict)]
-        edges = data.get("edges") or []
-        return BotComparator.extract_metrics_from_dast_graph(data, nodes, edges)
-
-    @staticmethod
-    def extract_metrics_from_dast_graph(data: dict, nodes: list[dict], edges: list) -> dict:
-        raw_summary = data.get("summary")
-        summary = raw_summary if isinstance(raw_summary, dict) else {}
-
-        def _valid_int(v: Any) -> int | None:
-            return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
-
-        buttons = _valid_int(_first_not_none(summary, "buttons_count", "total_buttons", "buttons"))
-        depth = _valid_int(summary.get("max_depth"))
-        if depth is None:
-            depth = max((n["depth"] for n in nodes if type(n.get("depth")) is int and n["depth"] >= 0), default=None)
-        screens_sum = _valid_int(_first_not_none(summary, "screens_count", "total_screens", "screens"))
-        return {
-            "screens_count": screens_sum if screens_sum is not None else len(nodes),
-            "buttons_count": count_dast_buttons(nodes, edges) if buttons is None else buttons,
-            "dead_ends": _valid_int(summary.get("dead_ends")),
-            "missing_back": _valid_int(summary.get("missing_back")),
-            "max_depth": depth,
-        }
+    extract_metrics_from_bot_map = staticmethod(extract_metrics_from_bot_map)
+    extract_metrics_from_dast = staticmethod(extract_metrics_from_dast)
+    extract_metrics_from_dast_graph = staticmethod(extract_metrics_from_dast_graph)
 
     @staticmethod
     def _extract_export_screens(bot_data: Any) -> Any:
@@ -272,52 +118,14 @@ class BotComparator:
         return None
 
     def _resolve_metrics(self) -> tuple[Dict[str, Any], Dict[str, Any]]:
-        def _extract_from_graph_or_map(data: dict[str, Any]) -> Dict[str, Any]:
-            if "nodes" in data:
-                if isinstance(data["nodes"], list) or _is_dast_nodes_dict(data):
-                    return self._extract_metrics_from_dast_graph(data)
-                return self.extract_metrics_from_bot_map(data)
-            if isinstance(data.get("screens"), (list, dict)):
-                return self._extract_metrics_from_dast_graph(data)
-            return {}
+        def resolve(data: Any) -> dict[str, Any]:
+            return extract_snapshot_metrics(
+                data,
+                bot_map_extractor=self.extract_metrics_from_bot_map,
+                dast_extractor=self.extract_metrics_from_dast,
+            )
 
-        def _extract(data: Any) -> Dict[str, Any]:
-            if isinstance(data, dict):
-                if "metrics" in data and isinstance(data["metrics"], dict):
-                    return data["metrics"]
-                if (
-                    isinstance(data.get("nodes"), list)
-                    or _is_dast_nodes_dict(data)
-                    or isinstance(data.get("screens"), (list, dict))
-                    or ("crawl_meta" in data and isinstance(data.get("nodes", data.get("screens")), dict))
-                ):
-                    return self._extract_metrics_from_dast_graph(data)
-                if "summary" in data and isinstance(data["summary"], dict):
-                    summary = data["summary"]
-                    s_screens = _first_not_none(summary, "screens_count", "total_screens", "screens", default=None)
-                    s_buttons = _first_not_none(summary, "buttons_count", "total_buttons", "buttons", default=None)
-                    if (s_screens is None or s_buttons is None) and ("nodes" in data or "screens" in data):
-                        fallback = _extract_from_graph_or_map(data)
-                        return {
-                            "screens_count": s_screens if s_screens is not None else fallback.get("screens_count", 0),
-                            "buttons_count": s_buttons if s_buttons is not None else fallback.get("buttons_count", 0),
-                            "dead_ends": summary.get("dead_ends") if summary.get("dead_ends") is not None else fallback.get("dead_ends"),
-                            "missing_back": summary.get("missing_back") if summary.get("missing_back") is not None else fallback.get("missing_back"),
-                            "max_depth": summary.get("max_depth") if summary.get("max_depth") is not None else fallback.get("max_depth"),
-                        }
-                    return self.extract_metrics_from_dast(summary)
-                if "nodes" in data or "screens" in data:
-                    extracted = _extract_from_graph_or_map(data)
-                    if extracted:
-                        return extracted
-                return self.extract_metrics_from_dast(data)
-            if hasattr(data, "nodes"):
-                return self.extract_metrics_from_bot_map(data)
-            return self.extract_metrics_from_dast(data)
-
-        metrics_a = _extract(self.bot_a_data)
-        metrics_b = _extract(self.bot_b_data)
-        return metrics_a, metrics_b
+        return resolve(self.bot_a_data), resolve(self.bot_b_data)
 
     def _source_warnings(self) -> list[str]:
         warnings = []
@@ -340,7 +148,7 @@ class BotComparator:
                 warnings.append(f"> Неполное SAST-покрытие {name} — обнаружены нераспознанные регистрации или пустой граф маршрутов.")
             schema_warns = list(data.get("schema_warnings") or [])
             if not schema_warns:
-                schema_warns = _collect_dast_schema_warnings(data)
+                schema_warns = collect_dast_schema_warnings(data)
             for sw in dict.fromkeys(schema_warns):
                 warnings.append(f"> Некорректная схема снимка {name}: {sw}")
             if data.get("fallback_snapshot"):
