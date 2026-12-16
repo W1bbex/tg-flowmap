@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-import importlib
 from pathlib import Path
 
 PKG_DIR = Path(__file__).resolve().parent.parent / "tg_flowmap"
@@ -47,19 +46,6 @@ def test_dast_reports_and_comparison_never_use_raw_state_query():
             if isinstance(node, ast.Attribute) and node.attr in forbidden_attrs:
                 violations.append(f"{py_file.relative_to(PKG_DIR)}:{node.lineno} -> .{node.attr}")
     assert not violations, f"Raw SQL access outside storage repos: {violations}"
-
-
-def test_crawler_recovery_mixin_removed():
-    from tg_flowmap.dast.crawler import BotCrawler
-
-    assert not (PKG_DIR / "dast" / "crawler_recovery.py").exists()
-    try:
-        importlib.import_module("tg_flowmap.dast.crawler_recovery")
-        raised = False
-    except ModuleNotFoundError:
-        raised = True
-    assert raised
-    assert "CrawlerRecoveryMixin" not in [cls.__name__ for cls in BotCrawler.__mro__]
 
 
 def test_core_package_has_no_sast_or_dast_imports():

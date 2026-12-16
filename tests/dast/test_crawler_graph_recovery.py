@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler, make_crawler_manual
 
 from tg_flowmap.dast.models import PressOutcome
+from tg_flowmap.dast.reports import generate_reports
 
 BOT = "@fake_bot"
 
@@ -116,6 +118,16 @@ def test_local_path_failure_falls_back_to_recovery_start(cfg, state, tmp_path):
         assert nav.starts >= 1
 
     asyncio.run(scenario())
+
+    path = generate_reports(cfg, state, BOT)["graph"]
+    graph = json.loads(path.read_text(encoding="utf-8"))
+    text_by_id = {node["id"]: node["text"] for node in graph["nodes"]}
+    assert any(
+        edge["action"] == "Work"
+        and text_by_id[edge["from"]] == "Target"
+        and text_by_id[edge["to"]] == "Work Done"
+        for edge in graph["edges"]
+    )
 
 
 def test_execute_direct_action_answers_buttonless_input_and_binds_target_route(cfg, state, tmp_path):
