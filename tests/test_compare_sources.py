@@ -4,8 +4,8 @@ import pytest
 
 from tg_flowmap.cli import run_compare
 from tg_flowmap.compare_loader import load_target_data
-from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.comparison_metrics import extract_snapshot_metrics
+from tg_flowmap.core.comparator import BotComparator
 
 
 @pytest.mark.parametrize("scan_directory", [False, True])
@@ -290,7 +290,7 @@ def test_compare_incomplete_sast_at_bot_shadow_schema_warnings_legacy_dict_and_l
     loaded_snap = load_target_data("@shadow", tmp_path / "out")
     assert loaded_snap is not None
     assert any("buttons" in w for w in loaded_snap.get("schema_warnings", []))
-    assert any("complete" in w for w in loaded_snap.get("schema_warnings", []))
+    assert sum("complete" in w for w in loaded_snap.get("schema_warnings", [])) == 1
 
     # 3. Legacy dict 'screens' classifies as DAST and preserves keys in LLM prompt
     legacy = {"screens": {"menu_screen": {"buttons": ["Go"]}, "help_screen": {"buttons": ["Back"]}}, "edges": []}
@@ -371,7 +371,6 @@ def test_compare_path_prefix_at_summary_warnings_legacy_dict_nodes_and_atomic_pa
     prompt_md = (pair_dir / "llm_prompt.md").read_text(encoding="utf-8")
     assert ("BotA" in comp_md and "BotA" in prompt_md) or ("BotB" in comp_md and "BotB" in prompt_md)
 
-
 @pytest.mark.parametrize("summary, expected", [({}, (1, 1, None)), ({"screens": 0, "buttons": 0, "dead_ends": 0}, (0, 0, 0))])
 def test_snapshot_metrics_match_loader_and_direct_comparison(summary, expected, tmp_path):
     graph = {"nodes": {"a": {"buttons": [{"label": "Go"}]}}, "edges": [], "summary": summary, "crawl_meta": {}}
@@ -384,7 +383,6 @@ def test_snapshot_metrics_match_loader_and_direct_comparison(summary, expected, 
     direct = extract_snapshot_metrics(graph)
     assert direct == extract_snapshot_metrics(loaded)
     assert (direct["screens_count"], direct["buttons_count"], direct["dead_ends"]) == expected
-
 
 @pytest.mark.parametrize("data, expected", [
     ({"nodes": {}}, 123),

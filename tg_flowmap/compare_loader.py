@@ -202,13 +202,9 @@ def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = 
                 for n in nodes
             ]
             raw_meta = graph_data.get("crawl_meta")
-            if "crawl_meta" in graph_data and not isinstance(raw_meta, dict):
-                schema_warnings.append("Некорректный тип поля crawl_meta в graph.json: ожидался объект.")
-                crawl_meta: dict = {"status": "unknown", "complete": None}
-            elif isinstance(raw_meta, dict):
-                crawl_meta = dict(raw_meta)
+            if isinstance(raw_meta, dict):
+                crawl_meta: dict = dict(raw_meta)
                 if "complete" in crawl_meta and crawl_meta["complete"] is not None and not isinstance(crawl_meta["complete"], bool):
-                    schema_warnings.append("Некорректный тип crawl_meta.complete: ожидалось булево значение.")
                     crawl_meta["complete"] = None
             else:
                 crawl_meta = {"status": "unknown", "complete": None}
