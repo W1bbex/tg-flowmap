@@ -440,3 +440,16 @@ def test_export_restores_previous_output_if_interrupted_after_replace(tmp_path, 
         BotComparator("A", {}, "B", {}).export(tmp_path)
     assert {name: (tmp_path / name).read_bytes() for name in before} == before
     assert not (tmp_path / "comparison-export.incomplete").exists()
+
+
+def test_export_warns_when_previous_incomplete_marker_present(tmp_path, caplog):
+    marker = tmp_path / comparator.INCOMPLETE_EXPORT_MARKER
+    marker.write_text("stale incomplete export", encoding="utf-8")
+    assert comparator.has_incomplete_export_marker(tmp_path) is True
+
+    with caplog.at_level("WARNING", logger="tg_flowmap.core.comparator"):
+        out = BotComparator("A", {}, "B", {}).export(tmp_path)
+
+    assert out["comparison"].exists() and out["llm_prompt"].exists()
+    assert comparator.has_incomplete_export_marker(tmp_path) is False
+    assert any("незавершённого" in rec.message for rec in caplog.records)

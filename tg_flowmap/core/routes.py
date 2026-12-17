@@ -9,6 +9,15 @@ MatchKind = Literal["exact", "prefix", "suffix", "contains", "regex"]
 Normalization = tuple[tuple[str, str | None], ...]
 
 
+def _apply_normalization(value: str, normalization: Normalization) -> str:
+    for method, argument in normalization:
+        if method in ("lower", "upper", "casefold", "capitalize"):
+            value = getattr(value, method)()
+        elif method in ("strip", "lstrip", "rstrip"):
+            value = getattr(value, method)(argument)
+    return value
+
+
 @dataclass(frozen=True)
 class RoutePattern:
     kind: RouteKind
@@ -28,23 +37,23 @@ class RoutePattern:
         right = "*" if self.match in ("prefix", "contains") else ""
         return f"{left}{self.value}{right}"
 
-    def _matches_self(self, value: str) -> bool:
-        for method, argument in self.normalization:
-            if method == "lower":
-                value = value.lower()
-            elif method == "upper":
-                value = value.upper()
-            elif method == "casefold":
-                value = value.casefold()
-            elif method == "capitalize":
-                value = value.capitalize()
-            elif method == "strip":
-                value = value.strip(argument)
-            elif method == "lstrip":
-                value = value.lstrip(argument)
-            elif method == "rstrip":
-                value = value.rstrip(argument)
+    def _matches_regex(self, value: str) -> bool:
+        if not self.value or len(self.value) > 256:
+            return False
+        try:
+            compiled = re.compile(self.value, self.regex_flags)
+            if self.match_full:
+                matched = compiled.fullmatch(value)
+            elif self.match_from_start:
+                matched = compiled.match(value)
+            else:
+                matched = compiled.search(value)
+            return matched is not None
+        except re.error:
+            return False
 
+    def _matches_self(self, value: str) -> bool:
+        value = _apply_normalization(value, self.normalization)
         if self.match == "prefix":
             return value.startswith(self.value)
         if self.match == "suffix":
@@ -52,19 +61,7 @@ class RoutePattern:
         if self.match == "contains":
             return self.value in value
         if self.match == "regex":
-            if not self.value or len(self.value) > 256:
-                return False
-            try:
-                compiled = re.compile(self.value, self.regex_flags)
-                if self.match_full:
-                    matched = compiled.fullmatch(value)
-                elif self.match_from_start:
-                    matched = compiled.match(value)
-                else:
-                    matched = compiled.search(value)
-                return matched is not None
-            except re.error:
-                return False
+            return self._matches_regex(value)
         return value == self.value
 
     def matches(self, value: str) -> bool:

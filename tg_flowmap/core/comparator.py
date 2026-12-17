@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import logging
 import os
 from pathlib import Path
 import time
@@ -16,6 +17,13 @@ from tg_flowmap.core.comparison_metrics import (
 )
 from tg_flowmap.core.fs_utils import atomic_write_bytes, atomic_write_text
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
+
+logger = logging.getLogger(__name__)
+INCOMPLETE_EXPORT_MARKER = "comparison-export.incomplete"
+
+
+def has_incomplete_export_marker(output_dir: Path) -> bool:
+    return (output_dir / INCOMPLETE_EXPORT_MARKER).exists()
 
 
 @contextmanager
@@ -49,8 +57,13 @@ def _read_export_file(path: Path) -> bytes | None:
 
 
 def _publish_export_pair(comparison: Path, comp_text: str, prompt: Path, prompt_text: str) -> None:
-    marker = comparison.parent / "comparison-export.incomplete"
+    marker = comparison.parent / INCOMPLETE_EXPORT_MARKER
     marked_before = marker.exists()
+    if marked_before:
+        logger.warning(
+            "Обнаружен маркер незавершённого предыдущего экспорта %s; пара отчётов будет перезаписана.",
+            marker,
+        )
     previous = {path: _read_export_file(path) for path in (comparison, prompt)}
 
     atomic_write_bytes(marker, b"Export in progress or incomplete. Do not use the report pair until this file is gone.\n")
@@ -74,6 +87,73 @@ def _publish_export_pair(comparison: Path, comp_text: str, prompt: Path, prompt_
             raise OSError(f"Export rollback failed; do not use the pair marked by {marker}") from rollback_error
         raise
     marker.unlink()
+
+
+_CRAWL_COUNT_NOTES = (
+    ("frontier_remaining", "осталось в очереди: {value}"),
+    ("unreachable_stale_actions", "потерянные маршруты (stale), пропущено действий: {value}"),
+    ("exhausted_actions", "исчерпаны повторы действий: {value}"),
+)
+
+
+def _format_sast_warnings(name: str, data: dict[str, Any]) -> list[str]:
+    warnings: list[str] = []
+    issue_types = [
+        i.get("issue_type") if isinstance(i, dict) else getattr(i, "issue_type", None)
+        for i in data.get("issues") or []
+    ]
+    skipped = data.get("skipped_files", issue_types.count("syntax_error"))
+    if skipped:
+        warnings.append(f"> Неполный анализ {name} — пропущено файлов: {skipped}.")
+    skipped_dirs = data.get("skipped_directories", issue_types.count("directory_error"))
+    if skipped_dirs:
+        warnings.append(f"> Неполный анализ {name} — недоступно каталогов: {skipped_dirs}, число файлов неизвестно.")
+    if "no_sources" in issue_types:
+        warnings.append(f"> Неполный анализ {name} — исходные файлы Python не найдены.")
+    if data.get("incomplete_coverage") or "incomplete_coverage" in issue_types:
+        warnings.append(f"> Неполное SAST-покрытие {name} — обнаружены нераспознанные регистрации или пустой граф маршрутов.")
+
+    schema_warns = list(data.get("schema_warnings") or []) or collect_dast_schema_warnings(data)
+    for sw in dict.fromkeys(schema_warns):
+        warnings.append(f"> Некорректная схема снимка {name}: {sw}")
+    if data.get("fallback_snapshot"):
+        warnings.append(f"> Для {name} использован снимок из резервного каталога `{data['fallback_snapshot']}`.")
+    return warnings
+
+
+def _format_crawl_meta_notes(crawl_meta: dict[str, Any]) -> list[str]:
+    notes: list[str] = []
+    if crawl_meta.get("run_started") is False:
+        notes.append("новый обход не запускался")
+    for key, template in _CRAWL_COUNT_NOTES:
+        value = crawl_meta.get(key)
+        if type(value) is int and value > 0:
+            notes.append(template.format(value=value))
+    depth_limited = crawl_meta.get("depth_limited_actions")
+    limit_reason = crawl_meta.get("limit_reason")
+    if type(depth_limited) is int and depth_limited > 0:
+        notes.append(f"ограничено по глубине (max_depth), пропущено действий: {depth_limited}")
+    elif limit_reason == "max_depth":
+        notes.append("ограничено по глубине (max_depth)")
+    elif limit_reason in ("max_actions_per_bot", "max_restarts_per_bot"):
+        notes.append(f"сработал лимит ({limit_reason})")
+    return notes
+
+
+def _format_crawl_meta_warning(name: str, crawl_meta: Any) -> str | None:
+    if not isinstance(crawl_meta, dict):
+        return None
+    complete = crawl_meta.get("complete")
+    if not isinstance(complete, bool):
+        complete = None
+    if complete is None:
+        return f"> Полнота DAST-снимка {name} неизвестна (в graph.json отсутствует статус обхода)."
+    if complete is False:
+        status = crawl_meta.get("status") or "unknown"
+        notes = _format_crawl_meta_notes(crawl_meta)
+        extra = f", {', '.join(notes)}" if notes else ""
+        return f"> Неполный DAST-снимок {name} — статус обхода: {status}{extra}."
+    return None
 
 
 class BotComparator:
@@ -128,63 +208,13 @@ class BotComparator:
         return resolve(self.bot_a_data), resolve(self.bot_b_data)
 
     def _source_warnings(self) -> list[str]:
-        warnings = []
-        for name, data in ((self.bot_a_name, self.bot_a_data), (self.bot_b_name, self.bot_b_data)):
-            if not isinstance(data, dict):
-                data = {"issues": getattr(data, "issues", [])}
-            issue_types = [
-                i.get("issue_type") if isinstance(i, dict) else getattr(i, "issue_type", None)
-                for i in data.get("issues") or []
-            ]
-            skipped = data.get("skipped_files", issue_types.count("syntax_error"))
-            if skipped:
-                warnings.append(f"> Неполный анализ {name} — пропущено файлов: {skipped}.")
-            skipped_dirs = data.get("skipped_directories", issue_types.count("directory_error"))
-            if skipped_dirs:
-                warnings.append(f"> Неполный анализ {name} — недоступно каталогов: {skipped_dirs}, число файлов неизвестно.")
-            if "no_sources" in issue_types:
-                warnings.append(f"> Неполный анализ {name} — исходные файлы Python не найдены.")
-            if data.get("incomplete_coverage") or "incomplete_coverage" in issue_types:
-                warnings.append(f"> Неполное SAST-покрытие {name} — обнаружены нераспознанные регистрации или пустой граф маршрутов.")
-            schema_warns = list(data.get("schema_warnings") or [])
-            if not schema_warns:
-                schema_warns = collect_dast_schema_warnings(data)
-            for sw in dict.fromkeys(schema_warns):
-                warnings.append(f"> Некорректная схема снимка {name}: {sw}")
-            if data.get("fallback_snapshot"):
-                warnings.append(f"> Для {name} использован снимок из резервного каталога `{data['fallback_snapshot']}`.")
-            crawl_meta = data.get("crawl_meta")
-            if isinstance(crawl_meta, dict):
-                complete = crawl_meta.get("complete")
-                if not isinstance(complete, bool):
-                    complete = None
-                status = crawl_meta.get("status") or "unknown"
-                rem = crawl_meta.get("frontier_remaining")
-                depth_limited = crawl_meta.get("depth_limited_actions")
-                stale_actions = crawl_meta.get("unreachable_stale_actions")
-                exhausted_actions = crawl_meta.get("exhausted_actions")
-                limit_reason = crawl_meta.get("limit_reason")
-                run_started = crawl_meta.get("run_started")
-                if complete is False:
-                    notes: list[str] = []
-                    if run_started is False:
-                        notes.append("новый обход не запускался")
-                    if type(rem) is int and rem > 0:
-                        notes.append(f"осталось в очереди: {rem}")
-                    if type(stale_actions) is int and stale_actions > 0:
-                        notes.append(f"потерянные маршруты (stale), пропущено действий: {stale_actions}")
-                    if type(exhausted_actions) is int and exhausted_actions > 0:
-                        notes.append(f"исчерпаны повторы действий: {exhausted_actions}")
-                    if type(depth_limited) is int and depth_limited > 0:
-                        notes.append(f"ограничено по глубине (max_depth), пропущено действий: {depth_limited}")
-                    elif limit_reason == "max_depth":
-                        notes.append("ограничено по глубине (max_depth)")
-                    elif limit_reason in ("max_actions_per_bot", "max_restarts_per_bot"):
-                        notes.append(f"сработал лимит ({limit_reason})")
-                    extra = f", {', '.join(notes)}" if notes else ""
-                    warnings.append(f"> Неполный DAST-снимок {name} — статус обхода: {status}{extra}.")
-                elif complete is None:
-                    warnings.append(f"> Полнота DAST-снимка {name} неизвестна (в graph.json отсутствует статус обхода).")
+        warnings: list[str] = []
+        for name, raw_data in ((self.bot_a_name, self.bot_a_data), (self.bot_b_name, self.bot_b_data)):
+            data = raw_data if isinstance(raw_data, dict) else {"issues": getattr(raw_data, "issues", [])}
+            warnings.extend(_format_sast_warnings(name, data))
+            crawl_warning = _format_crawl_meta_warning(name, data.get("crawl_meta"))
+            if crawl_warning is not None:
+                warnings.append(crawl_warning)
         return warnings
 
     def build_comparison_markdown(self) -> str:
