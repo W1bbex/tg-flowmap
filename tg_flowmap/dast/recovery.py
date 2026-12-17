@@ -8,8 +8,10 @@ import logging
 from typing import Any
 
 from .crawler_context import CrawlerContext
-from .crawler_helpers import AbortScan, _outcome_event_type, select_nav_index
+from .crawler_helpers import AbortScan
 from .fingerprint import entry_context_of, match_button_instance
+from .live_safety import check_live_button_safety
+from .manual_input import ManualInputService
 from .observer import ScreenObserver
 
 logger = logging.getLogger(__name__)
@@ -23,10 +25,16 @@ class RecoveryService:
         context: CrawlerContext,
         observer: ScreenObserver,
         execute_local_path: Callable[[list[Any]], Awaitable[bool]] | None = None,
+        manual_input: ManualInputService | None = None,
     ) -> None:
         self.ctx = context
         self._observer = observer
         self._execute_local_path = execute_local_path
+        self.manual_input = manual_input or ManualInputService(
+            context,
+            observer,
+            lambda sid, path, rid: self.return_to_screen(sid, path, rid),
+        )
 
     def _record_local_return(self, actions_saved: int = 0) -> None:
         ctx = self.ctx
@@ -132,21 +140,22 @@ class RecoveryService:
 
         prev_screen_id = ctx.current_screen_id
         btn_to_press = ctx.executor.to_button_ref(matched_inst, ctx.current_msg.id)
-        if ctx.safety is not None:
-            scr_row = ctx.state.get_screen(ctx.bot, prev_screen_id) if prev_screen_id else None
-            scr_txt = (scr_row["text_norm"] or "") if scr_row else ""
-            can_press, block_reason = ctx.safety.button_verdict(
-                label=btn_to_press.label,
-                button_type=btn_to_press.button_type,
-                screen_text=scr_txt,
-                callback_data=btn_to_press.callback_data,
-                requires_password=btn_to_press.requires_password,
+        can_press, block_reason = check_live_button_safety(
+            ctx.safety,
+            label=btn_to_press.label,
+            button_type=btn_to_press.button_type,
+            callback_data=btn_to_press.callback_data,
+            requires_password=btn_to_press.requires_password,
+            current_msg=ctx.current_msg,
+            state=ctx.state,
+            bot=ctx.bot,
+            screen_id=prev_screen_id,
+        )
+        if not can_press:
+            logger.warning(
+                f"Пропуск возврата по кнопке {btn_to_press.label!r} по live SafetyFilter: {block_reason}"
             )
-            if not can_press:
-                logger.warning(
-                    f"Пропуск возврата по кнопке {btn_to_press.label!r} по live SafetyFilter: {block_reason}"
-                )
-                return None, None
+            return None, None
         return back_btn, btn_to_press
 
     def _commit_back_button_transition(
@@ -263,6 +272,63 @@ class RecoveryService:
             raise AbortScan("max_restarts_per_bot reached")
         return restarts
 
+    async def _restart_for_replay(self, action_id: str):
+        ctx = self.ctx
+        await ctx.ensure_action_budget_async()
+        outcome = await ctx.navigator.send_start()
+        await asyncio.to_thread(self._record_recovery_start_bump)
+        if outcome.message is None:
+            await ctx.logger.finish_action(action_id, ctx.bot, "error", error="нет ответа на /start")
+            return None
+        nav_res = await self._observer.process_start_outcome(outcome)
+        if nav_res is None:
+            await ctx.logger.finish_action(
+                action_id, ctx.bot, "error", error="нет валидных сообщений на /start"
+            )
+            return None
+        return nav_res
+
+    async def _verify_replay_result(
+        self, target_screen_id: str, path: list[dict], route_id: str | None, action_id: str
+    ) -> bool:
+        ctx = self.ctx
+        if not path:
+            ok = ctx.current_screen_id == target_screen_id
+            if ok:
+                await ctx.logger.finish_action(action_id, ctx.bot, "success")
+            else:
+                await self.mark_stale(route_id, action_id, "корневой экран не совпал при replay")
+            return ok
+
+        for i, step in enumerate(path):
+            if ctx.current_screen_id == step["screen_id"]:
+                continue
+            if not await self._replay_step(i, step, path, route_id, action_id):
+                return False
+
+        if ctx.current_screen_id != target_screen_id:
+            await self.mark_stale(
+                route_id,
+                action_id,
+                f"итоговый экран после replay не совпал ({ctx.current_screen_id} != {target_screen_id})",
+            )
+            return False
+
+        if route_id:
+            ctx.current_route_id = route_id
+        await ctx.logger.finish_action(action_id, ctx.bot, "success")
+        return True
+
+    async def _finish_interrupted_replay(self, action_id: str, exc: BaseException) -> None:
+        if isinstance(exc, AbortScan):
+            await self.ctx.logger.finish_action(action_id, self.ctx.bot, "error", error="abort")
+        elif isinstance(exc, asyncio.CancelledError):
+            await self.ctx.logger.finish_action(action_id, self.ctx.bot, "interrupted", error="cancelled")
+        else:
+            await self.ctx.logger.finish_action(
+                action_id, self.ctx.bot, "error", error=f"{type(exc).__name__}: {exc}"
+            )
+
     async def replay_path(
         self, target_screen_id: str, path: list[dict], route_id: str | None
     ) -> bool:
@@ -277,63 +343,18 @@ class RecoveryService:
         )
         finished = False
         try:
-            await ctx.ensure_action_budget_async()
-            outcome = await ctx.navigator.send_start()
-            await asyncio.to_thread(self._record_recovery_start_bump)
-            if outcome.message is None:
-                await ctx.logger.finish_action(action_id, ctx.bot, "error", error="нет ответа на /start")
-                finished = True
-                return False
-            nav_res = await self._observer.process_start_outcome(outcome)
+            nav_res = await self._restart_for_replay(action_id)
             if nav_res is None:
-                await ctx.logger.finish_action(
-                    action_id, ctx.bot, "error", error="нет валидных сообщений на /start"
-                )
                 finished = True
                 return False
             nav_msg, nav_ref, nav_rowid = nav_res
             ctx.set_position(nav_ref.screen_id, nav_msg, nav_rowid)
-            if not path:
-                ok = nav_ref.screen_id == target_screen_id
-                if ok:
-                    await ctx.logger.finish_action(action_id, ctx.bot, "success")
-                else:
-                    await self.mark_stale(route_id, action_id, "корневой экран не совпал при replay")
-                finished = True
-                return ok
-
-            for i, step in enumerate(path):
-                if ctx.current_screen_id == step["screen_id"]:
-                    continue
-                if not await self._replay_step(i, step, path, route_id, action_id):
-                    finished = True
-                    return False
-
-            if ctx.current_screen_id != target_screen_id:
-                await self.mark_stale(
-                    route_id,
-                    action_id,
-                    f"итоговый экран после replay не совпал ({ctx.current_screen_id} != {target_screen_id})",
-                )
-                finished = True
-                return False
-
-            if route_id:
-                ctx.current_route_id = route_id
-            await ctx.logger.finish_action(action_id, ctx.bot, "success")
+            ok = await self._verify_replay_result(target_screen_id, path, route_id, action_id)
             finished = True
-            return True
-        except AbortScan:
+            return ok
+        except (AbortScan, asyncio.CancelledError, Exception) as exc:
             if not finished:
-                await ctx.logger.finish_action(action_id, ctx.bot, "error", error="abort")
-            raise
-        except asyncio.CancelledError:
-            if not finished:
-                await ctx.logger.finish_action(action_id, ctx.bot, "interrupted", error="cancelled")
-            raise
-        except Exception as exc:
-            if not finished:
-                await ctx.logger.finish_action(action_id, ctx.bot, "error", error=f"{type(exc).__name__}: {exc}")
+                await self._finish_interrupted_replay(action_id, exc)
             raise
 
     def _prepare_replay_step_button(self, step: dict):
@@ -347,18 +368,19 @@ class RecoveryService:
         if btn is None:
             return None, "кнопка шага не найдена в актуальных instances сообщения"
 
-        if ctx.safety is not None:
-            scr_row = ctx.state.get_screen(ctx.bot, ctx.current_screen_id) if ctx.current_screen_id else None
-            scr_txt = (scr_row["text_norm"] or "") if scr_row else ""
-            can_press, block_reason = ctx.safety.button_verdict(
-                label=btn.label,
-                button_type=btn.button_type,
-                screen_text=scr_txt,
-                callback_data=btn.callback_data,
-                requires_password=btn.requires_password,
-            )
-            if not can_press:
-                return None, f"кнопка {btn.label!r} заблокирована live SafetyFilter ({block_reason})"
+        can_press, block_reason = check_live_button_safety(
+            ctx.safety,
+            label=btn.label,
+            button_type=btn.button_type,
+            callback_data=btn.callback_data,
+            requires_password=btn.requires_password,
+            current_msg=ctx.current_msg,
+            state=ctx.state,
+            bot=ctx.bot,
+            screen_id=ctx.current_screen_id,
+        )
+        if not can_press:
+            return None, f"кнопка {btn.label!r} заблокирована live SafetyFilter ({block_reason})"
         return btn, None
 
     async def _replay_step(
@@ -413,94 +435,6 @@ class RecoveryService:
         await asyncio.to_thread(self._mark_stale_sync, route_id, why)
         await ctx.logger.finish_action(action_id, ctx.bot, "error", error=why)
 
-    def _prepare_manual_answer(self, screen_id: str, item: dict | None):
-        ctx = self.ctx
-        row = ctx.state.get_screen(ctx.bot, screen_id)
-        if not row or not row["requires_input"]:
-            return None, None, None, None
-        once_key = f"answered:{screen_id}"
-        if ctx.state.progress_get(ctx.bot, once_key, "") == "1":
-            return None, None, None, None
-        text = ctx.state.latest_message_text(ctx.bot, screen_id)
-        if ctx.safety.screen_is_sensitive(text or ""):
-            return None, None, None, None
-        answer = ctx.safety.manual_answer(ctx.manual_answers, ctx.bot, text or "")
-        if not answer:
-            return None, None, None, None
-        base_path = list((item or {}).get("path") or [])
-        target_route_id = (item or {}).get("route_id") if (item or {}).get("screen_id") == screen_id else None
-        for r in ctx.state.routes_all(ctx.bot):
-            if r["screen_id"] == screen_id and r.get("status") != "stale":
-                base_path = list(r["path"])
-                target_route_id = r.get("route_id")
-                break
-        return row, answer, base_path, target_route_id
-
-    def _record_manual_answer_bump(self) -> None:
-        ctx = self.ctx
-        ctx.bump_action()
-        ctx.metrics.text_answers_sent += 1
-        ctx.state.metric_incr(ctx.bot, "text_answers_sent", 1)
-
     async def maybe_answer_input(self, screen_id: str, item: dict | None) -> None:
         """Экран требует ввода: один ответ из manual_answers.json (без повторов)."""
-        ctx = self.ctx
-        row, answer, base_path, route_id = await asyncio.to_thread(self._prepare_manual_answer, screen_id, item)
-        if row is None or not answer:
-            return
-        once_key = f"answered:{screen_id}"
-        if ctx.current_screen_id != screen_id or ctx.current_msg is None:
-            ok = await self.return_to_screen(screen_id, base_path, route_id)
-            if not ok or ctx.current_screen_id != screen_id:
-                return
-        live_text = (
-            getattr(ctx.current_msg, "raw_text", None)
-            or getattr(ctx.current_msg, "text", None)
-            or ""
-        )
-        if live_text and ctx.safety.screen_is_sensitive(live_text):
-            return
-        from_rowid = ctx.current_msg_rowid
-        await ctx.ensure_action_budget_async()
-        outcome = await ctx.navigator.send_text(answer, why="manual_answer")
-        await asyncio.to_thread(self._record_manual_answer_bump)
-        if getattr(outcome, "delivered", False) or outcome.message is not None:
-            await asyncio.to_thread(ctx.state.progress_set, ctx.bot, once_key, "1")
-        if outcome.message is not None:
-            masked = "manual answer: [скрыто]"
-            msgs = [(_outcome_event_type(outcome.kind), outcome.message)]
-            for kind, m in (getattr(outcome, "extra_messages", None) or []):
-                msgs.append((_outcome_event_type(kind), m))
-            nav_idx = select_nav_index([m for _et, m in msgs])
-            observed = []
-            for i, (et, m) in enumerate(msgs):
-                is_nav = i == nav_idx
-                entry = masked if is_nav else f"{masked} (+{i})"
-                extra = {"step_type": "text"} if is_nav else None
-                ref, _created, rowid = await self._observer.observe(
-                    m,
-                    et,
-                    row["depth_min"] + 1,
-                    route_id,
-                    base_path,
-                    entry,
-                    None,
-                    create_route=is_nav,
-                    entry_extra=extra,
-                )
-                observed.append((m, ref, rowid))
-            nav_msg, nav_ref, nav_rowid = observed[nav_idx]
-            await asyncio.to_thread(
-                ctx.state.add_transition,
-                ctx.bot,
-                screen_id,
-                nav_ref.screen_id,
-                masked,
-                "manual_answer",
-                outcome.kind,
-                None,
-                route_id,
-                from_rowid,
-                nav_rowid,
-            )
-            ctx.set_position(nav_ref.screen_id, nav_msg, nav_rowid)
+        await self.manual_input.maybe_answer_input(screen_id, item)

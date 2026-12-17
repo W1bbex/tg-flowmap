@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from .alt_branch_prober import queue_alt_entry_if_eligible
 from .capture import capture_message, extract_buttons
 from .crawler_context import CrawlerContext
-from .crawler_helpers import _outcome_event_type, select_nav_index
+from .crawler_helpers import outcome_event_type, select_nav_index
 from .fingerprint import (
     button_fingerprint,
     normalize_text,
@@ -17,6 +18,26 @@ from .fingerprint import (
     screen_id_of,
 )
 from .models import ScreenRef
+
+
+def _build_route_path_steps(
+    parent_path: list[dict],
+    screen_id: str,
+    entry_action: str | None,
+    entry_button_fp: str | None,
+    entry_extra: dict | None,
+) -> list[dict]:
+    path_steps = list(parent_path)
+    if entry_action is None:
+        return path_steps
+    step = {
+        "screen_id": screen_id,
+        "action": entry_action,
+        "button_fp": entry_button_fp or "",
+    }
+    if entry_extra:
+        step.update(entry_extra)
+    return path_steps + [step]
 
 
 class ScreenObserver:
@@ -46,70 +67,160 @@ class ScreenObserver:
         )
         return capture, buttons, fp
 
-    def _queue_alt_entry_if_eligible(
+    def _resolve_effective_fingerprint(
+        self,
+        capture: Any,
+        buttons: list[Any],
+        base_fp: str,
+        context_key: str | None,
+        force_context_split: bool,
+    ) -> str:
+        ctx = self.ctx
+        if not context_key or not (force_context_split or base_fp in ctx.divergent_base_fps):
+            return base_fp
+        primary_ctx = ctx.primary_entry_context.get(base_fp)
+        if not force_context_split and not (primary_ctx and context_key != primary_ctx):
+            return base_fp
+        return screen_fingerprint(
+            capture.raw_text,
+            [e.to_dict() for e in capture.entities],
+            [b.to_dict() for b in buttons],
+            [m.to_dict() for m in capture.media],
+            ctx.volatile,
+            has_force_reply=capture.has_force_reply,
+            context_key=context_key,
+        )
+
+    def _upsert_screen_meta(
+        self,
+        screen_id: str,
+        fp: str,
+        depth: int,
+        raw_text: str,
+        requires_input: bool,
+    ) -> tuple[bool, bool, int | None]:
+        ctx = self.ctx
+        existing = ctx.state.get_screen_by_fp(ctx.bot, fp)
+        prev_depth = existing["depth_min"] if existing is not None else None
+        _, is_created = ctx.state.upsert_screen(
+            ctx.bot,
+            screen_id,
+            fp,
+            depth,
+            normalize_text(raw_text, ctx.volatile),
+            requires_input,
+        )
+        if not is_created and requires_input:
+            ctx.state.set_screen_requires_input(ctx.bot, screen_id, True)
+        became_eligible = (
+            (not is_created)
+            and (prev_depth is None or prev_depth >= ctx.cfg.max_depth)
+            and (depth < ctx.cfg.max_depth)
+        )
+        return is_created, became_eligible, prev_depth
+
+    def _persist_route_and_frontier(
         self,
         *,
         screen_id: str,
+        fp: str,
         base_fp: str,
-        existing_depth: int | None,
+        depth: int,
+        created: bool,
+        became_eligible: bool,
+        prev_depth: int | None,
         parent_route_id: str | None,
         parent_path: list[dict],
         entry_action: str | None,
         entry_button_fp: str | None,
         entry_extra: dict | None,
-        path_steps: list[dict],
-        route_id: str,
-        depth: int,
         context_key: str | None,
         buttons: list[Any],
+        pressable: list[Any],
+        requires_input: bool,
     ) -> None:
         ctx = self.ctx
-        if depth <= 0 or depth >= ctx.cfg.max_depth or not context_key or base_fp in ctx.divergent_base_fps:
-            return
-        if existing_depth is not None and existing_depth == 0:
-            return
-        primary_ctx = ctx.primary_entry_context.get(base_fp)
-        if not primary_ctx or context_key == primary_ctx:
-            return
-        from_screen = (
-            parent_path[-1]["screen_id"]
-            if parent_path
-            else (context_key.split("|", 1)[0] if "|" in context_key else None)
+        path_steps = _build_route_path_steps(
+            parent_path, screen_id, entry_action, entry_button_fp, entry_extra
         )
-        if not from_screen or from_screen == screen_id:
-            return
-        if any(step.get("screen_id") == screen_id for step in parent_path):
-            return
-        norm_entry = normalize_text(entry_action or "")
-        if any(bw and bw in norm_entry for bw in getattr(ctx.safety, "back_words", ())):
-            return
-        alt_key = (screen_id, context_key)
-        if alt_key in ctx.probed_alt_entries:
-            return
-        if any(
-            (a.get("original_screen_id"), a.get("entry_context")) == alt_key
-            for a in ctx.alt_entry_routes
-        ):
-            return
-        ctx.alt_entry_routes.append({
-            "original_screen_id": screen_id,
-            "base_fp": base_fp,
-            "entry_context": context_key,
-            "parent_route_id": parent_route_id,
-            "parent_path": list(parent_path),
-            "from_screen": from_screen,
-            "action_id": entry_button_fp or "",
-            "label": entry_action or "",
-            "entry_extra": dict(entry_extra) if entry_extra else None,
-            "route_id": route_id,
-            "path": list(path_steps),
-            "depth": depth,
-            "callbacks_by_pos": {
-                (b.row, b.col, b.button_type): b.callback_data
-                for b in buttons
-                if b.callback_data is not None
-            },
-        })
+        rfp = route_fingerprint(fp, parent_route_id, entry_action, entry_action_id=entry_button_fp)
+        route_id = route_id_of(rfp)
+        stored_route_id, _ = ctx.state.upsert_route(
+            ctx.bot, route_id, rfp, parent_route_id, screen_id, path_steps, depth
+        )
+        ctx.last_observed_route_id = stored_route_id
+        if (created or became_eligible) and depth < ctx.cfg.max_depth and (pressable or requires_input):
+            ctx.state.push_frontier(ctx.bot, stored_route_id, screen_id, path_steps, depth)
+        if not created and fp == base_fp:
+            queue_alt_entry_if_eligible(
+                ctx,
+                screen_id=screen_id,
+                base_fp=base_fp,
+                existing_depth=prev_depth,
+                parent_route_id=parent_route_id,
+                parent_path=parent_path,
+                entry_action=entry_action,
+                entry_button_fp=entry_button_fp,
+                entry_extra=entry_extra,
+                path_steps=path_steps,
+                route_id=stored_route_id,
+                depth=depth,
+                context_key=context_key,
+                buttons=buttons,
+            )
+
+    def _persist_message_and_route(
+        self,
+        *,
+        capture: Any,
+        buttons: list[Any],
+        pressable: list[Any],
+        screen_id: str,
+        fp: str,
+        base_fp: str,
+        depth: int,
+        created: bool,
+        became_eligible: bool,
+        prev_depth: int | None,
+        create_route: bool,
+        parent_route_id: str | None,
+        parent_path: list[dict],
+        entry_action: str | None,
+        entry_button_fp: str | None,
+        entry_extra: dict | None,
+        context_key: str | None,
+        requires_input: bool,
+    ) -> tuple[int, bool]:
+        ctx = self.ctx
+        msg_rowid = ctx.state.insert_message(capture, screen_id)
+        ctx.state.insert_button_instances(ctx.bot, screen_id, msg_rowid, buttons)
+        if created:
+            fps = [button_fingerprint(b.label, b.callback_hex, b.url, b.button_type) for b in buttons]
+            ctx.state.insert_buttons(ctx.bot, screen_id, msg_rowid, buttons, fps)
+
+        if create_route:
+            self._persist_route_and_frontier(
+                screen_id=screen_id,
+                fp=fp,
+                base_fp=base_fp,
+                depth=depth,
+                created=created,
+                became_eligible=became_eligible,
+                prev_depth=prev_depth,
+                parent_route_id=parent_route_id,
+                parent_path=parent_path,
+                entry_action=entry_action,
+                entry_button_fp=entry_button_fp,
+                entry_extra=entry_extra,
+                context_key=context_key,
+                buttons=buttons,
+                pressable=pressable,
+                requires_input=requires_input,
+            )
+
+        screen_row = ctx.state.get_screen_by_fp(ctx.bot, fp)
+        eff_req_input = bool(screen_row["requires_input"]) if screen_row else requires_input
+        return msg_rowid, eff_req_input
 
     async def observe(
         self,
@@ -128,62 +239,20 @@ class ScreenObserver:
         """Фиксирует экран: canonical screen + версионное сообщение + button instances + маршрут."""
         ctx = self.ctx
         capture, buttons, base_fp = self.capture_and_fp(msg, event_type)
-        effective_ctx = None
-        if context_key and (force_context_split or base_fp in ctx.divergent_base_fps):
-            primary_ctx = ctx.primary_entry_context.get(base_fp)
-            if force_context_split or (primary_ctx and context_key != primary_ctx):
-                effective_ctx = context_key
-
-        if effective_ctx:
-            fp = screen_fingerprint(
-                capture.raw_text,
-                [e.to_dict() for e in capture.entities],
-                [b.to_dict() for b in buttons],
-                [m.to_dict() for m in capture.media],
-                ctx.volatile,
-                has_force_reply=capture.has_force_reply,
-                context_key=effective_ctx,
-            )
-        else:
-            fp = base_fp
+        fp = self._resolve_effective_fingerprint(
+            capture, buttons, base_fp, context_key, force_context_split
+        )
         screen_id = screen_id_of(fp)
         ctx.base_fp_by_screen[screen_id] = base_fp
         allowed_types = ("callback", "reply") if ctx.cfg.press_reply_keyboard else ("callback",)
-        pressable = [
-            b for b in buttons
-            if not b.blocked_reason and b.button_type in allowed_types
-        ]
-        nav_labels = [
-            b.label for b in buttons
-            if not b.blocked_reason and b.button_type in allowed_types
-        ]
+        pressable = [b for b in buttons if not b.blocked_reason and b.button_type in allowed_types]
         requires_input = ctx.safety.screen_requires_input(
-            capture.raw_text,
-            capture.has_force_reply,
-            nav_labels,
+            capture.raw_text, capture.has_force_reply, [b.label for b in pressable]
         )
 
-        def _upsert_screen_meta() -> tuple[bool, bool, int | None]:
-            existing = ctx.state.get_screen_by_fp(ctx.bot, fp)
-            prev_depth = existing["depth_min"] if existing is not None else None
-            _, is_created = ctx.state.upsert_screen(
-                ctx.bot,
-                screen_id,
-                fp,
-                depth,
-                normalize_text(capture.raw_text, ctx.volatile),
-                requires_input,
-            )
-            if not is_created and requires_input:
-                ctx.state.set_screen_requires_input(ctx.bot, screen_id, True)
-            became_eligible = (
-                (not is_created)
-                and (prev_depth is None or prev_depth >= ctx.cfg.max_depth)
-                and (depth < ctx.cfg.max_depth)
-            )
-            return is_created, became_eligible, prev_depth
-
-        created, became_eligible, prev_depth = await asyncio.to_thread(_upsert_screen_meta)
+        created, became_eligible, prev_depth = await asyncio.to_thread(
+            self._upsert_screen_meta, screen_id, fp, depth, capture.raw_text, requires_input
+        )
         if created and context_key and fp == base_fp and base_fp not in ctx.primary_entry_context:
             ctx.primary_entry_context[base_fp] = context_key
         ctx.graph.add_node(screen_id)
@@ -194,55 +263,19 @@ class ScreenObserver:
                 primary_media.file_path = await ctx.navigator.download_media(msg, ctx.media_dir)
 
         ctx.last_observed_route_id = None
-
-        def _persist_message_and_route() -> tuple[int, bool]:
-            msg_rowid = ctx.state.insert_message(capture, screen_id)
-            ctx.state.insert_button_instances(ctx.bot, screen_id, msg_rowid, buttons)
-            if created:
-                fps = [button_fingerprint(b.label, b.callback_hex, b.url, b.button_type) for b in buttons]
-                ctx.state.insert_buttons(ctx.bot, screen_id, msg_rowid, buttons, fps)
-
-            if create_route:
-                path_steps = list(parent_path)
-                if entry_action is not None:
-                    step = {
-                        "screen_id": screen_id,
-                        "action": entry_action,
-                        "button_fp": entry_button_fp or "",
-                    }
-                    if entry_extra:
-                        step.update(entry_extra)
-                    path_steps = path_steps + [step]
-                rfp = route_fingerprint(fp, parent_route_id, entry_action, entry_action_id=entry_button_fp)
-                route_id = route_id_of(rfp)
-                stored_route_id, _ = ctx.state.upsert_route(
-                    ctx.bot, route_id, rfp, parent_route_id, screen_id, path_steps, depth
-                )
-                ctx.last_observed_route_id = stored_route_id
-                if (created or became_eligible) and depth < ctx.cfg.max_depth and (pressable or requires_input):
-                    ctx.state.push_frontier(ctx.bot, stored_route_id, screen_id, path_steps, depth)
-                if not created and fp == base_fp:
-                    self._queue_alt_entry_if_eligible(
-                        screen_id=screen_id,
-                        base_fp=base_fp,
-                        existing_depth=prev_depth,
-                        parent_route_id=parent_route_id,
-                        parent_path=parent_path,
-                        entry_action=entry_action,
-                        entry_button_fp=entry_button_fp,
-                        entry_extra=entry_extra,
-                        path_steps=path_steps,
-                        route_id=stored_route_id,
-                        depth=depth,
-                        context_key=context_key,
-                        buttons=buttons,
-                    )
-
-            screen_row = ctx.state.get_screen_by_fp(ctx.bot, fp)
-            eff_req_input = bool(screen_row["requires_input"]) if screen_row else requires_input
-            return msg_rowid, eff_req_input
-
-        msg_rowid, eff_req_input = await asyncio.to_thread(_persist_message_and_route)
+        persist_ctx = {
+            "capture": capture, "buttons": buttons, "pressable": pressable,
+            "screen_id": screen_id, "fp": fp, "base_fp": base_fp,
+            "depth": depth, "created": created, "became_eligible": became_eligible,
+            "prev_depth": prev_depth, "create_route": create_route,
+            "parent_route_id": parent_route_id, "parent_path": parent_path,
+            "entry_action": entry_action, "entry_button_fp": entry_button_fp,
+            "entry_extra": entry_extra, "context_key": context_key,
+            "requires_input": requires_input,
+        }
+        msg_rowid, eff_req_input = await asyncio.to_thread(
+            lambda: self._persist_message_and_route(**persist_ctx)
+        )
 
         if ctx.current_msg is not None and getattr(msg, "id", None) == getattr(ctx.current_msg, "id", None):
             ctx.set_position(
@@ -283,7 +316,7 @@ class ScreenObserver:
                 entry = entry_prefix if i == 0 else f"{entry_prefix} (+{i})"
             ref, created, rowid = await self.observe(
                 m,
-                _outcome_event_type(kind),
+                outcome_event_type(kind),
                 depth,
                 None,
                 [],

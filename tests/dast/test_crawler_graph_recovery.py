@@ -140,6 +140,7 @@ def test_execute_direct_action_answers_buttonless_input_and_binds_target_route(c
 
     nav = FakeNavigator(start_msg, {b"ask": {"kind": "new", "msg": ask_msg}})
     nav.text_msg = done_msg
+    cfg.allow_manual_answers = True
     crawler, _ = make_crawler(cfg, state, nav, BOT, tmp_path)
     crawler.context.manual_answers = {
         BOT: {"screens": [{"match": "Введите ваш email:", "match_type": "exact", "answer": "user@example.com"}]}
@@ -634,7 +635,7 @@ def test_alt_entry_persistence_max_depth_loading_and_distinct_route_ids(cfg, sta
     crawler2.context.load_divergent_contexts()
     assert len(crawler2.context.alt_entry_routes) == 1
     assert crawler2.context.alt_entry_routes[0]["callbacks_by_pos"][(0, 0, "callback")] == b"cb_bytes"
-    assert asyncio.run(crawler2._probe_next_alt_entry()) is False
+    assert asyncio.run(crawler2.alt_prober.probe_next()) is False
     assert crawler2.context.depth_limited_alt_probes == 1
 
     # 2. _probe_next_alt_entry uses select_nav_index so Loading does not hide divergent real destination
@@ -693,7 +694,7 @@ def test_alt_entry_persistence_max_depth_loading_and_distinct_route_ids(cfg, sta
             "depth": 1,
             "callbacks_by_pos": {(0, 0, "callback"): b"other"},
         }]
-        return await crawler3._probe_next_alt_entry()
+        return await crawler3.alt_prober.probe_next()
 
     diverged = asyncio.run(run_probe_test())
     assert diverged is True

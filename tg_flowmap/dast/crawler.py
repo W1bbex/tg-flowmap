@@ -17,17 +17,12 @@ import asyncio
 from pathlib import Path
 
 from .action_runner import ActionRunner
+from .alt_branch_prober import AltBranchProber
 from .config import Config
 from .crawler_context import CrawlerContext
-from .crawler_helpers import AbortScan, _outcome_event_type, run_db_shielded, select_nav_index
-from .fingerprint import (
-    entry_context_of,
-    match_button_instance,
-    route_fingerprint,
-    route_id_of,
-    screen_id_of,
-    stable_action_id,
-)
+from .crawler_helpers import AbortScan, run_db_shielded
+from .fingerprint import route_fingerprint, route_id_of
+from .frontier_explorer import FrontierExplorer
 from .models import ScreenRef
 from .navigation_executor import NavigationExecutor
 from .navigation_graph import NavigationGraph
@@ -86,7 +81,18 @@ class BotCrawler:
             observer=self.observer,
             execute_local_path=lambda path_edges: self.action_runner.execute_local_path(path_edges),
         )
+        self.frontier_explorer = FrontierExplorer(
+            self.context,
+            observer=self.observer,
+            recovery=self.recovery,
+        )
         self.action_runner = ActionRunner(
+            self.context,
+            observer=self.observer,
+            recovery=self.recovery,
+            frontier_explorer=self.frontier_explorer,
+        )
+        self.alt_prober = AltBranchProber(
             self.context,
             observer=self.observer,
             recovery=self.recovery,
@@ -300,7 +306,7 @@ class BotCrawler:
             and ctx.state.progress_get(ctx.bot, f"answered:{screen_id}", "") != "1"
         ):
             return True
-        pressable = self.action_runner._load_explore_pressable(screen_id)
+        pressable = self.frontier_explorer.load_pressable(screen_id)
         if not pressable:
             return True
         return any(
@@ -403,334 +409,29 @@ class BotCrawler:
                 failed_targets.add(plan.target_screen_id)
             ctx.bump_errors()
 
-    async def _enter_alt_branch(self, alt: dict):
+    def _eligible_unexplored_actions(self) -> dict[str, list[dict]]:
         ctx = self.context
-        from_screen = alt["from_screen"]
-        parent_route = alt.get("parent_route_id")
-        parent_path = alt.get("parent_path") or []
-        if ctx.current_screen_id != from_screen or ctx.current_msg is None:
-            ok = await self.recovery.return_to_screen(from_screen, parent_path, parent_route)
-            if not ok or ctx.current_msg is None:
-                return None, None
-
-        def _prepare_entry():
-            actions = ctx.state.actions_for_screen(ctx.bot, from_screen)
-            act = next((a for a in actions if a["action_id"] == alt.get("action_id")), None)
-            if act is None and alt.get("label"):
-                act = next((a for a in actions if a["label"] == alt["label"]), None)
-            if act is None:
-                return None
-            instances = (
-                ctx.state.button_instances_for_message(ctx.current_msg_rowid)
-                if ctx.current_msg_rowid
-                else []
-            ) or ctx.state.button_instances_for_screen(ctx.bot, from_screen)
-            matched_inst, conf, _ = match_button_instance(act, instances)
-            if matched_inst is None or conf < 0.8:
-                return None
-            btn = ctx.executor.to_button_ref(matched_inst, ctx.current_msg.id)
-            if btn.blocked_reason or btn.requires_password:
-                return None
-            if ctx.safety is not None:
-                scr_row = ctx.state.get_screen(ctx.bot, from_screen)
-                scr_txt = (scr_row["text_norm"] or "") if scr_row else ""
-                can_press, _ = ctx.safety.button_verdict(
-                    label=btn.label,
-                    button_type=btn.button_type,
-                    screen_text=scr_txt,
-                    callback_data=btn.callback_data,
-                    requires_password=btn.requires_password,
-                )
-                if not can_press:
-                    return None
-            return btn
-
-        entry_btn = await asyncio.to_thread(_prepare_entry)
-        if entry_btn is None:
-            return None, None
-        await ctx.ensure_action_budget_async()
-        enter_outcome = await ctx.navigator.press_button(entry_btn, ctx.current_msg.id)
-        await asyncio.to_thread(ctx.record_button_press, entry_btn.button_type, enter_outcome, "local_nav")
-        if enter_outcome.message is None:
-            return None, None
-        return enter_outcome, entry_btn
-
-    def _alt_probe_candidates(self, original_sid: str, alt: dict) -> list[tuple[dict, set[str]]]:
-        ctx = self.context
-        alt_cb_by_pos = alt.get("callbacks_by_pos") or {}
-        orig_msgs = ctx.state.button_instances_for_screen(ctx.bot, original_sid)
-        orig_cb_by_pos = {
-            (inst.get("row"), inst.get("col"), inst.get("button_type")): inst.get("callback_data")
-            for inst in orig_msgs
-        }
-        outgoing = ctx.graph.get_outgoing(original_sid)
-        allowed_types = ("callback", "reply") if ctx.cfg.press_reply_keyboard else ("callback",)
-        candidates: list[tuple[int, dict, set[str]]] = []
-        for act in ctx.state.actions_for_screen(ctx.bot, original_sid):
-            if act.get("blocked_reason") or act.get("button_type") not in allowed_types:
-                continue
-            norm_lbl = (act.get("label_norm") or "").lower()
-            if any(bw and bw in norm_lbl for bw in getattr(ctx.safety, "back_words", ())):
-                continue
-            dsts = {e.destination_screen_id for e in outgoing if e.action_id == act["action_id"]}
-            if not dsts:
-                continue
-            pos = (act.get("row"), act.get("col"), act.get("button_type"))
-            token_changed = int(alt_cb_by_pos.get(pos) == orig_cb_by_pos.get(pos))
-            candidates.append((token_changed, act, dsts))
-        candidates.sort(key=lambda item: item[0])
-        return [(act, dsts) for _, act, dsts in candidates[:3]]
-
-    async def _split_alt_screen(self, alt: dict, entered_msg: object, enter_kind: str) -> tuple[str, str | None, list[dict]]:
-        ctx = self.context
-        ctx.divergent_base_fps.add(alt["base_fp"])
-        await asyncio.to_thread(ctx.save_divergent_contexts)
-        split_ref, _split_created, _split_rowid = await self.observer.observe(
-            entered_msg,
-            _outcome_event_type(enter_kind),
-            alt["depth"],
-            alt["parent_route_id"],
-            alt["parent_path"],
-            alt["label"],
-            alt["action_id"],
-            create_route=True,
-            entry_extra=alt.get("entry_extra"),
-            context_key=alt["entry_context"],
-            force_context_split=True,
+        unexplored = ctx.state.unexplored_actions_all(
+            ctx.bot,
+            include_reply=ctx.cfg.press_reply_keyboard,
         )
-        split_route_id = ctx.last_observed_route_id
-        split_path = list(alt["parent_path"]) + [
-            {
-                "screen_id": split_ref.screen_id,
-                "action": alt["label"],
-                "button_fp": alt["action_id"],
-                **(alt.get("entry_extra") or {}),
-            }
-        ]
+        screens = ctx.state.screens_all(ctx.bot)
+        eligible = {
+            screen["screen_id"]
+            for screen in screens
+            if screen["depth_min"] < ctx.cfg.max_depth
+        }
+        return {
+            sid: acts for sid, acts in unexplored.items()
+            if sid in eligible and acts
+        }
 
-        def _retarget() -> None:
-            ctx.graph.retarget_edge(
-                alt["from_screen"],
-                alt["action_id"],
-                alt["original_screen_id"],
-                split_ref.screen_id,
-                result_type=enter_kind,
-            )
-            ctx.state.retarget_transitions(
-                ctx.bot,
-                alt["from_screen"],
-                alt["label"],
-                alt["original_screen_id"],
-                split_ref.screen_id,
-            )
-            if alt.get("route_id"):
-                ctx.state.delete_route(ctx.bot, alt["route_id"])
-
-        await asyncio.to_thread(_retarget)
-        return split_ref.screen_id, split_route_id, split_path
-
-    async def _probe_next_alt_entry(self) -> bool:
-        ctx = self.context
-        if not ctx.alt_entry_routes:
-            return False
-        alt = ctx.alt_entry_routes[0]
-        if int(alt.get("depth") or 0) >= ctx.cfg.max_depth:
-            ctx.alt_entry_routes.pop(0)
-            ctx.depth_limited_alt_probes += 1
-            await asyncio.to_thread(ctx.save_divergent_contexts)
-            return False
-
-        alt = ctx.alt_entry_routes.pop(0)
-        alt_key = (alt["original_screen_id"], alt["entry_context"])
-        try:
-            if alt["base_fp"] in ctx.divergent_base_fps:
-                enter_outcome, _ = await self._enter_alt_branch(alt)
-                if enter_outcome is None or enter_outcome.message is None:
-                    ctx.probed_alt_entries.add(alt_key)
-                    return False
-                split_sid, split_route_id, _ = await self._split_alt_screen(
-                    alt, enter_outcome.message, enter_outcome.kind
-                )
-                split_rowid = await asyncio.to_thread(
-                    lambda: (ctx.state.latest_message_with_details(ctx.bot, split_sid) or {}).get("id")
-                )
-                ctx.probed_alt_entries.add(alt_key)
-                ctx.set_position(split_sid, enter_outcome.message, split_rowid, route_id=split_route_id)
-                await asyncio.to_thread(ctx.save_divergent_contexts)
-                return True
-
-            candidates = await asyncio.to_thread(self._alt_probe_candidates, alt["original_screen_id"], alt)
-            if not candidates:
-                ctx.probed_alt_entries.add(alt_key)
-                return False
-
-            enter_outcome, _ = await self._enter_alt_branch(alt)
-            if enter_outcome is None or enter_outcome.message is None:
-                ctx.probed_alt_entries.add(alt_key)
-                return False
-            nav_res = await self.observer.observe_outcome_messages(enter_outcome, depth=alt["depth"])
-            if nav_res is None:
-                ctx.probed_alt_entries.add(alt_key)
-                return False
-            entered_msg, entered_ref, entered_rowid = nav_res
-            ctx.set_position(entered_ref.screen_id, entered_msg, entered_rowid)
-
-            for idx, (cand, expected_dsts) in enumerate(candidates):
-                if idx > 0 and (ctx.current_msg is not entered_msg or ctx.current_screen_id != entered_ref.screen_id):
-                    enter_outcome, _ = await self._enter_alt_branch(alt)
-                    if enter_outcome is None or enter_outcome.message is None:
-                        break
-                    nav_res2 = await self.observer.observe_outcome_messages(enter_outcome, depth=alt["depth"])
-                    if nav_res2 is None:
-                        break
-                    entered_msg, entered_ref, entered_rowid = nav_res2
-                    ctx.set_position(entered_ref.screen_id, entered_msg, entered_rowid)
-
-                def _prep_cand():
-                    instances = (
-                        ctx.state.button_instances_for_message(ctx.current_msg_rowid)
-                        if ctx.current_msg_rowid
-                        else []
-                    ) or ctx.state.button_instances_for_screen(ctx.bot, entered_ref.screen_id)
-                    matched, conf, _ = match_button_instance(cand, instances)
-                    if matched is None or conf < 0.8:
-                        return None
-                    btn = ctx.executor.to_button_ref(matched, ctx.current_msg.id)
-                    if btn.blocked_reason or btn.requires_password:
-                        return None
-                    if ctx.safety is not None:
-                        scr = ctx.state.get_screen(ctx.bot, entered_ref.screen_id)
-                        ok, _ = ctx.safety.button_verdict(
-                            label=btn.label,
-                            button_type=btn.button_type,
-                            screen_text=(scr["text_norm"] or "") if scr else "",
-                            callback_data=btn.callback_data,
-                            requires_password=btn.requires_password,
-                        )
-                        if not ok:
-                            return None
-                    return btn
-
-                cand_btn = await asyncio.to_thread(_prep_cand)
-                if cand_btn is None:
-                    continue
-                if alt["depth"] >= ctx.cfg.max_depth:
-                    ctx.depth_limited_alt_probes += 1
-                    break
-                await ctx.ensure_action_budget_async()
-                probe_out = await ctx.navigator.press_button(cand_btn, ctx.current_msg.id)
-                if probe_out.kind not in ("edit", "new") or probe_out.message is None:
-                    await asyncio.to_thread(ctx.record_button_press, cand_btn.button_type, probe_out, "local_nav")
-                    continue
-
-                probe_msgs = [
-                    ("edit" if probe_out.kind == "edit" else "new", probe_out.message),
-                    *(getattr(probe_out, "extra_messages", None) or []),
-                ]
-                nav_idx = select_nav_index([m for _k, m in probe_msgs]) if len(probe_msgs) > 1 else 0
-                nav_kind, nav_msg = probe_msgs[nav_idx]
-                _, _, dest_fp = await asyncio.to_thread(
-                    self.observer.capture_and_fp, nav_msg, _outcome_event_type(nav_kind)
-                )
-                dest_sid_preview = screen_id_of(dest_fp)
-                if dest_sid_preview in expected_dsts:
-                    await asyncio.to_thread(ctx.record_button_press, cand_btn.button_type, probe_out, "local_nav")
-                    obs_same = await self.observer.observe_outcome_messages(probe_out, depth=alt["depth"] + 1)
-                    if obs_same is not None:
-                        ctx.set_position(obs_same[1].screen_id, obs_same[0], obs_same[2])
-                    continue
-
-                # Расхождение подтверждено: расщепляем экран по контексту входа
-                split_sid, split_route_id, split_path = await self._split_alt_screen(
-                    alt, entered_msg, enter_outcome.kind
-                )
-                split_act_id = stable_action_id(
-                    source_screen_id=split_sid,
-                    row=int(cand.get("row") or 0),
-                    col=int(cand.get("col") or 0),
-                    label=str(cand.get("label") or ""),
-                    button_type=str(cand.get("button_type") or "callback"),
-                    style_icon_id=cand.get("style_icon_id"),
-                    requires_password=bool(cand.get("style_requires_password")),
-                    url=cand.get("url"),
-                )
-                dest_ctx = entry_context_of(split_sid, split_act_id, cand.get("label"))
-                dest_ref, _dest_created, dest_rowid = await self.observer.observe(
-                    nav_msg,
-                    _outcome_event_type(nav_kind),
-                    alt["depth"] + 1,
-                    split_route_id,
-                    split_path,
-                    str(cand.get("label") or ""),
-                    split_act_id,
-                    create_route=True,
-                    entry_extra={
-                        "step_type": "button",
-                        "action_id": split_act_id,
-                        "row": cand.get("row"),
-                        "col": cand.get("col"),
-                        "label": cand.get("label"),
-                        "button_type": cand.get("button_type"),
-                    },
-                    context_key=dest_ctx,
-                )
-                dest_route_id = ctx.last_observed_route_id
-                for extra_i, (ekind, emsg) in enumerate(probe_msgs):
-                    if extra_i == nav_idx:
-                        continue
-                    await self.observer.observe(
-                        emsg,
-                        _outcome_event_type(ekind),
-                        alt["depth"] + 1,
-                        None,
-                        [],
-                        None,
-                        None,
-                        create_route=False,
-                        context_key=dest_ctx,
-                    )
-
-                def _commit_divergent() -> None:
-                    b_db_id = ctx.state.button_db_id(ctx.bot, split_sid, cand.get("row"), cand.get("col"))
-                    press_aid = str(getattr(probe_out, "action_id", None) or "")
-                    ctx.state.add_transition(
-                        ctx.bot,
-                        split_sid,
-                        dest_ref.screen_id,
-                        str(cand.get("label") or ""),
-                        str(cand.get("button_type") or "callback"),
-                        nav_kind,
-                        b_db_id,
-                        split_route_id,
-                        entered_rowid,
-                        dest_rowid,
-                        action_id=press_aid or None,
-                    )
-                    if probe_out.callback is not None and b_db_id is not None:
-                        ctx.state.add_callback(ctx.bot, b_db_id, press_aid, probe_out.callback)
-                    ctx.graph.record_transition(
-                        source_screen_id=split_sid,
-                        action_id=split_act_id,
-                        destination_screen_id=dest_ref.screen_id,
-                        result_type=nav_kind,
-                        success=True,
-                    )
-                    ctx.state.mark_action_explored(ctx.bot, split_act_id)
-                    ctx.record_button_press(cand_btn.button_type, probe_out, "explore")
-                    ctx.set_position(dest_ref.screen_id, nav_msg, dest_rowid, route_id=dest_route_id)
-
-                await asyncio.to_thread(_commit_divergent)
-                ctx.probed_alt_entries.add(alt_key)
-                await asyncio.to_thread(ctx.save_divergent_contexts)
-                return True
-
-            ctx.probed_alt_entries.add(alt_key)
-            await asyncio.to_thread(ctx.save_divergent_contexts)
-            return False
-        except AbortScan:
-            ctx.alt_entry_routes.insert(0, alt)
-            ctx.probed_alt_entries.discard(alt_key)
-            raise
+    async def _finish_legacy_loop(self, failed_targets: set[str]) -> None:
+        if failed_targets:
+            self.context.exhausted_unexplored = True
+            return
+        if await asyncio.to_thread(self._eligible_unexplored_actions):
+            self.context.exhausted_unexplored = True
 
     async def _loop(self) -> None:
         ctx = self.context
@@ -751,46 +452,17 @@ class BotCrawler:
                 continue
 
             if nav_mode == "legacy":
-                if failed_targets:
-                    ctx.exhausted_unexplored = True
-                else:
-                    unexplored_legacy = await asyncio.to_thread(
-                        ctx.state.unexplored_actions_all,
-                        ctx.bot,
-                        include_reply=ctx.cfg.press_reply_keyboard,
-                    )
-                    screens_legacy = await asyncio.to_thread(ctx.state.screens_all, ctx.bot)
-                    eligible_legacy = {
-                        screen["screen_id"]
-                        for screen in screens_legacy
-                        if screen["depth_min"] < ctx.cfg.max_depth
-                    }
-                    if any(sid in eligible_legacy for sid in unexplored_legacy):
-                        ctx.exhausted_unexplored = True
+                await self._finish_legacy_loop(failed_targets)
                 return
 
-            unexplored = await asyncio.to_thread(
-                ctx.state.unexplored_actions_all,
-                ctx.bot,
-                include_reply=ctx.cfg.press_reply_keyboard,
-            )
-            screens = await asyncio.to_thread(ctx.state.screens_all, ctx.bot)
-            eligible = {
-                screen["screen_id"]
-                for screen in screens
-                if screen["depth_min"] < ctx.cfg.max_depth
-            }
-            eligible_unexplored = {
-                sid: acts for sid, acts in unexplored.items()
-                if sid in eligible and acts
-            }
+            eligible_unexplored = await asyncio.to_thread(self._eligible_unexplored_actions)
             unexplored = {
                 sid: acts for sid, acts in eligible_unexplored.items()
                 if sid not in failed_targets
             }
             if not unexplored:
                 if ctx.alt_entry_routes and not eligible_unexplored:
-                    await self._probe_next_alt_entry()
+                    await self.alt_prober.probe_next()
                     continue
                 if eligible_unexplored:
                     ctx.exhausted_unexplored = True

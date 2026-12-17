@@ -3,25 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import Any
 
 from .config import DEFAULT_BACK_WORDS
 from .crawler_context import CrawlerContext
-from .crawler_helpers import _outcome_event_type, select_nav_index
-from .fingerprint import (
-    entry_context_of,
-    match_button_instance,
-    route_fingerprint,
-    route_id_of,
-    stable_action_id,
-)
-from .models import ButtonRef, ScreenRef
+from .fingerprint import entry_context_of, route_fingerprint, route_id_of
+from .frontier_explorer import FrontierExplorer
+from .models import ButtonRef
 from .observer import ScreenObserver
 from .recovery import RecoveryService
 
-logger = logging.getLogger(__name__)
-_BACK_WORD_SET = frozenset(w.lower() for w in DEFAULT_BACK_WORDS)
+
+def _is_back_action(ctx: CrawlerContext, label: str) -> bool:
+    if ctx.safety is not None:
+        return ctx.safety.is_back(label)
+    lnorm = (label or "").strip().lower()
+    return any(w.lower() == lnorm for w in DEFAULT_BACK_WORDS)
 
 
 class ActionRunner:
@@ -32,10 +29,14 @@ class ActionRunner:
         context: CrawlerContext,
         observer: ScreenObserver,
         recovery: RecoveryService,
+        frontier_explorer: FrontierExplorer | None = None,
     ) -> None:
         self.ctx = context
         self._observer = observer
         self._recovery = recovery
+        self._frontier_explorer = frontier_explorer or FrontierExplorer(
+            context, observer, recovery
+        )
 
     def _mark_edge_unstable(self, source_screen_id: str, action_id: str) -> None:
         ctx = self.ctx
@@ -263,7 +264,7 @@ class ActionRunner:
                 (
                     a for a in actions
                     if edge.action_id in (a.get("action_id", ""), a.get("button_fp", ""))
-                    or (edge.action_id == "act_back" and a.get("label", "").lower() in _BACK_WORD_SET)
+                    or (edge.action_id == "act_back" and _is_back_action(ctx, str(a.get("label", ""))))
                 ),
                 None,
             )
@@ -340,213 +341,8 @@ class ActionRunner:
 
         return True
 
-    def _load_explore_pressable(self, screen_id: str) -> list[ButtonRef]:
-        ctx = self.ctx
-        buttons = ctx.state.buttons_for_screen(ctx.bot, screen_id)
-        allowed_types = ("callback", "reply") if ctx.cfg.press_reply_keyboard else ("callback",)
-        return [b for b in buttons if not b.blocked_reason and b.button_type in allowed_types]
-
-    def _prepare_explore_button(self, screen_id: str, b: ButtonRef) -> tuple[str, ButtonRef | None]:
-        ctx = self.ctx
-        cur_instances = (
-            ctx.state.button_instances_for_message(ctx.current_msg_rowid)
-            if ctx.current_msg_rowid
-            else []
-        ) or ctx.state.button_instances_for_screen(ctx.bot, screen_id)
-
-        matched_inst, conf, _ = match_button_instance(b, cur_instances)
-        if matched_inst is None or conf < 0.8:
-            logger.warning(
-                f"Пропуск нажатия кнопки {b.label!r}: "
-                f"актуальный экземпляр не найден или низкая уверенность ({conf:.2f} < 0.8)"
-            )
-            ctx.state.errors_add(
-                ctx.bot,
-                "stale_button",
-                f"Кнопка {b.label!r} не найдена на актуальном экране (confidence={conf:.2f})",
-            )
-            ctx.bump_errors()
-            return "skip", None
-
-        btn_to_press = ctx.executor.to_button_ref(matched_inst, ctx.current_msg.id)
-        btn_to_press.db_id = b.db_id
-
-        if ctx.safety is not None:
-            scr_row = ctx.state.get_screen(ctx.bot, screen_id)
-            scr_txt = (scr_row["text_norm"] or "") if scr_row else ""
-            can_press, block_reason = ctx.safety.button_verdict(
-                label=btn_to_press.label,
-                button_type=btn_to_press.button_type,
-                screen_text=scr_txt,
-                callback_data=btn_to_press.callback_data,
-                requires_password=btn_to_press.requires_password,
-            )
-            if not can_press:
-                logger.warning(
-                    f"Пропуск нажатия кнопки {btn_to_press.label!r} по live SafetyFilter: {block_reason}"
-                )
-                return "skip", None
-        return "press", btn_to_press
-
     async def explore(self, item: dict) -> bool:
-        ctx = self.ctx
-        screen_id = item["screen_id"]
-        path = item["path"]
-        depth = item["depth"]
-        if depth >= ctx.cfg.max_depth:
-            return True
-        pressable = await asyncio.to_thread(self._load_explore_pressable, screen_id)
-        for b in pressable:
-            if ctx.stopped:
-                return True
-            if b.db_id is not None and await asyncio.to_thread(ctx.state.button_explored, ctx.bot, b.db_id):
-                continue
-            await ctx.ensure_action_budget_async()
-            if ctx.current_screen_id != screen_id or ctx.current_msg is None:
-                ok = await self._recovery.return_to_screen(screen_id, path, item.get("route_id"))
-                if not ok:
-                    await asyncio.to_thread(
-                        ctx.state.errors_add,
-                        ctx.bot,
-                        "replay_failed",
-                        f"не удалось вернуться на экран {screen_id} для кнопки {b.label!r}",
-                    )
-                    ctx.bump_errors()
-                    return False
-
-            action_state, btn_to_press = await asyncio.to_thread(
-                self._prepare_explore_button, screen_id, b
-            )
-            if action_state != "press" or btn_to_press is None:
-                continue
-
-            await ctx.ensure_action_budget_async()
-            outcome = await ctx.navigator.press_button(btn_to_press, ctx.current_msg.id)
-            await self.record_press(btn_to_press, item, outcome, depth)
-            if outcome.kind == "error":
-                ctx.bump_errors()
-            elif outcome.kind in ("edit", "new", "answer_only"):
-                ctx.reset_errors()
-        await self._recovery.maybe_answer_input(screen_id, item)
-        return True
-
-    def _begin_record_press(self, b: ButtonRef, item: dict) -> tuple[str, int | None]:
-        ctx = self.ctx
-        act_id = stable_action_id(
-            source_screen_id=item["screen_id"],
-            row=b.row,
-            col=b.col,
-            label=b.label,
-            button_type=b.button_type,
-            style_icon_id=b.style_icon_id,
-            requires_password=b.requires_password,
-            url=b.url,
-        )
-        return act_id, ctx.current_msg_rowid
-
-    def _finish_record_press(
-        self,
-        b: ButtonRef,
-        item: dict,
-        outcome: Any,
-        act_id: str,
-        from_rowid: int | None,
-        to_screen_id: str | None,
-        to_rowid: int | None,
-    ) -> None:
-        ctx = self.ctx
-        route_id = item.get("route_id")
-        press_action_id = str(getattr(outcome, "action_id", None) or "")
-        ctx.state.add_transition(
-            ctx.bot,
-            item["screen_id"],
-            to_screen_id,
-            b.label,
-            b.button_type,
-            outcome.kind,
-            b.db_id,
-            route_id,
-            from_rowid,
-            to_rowid,
-            action_id=press_action_id or None,
-        )
-        if outcome.callback is not None and b.db_id is not None:
-            ctx.state.add_callback(
-                ctx.bot, b.db_id, press_action_id, outcome.callback
-            )
-
-        dst_screen = to_screen_id or (item["screen_id"] if outcome.kind == "answer_only" else None)
-        if dst_screen:
-            ctx.graph.record_transition(
-                source_screen_id=item["screen_id"],
-                action_id=act_id,
-                destination_screen_id=dst_screen,
-                result_type=outcome.kind,
-                success=(outcome.kind in ("edit", "new", "answer_only")),
-            )
-        if outcome.kind in ("edit", "new", "answer_only"):
-            ctx.action_attempts.pop(act_id, None)
-            ctx.state.mark_action_explored(ctx.bot, act_id)
-        else:
-            ctx.action_attempts[act_id] = ctx.action_attempts.get(act_id, 0) + 1
-        ctx.record_button_press(b.button_type, outcome, purpose="explore")
+        return await self._frontier_explorer.explore(item)
 
     async def record_press(self, b: ButtonRef, item: dict, outcome, depth: int) -> None:
-        ctx = self.ctx
-        act_id, from_rowid = await asyncio.to_thread(self._begin_record_press, b, item)
-        route_id = item.get("route_id")
-        path = item["path"]
-
-        msgs: list[tuple[str, object]] = []
-        if outcome.message is not None:
-            msgs.append((_outcome_event_type(outcome.kind), outcome.message))
-        for kind, m in (getattr(outcome, "extra_messages", None) or []):
-            msgs.append((_outcome_event_type(kind), m))
-
-        nav_idx = select_nav_index([m for _event_type, m in msgs])
-        observed: list[tuple[object, ScreenRef, bool, int, str | None]] = []
-        for i, (event_type, m) in enumerate(msgs):
-            is_nav = i == nav_idx
-            entry = b.label if is_nav else f"{b.label} (+{i})"
-            extra = (
-                {
-                    "step_type": "button",
-                    "action_id": act_id,
-                    "row": b.row,
-                    "col": b.col,
-                    "label": b.label,
-                    "button_type": b.button_type,
-                }
-                if is_nav
-                else None
-            )
-            ref, created, rowid = await self._observer.observe(
-                m,
-                event_type,
-                depth + 1,
-                route_id,
-                path,
-                entry,
-                act_id if is_nav else None,
-                create_route=is_nav,
-                entry_extra=extra,
-                context_key=entry_context_of(item["screen_id"], act_id, b.label) if is_nav else None,
-            )
-            observed.append((m, ref, created, rowid, ctx.last_observed_route_id if is_nav else None))
-
-        to_screen_id: str | None = None
-        to_rowid: int | None = None
-        nav_created = False
-        if observed:
-            nav_msg, nav_ref, nav_created, to_rowid, nav_route_id = observed[nav_idx]
-            to_screen_id = nav_ref.screen_id
-            ctx.set_position(to_screen_id, nav_msg, to_rowid, route_id=nav_route_id)
-        else:
-            ctx.current_msg_rowid = from_rowid
-
-        await asyncio.to_thread(
-            self._finish_record_press, b, item, outcome, act_id, from_rowid, to_screen_id, to_rowid
-        )
-
-        if nav_created and to_screen_id:
-            await self._recovery.maybe_answer_input(to_screen_id, item)
+        await self._frontier_explorer.record_press(b, item, outcome, depth)

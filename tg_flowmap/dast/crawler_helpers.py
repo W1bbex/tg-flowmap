@@ -22,7 +22,7 @@ class AbortScan(Exception):
         self.reason = reason
 
 
-def _outcome_event_type(kind: str) -> str:
+def outcome_event_type(kind: str) -> str:
     return kind if kind in ("new", "edit") else "snapshot"
 
 

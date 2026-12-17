@@ -271,7 +271,7 @@ def test_maybe_answer_input_and_mid_screen_reposition_failure(tmp_path: Path):
 
     state = State(tmp_path / "reposition.db")
     try:
-        cfg = Config(root=tmp_path, wait_response_timeout=0.05, wait_stabilization=0.01)
+        cfg = Config(root=tmp_path, allow_manual_answers=True, wait_response_timeout=0.05, wait_stabilization=0.01)
         ask_msg = FakeMessage(
             1,
             "Введите код:",
@@ -460,7 +460,7 @@ def test_crawler_stops_on_input_screen_with_buttons_and_blocks_price_actions(tmp
 
     state = State(tmp_path / "safety_e2e.db")
     try:
-        cfg = Config(root=tmp_path, wait_response_timeout=0.05, wait_stabilization=0.01)
+        cfg = Config(root=tmp_path, allow_manual_answers=True, wait_response_timeout=0.05, wait_stabilization=0.01)
         menu = FakeMessage(1, "Меню", reply_markup=inline_markup([[("Ввод", b"to_inp"), ("Тариф", b"to_price")]]))
         ask_msg = FakeMessage(
             2,
@@ -521,4 +521,158 @@ def test_crawler_stops_on_input_screen_with_buttons_and_blocks_price_actions(tmp
         assert b"mystery" not in strict_nav.presses
     finally:
         strict_state.close()
+
+
+def test_live_safety_uses_raw_text_with_price_and_force_reply_not_text_norm(tmp_path: Path):
+    from conftest import FakeMessage, FakeNavigator, make_crawler
+    from telethon.tl.types import ReplyKeyboardForceReply
+    from tg_flowmap.dast.navigator import PressOutcome
+
+    state = State(tmp_path / "live_raw.db")
+    try:
+        cfg = Config(root=tmp_path, wait_response_timeout=0.05, wait_stabilization=0.01)
+        nav = FakeNavigator(FakeMessage(1, "Root"), {})
+        nav.press_button = AsyncMock(return_value=PressOutcome(kind="edit", message=None))
+        crawler, _ = make_crawler(cfg, state, nav, "@raw_bot", tmp_path)
+
+        # DB text_norm had prices stripped, while live message raw_text still has the price.
+        state.upsert_screen("@raw_bot", "s_price", "fp_price", 0, "тариф pro")
+        price_msg = FakeMessage(10, "Тариф Pro — 990 ₽")
+        btn = ButtonRef(
+            row=0,
+            col=0,
+            label="Активировать",
+            button_type="callback",
+            callback_data=b"act_pro",
+            blocked_reason=None,
+            message_id=10,
+        )
+        with state._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO messages(bot, chat_id, message_id, version, event_type, captured_at, screen_id, raw_text) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                ("@raw_bot", 1, 10, 1, "new", "t", "s_price", "Тариф Pro — 990 ₽"),
+            )
+            msg_rowid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        state.insert_button_instances("@raw_bot", "s_price", msg_rowid, [btn])
+        state.insert_buttons("@raw_bot", "s_price", msg_rowid, [btn], [btn.button_fp])
+
+        crawler.context.set_position("s_price", price_msg, msg_rowid)
+
+        async def _check():
+            await crawler.action_runner.explore({"screen_id": "s_price", "path": [], "depth": 0, "route_id": None})
+            assert nav.press_button.await_count == 0
+
+            step = {
+                "screen_id": "s_next",
+                "action": "Активировать",
+                "label": "Активировать",
+                "button_type": "callback",
+                "button_fp": btn.button_fp,
+                "row": 0,
+                "col": 0,
+            }
+            replay_btn, reason = crawler.recovery._prepare_replay_step_button(step)
+            assert replay_btn is None
+            assert reason and "price_screen_unknown_action" in reason
+
+            crawler.context.alt_entry_routes = [{
+                "from_screen": "s_price",
+                "action_id": btn.button_fp,
+                "label": "Активировать",
+                "parent_route_id": None,
+                "parent_path": [],
+            }]
+            out, entered_btn = await crawler.alt_prober.enter_branch(crawler.context.alt_entry_routes[0])
+            assert out is None and entered_btn is None
+
+            # Neutral text + ReplyKeyboardForceReply must also block via live safety.
+            force_msg = FakeMessage(11, "Нейтральный экран", reply_markup=ReplyKeyboardForceReply(single_use=True))
+            crawler.context.set_position("s_price", force_msg, msg_rowid)
+            replay_btn2, reason2 = crawler.recovery._prepare_replay_step_button(step)
+            assert replay_btn2 is None
+            assert reason2 and "input_required_screen" in reason2
+
+        asyncio.run(_check())
+    finally:
+        state.close()
+
+
+def test_manual_answers_blocked_by_default_without_opt_in(tmp_path: Path):
+    from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+
+    state = State(tmp_path / "manual_optin.db")
+    try:
+        cfg = Config(root=tmp_path, wait_response_timeout=0.05, wait_stabilization=0.01)
+        assert cfg.allow_manual_answers is False
+        menu = FakeMessage(1, "Menu", reply_markup=inline_markup([[("Ask", b"ask")]]))
+        ask = FakeMessage(2, "Введите код:", reply_markup=None)
+        nav = FakeNavigator(menu, {b"ask": {"kind": "edit", "msg": ask}})
+        nav.text_msg = FakeMessage(3, "After", reply_markup=None)
+        crawler, _ = make_crawler(cfg, state, nav, "@optin_bot", tmp_path)
+        crawler.context.manual_answers = {
+            "@optin_bot": {"screens": [{"match": "Введите код:", "match_type": "exact", "answer": "SECRET"}]}
+        }
+        status = asyncio.run(crawler.run())
+        assert status == "done"
+        assert getattr(nav, "sent_texts", []) == []
+    finally:
+        state.close()
+
+
+def test_back_word_detection_in_observer_and_alt_probe_uses_word_boundaries(tmp_path: Path):
+    from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+
+    state = State(tmp_path / "back_bounds.db")
+    try:
+        cfg = Config(root=tmp_path, wait_response_timeout=0.05, wait_stabilization=0.01)
+        root = FakeMessage(1, "Root", reply_markup=inline_markup([[("Cashback", b"cash")]]))
+        sub = FakeMessage(2, "Sub", reply_markup=inline_markup([[("Cashback", b"sub_cash"), ("⬅ Назад", b"sub_back")]]))
+        leaf = FakeMessage(3, "Leaf", reply_markup=None)
+        nav = FakeNavigator(
+            root,
+            {
+                b"cash": {"kind": "edit", "msg": sub},
+                b"sub_cash": {"kind": "edit", "msg": leaf},
+                b"sub_back": {"kind": "edit", "msg": root},
+            },
+        )
+        crawler, _ = make_crawler(cfg, state, nav, "@back_bot", tmp_path)
+        crawler.context.primary_entry_context["base_fp_demo"] = "other_ctx"
+
+        async def _check():
+            ref, _, _ = await crawler.observer.observe(
+                sub, "edit", 1, "r_root", [{"screen_id": "s_root", "action": "Cashback"}], "Cashback", "act_cash",
+                create_route=True, context_key="ctx_cash",
+            )
+            crawler.alt_prober.queue_entry_if_eligible(
+                screen_id=ref.screen_id,
+                base_fp="base_fp_demo",
+                existing_depth=1,
+                parent_route_id="r_root",
+                parent_path=[{"screen_id": "s_root", "action": "Cashback"}],
+                entry_action="Cashback",
+                entry_button_fp="act_cash",
+                entry_extra=None,
+                path_steps=[],
+                route_id="r_sub",
+                depth=1,
+                context_key="ctx_cash",
+                buttons=[],
+            )
+            assert len(crawler.context.alt_entry_routes) == 1
+
+            acts = state.actions_for_screen("@back_bot", ref.screen_id)
+            cash_act = next(a for a in acts if a["label"] == "Cashback")
+            back_act = next(a for a in acts if a["label"] == "⬅ Назад")
+            crawler.context.graph.record_transition(ref.screen_id, cash_act["action_id"], "s_leaf", "edit", True)
+            crawler.context.graph.record_transition(ref.screen_id, back_act["action_id"], "s_root", "edit", True)
+            cands = crawler.alt_prober.probe_candidates(ref.screen_id, {"callbacks_by_pos": {}})
+            cand_labels = [a["label"] for a, _ in cands]
+            assert "Cashback" in cand_labels
+            assert "⬅ Назад" not in cand_labels
+
+        asyncio.run(_check())
+    finally:
+        state.close()
 

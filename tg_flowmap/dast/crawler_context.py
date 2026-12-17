@@ -173,6 +173,40 @@ class CrawlerContext:
             json.dumps(payload, ensure_ascii=False),
         )
 
+    def _merge_primary_and_probed(self, data: dict[str, Any]) -> None:
+        fps = data.get("divergent_base_fps")
+        if isinstance(fps, list):
+            self.divergent_base_fps.update(str(fp) for fp in fps if fp)
+        prim = data.get("primary_entry_context")
+        if isinstance(prim, dict):
+            for key, val in prim.items():
+                if isinstance(key, str) and isinstance(val, str) and key and val:
+                    self.primary_entry_context.setdefault(key, val)
+        probed = data.get("probed_alt_entries")
+        if isinstance(probed, list):
+            for item in probed:
+                if isinstance(item, list) and len(item) == 2:
+                    self.probed_alt_entries.add((str(item[0]), str(item[1])))
+        dl = data.get("depth_limited_alt_probes")
+        if isinstance(dl, int) and dl >= 0:
+            self.depth_limited_alt_probes = dl
+
+    def _merge_alt_entry_routes(self, raw_alts: Any) -> None:
+        if not isinstance(raw_alts, list):
+            return
+        existing = {
+            (a.get("original_screen_id"), a.get("entry_context"))
+            for a in self.alt_entry_routes
+        }
+        for raw_alt in raw_alts:
+            parsed = self._deserialize_alt_route(raw_alt)
+            if parsed is None:
+                continue
+            key = (parsed.get("original_screen_id"), parsed.get("entry_context"))
+            if key not in existing and key not in self.probed_alt_entries:
+                existing.add(key)
+                self.alt_entry_routes.append(parsed)
+
     def load_divergent_contexts(self) -> None:
         raw = self.state.progress_get(self.bot, "divergent_contexts", "")
         if not raw or raw == "0":
@@ -183,35 +217,8 @@ class CrawlerContext:
             return
         if not isinstance(data, dict):
             return
-        fps = data.get("divergent_base_fps")
-        if isinstance(fps, list):
-            self.divergent_base_fps.update(str(fp) for fp in fps if fp)
-        prim = data.get("primary_entry_context")
-        if isinstance(prim, dict):
-            for k, v in prim.items():
-                if isinstance(k, str) and isinstance(v, str) and k and v:
-                    self.primary_entry_context.setdefault(k, v)
-        probed = data.get("probed_alt_entries")
-        if isinstance(probed, list):
-            for item in probed:
-                if isinstance(item, list) and len(item) == 2:
-                    self.probed_alt_entries.add((str(item[0]), str(item[1])))
-        alts = data.get("alt_entry_routes")
-        if isinstance(alts, list):
-            existing = {
-                (a.get("original_screen_id"), a.get("entry_context"))
-                for a in self.alt_entry_routes
-            }
-            for raw_alt in alts:
-                parsed = self._deserialize_alt_route(raw_alt)
-                if parsed is not None:
-                    key = (parsed.get("original_screen_id"), parsed.get("entry_context"))
-                    if key not in existing and key not in self.probed_alt_entries:
-                        existing.add(key)
-                        self.alt_entry_routes.append(parsed)
-        dl = data.get("depth_limited_alt_probes")
-        if isinstance(dl, int) and dl >= 0:
-            self.depth_limited_alt_probes = dl
+        self._merge_primary_and_probed(data)
+        self._merge_alt_entry_routes(data.get("alt_entry_routes"))
 
     def bump_errors(self) -> None:
         self.consecutive_errors += 1
