@@ -273,7 +273,11 @@ def test_speed_profiles_defaults_and_json_overrides(tmp_path: Path):
     assert loaded.delay_max == 0.2
 
 
-def test_strict_allowlist_config_roundtrip(tmp_path: Path):
+def test_strict_allowlist_config_roundtrip_and_force_reply_executor_block(tmp_path: Path):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from telethon.tl.types import ReplyKeyboardForceReply
+
     default_cfg = Config(root=tmp_path)
     assert default_cfg.strict_allowlist is False
 
@@ -282,4 +286,18 @@ def test_strict_allowlist_config_roundtrip(tmp_path: Path):
     cfg.save(cfg_path)
     reloaded = load_config(cfg_path)
     assert reloaded.strict_allowlist is True
+
+    mock_nav = MagicMock()
+    mock_nav.press_button = AsyncMock()
+    executor = NavigationExecutor("@bot", mock_nav, NavigationGraph("@bot"), SafetyFilter(default_cfg))
+    action = {"action_id": "act1", "label": "Каталог", "button_type": "callback", "row": 0, "col": 0}
+    msg = MagicMock(id=10, raw_text="Нейтральный текст", reply_markup=ReplyKeyboardForceReply(single_use=True))
+
+    async def fake_observe(out):
+        return None, None, None
+
+    res = asyncio.run(executor.execute_action_by_id(action, msg, [action], fake_observe))
+    assert res.success is False
+    assert res.reason == "button_blocked_by_safety: input_required_screen"
+    mock_nav.press_button.assert_not_called()
 

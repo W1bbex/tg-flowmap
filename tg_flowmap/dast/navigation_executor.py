@@ -72,12 +72,14 @@ class NavigationExecutor:
                 or _extract_field(btn_inst, "style_requires_password", False)
             )
             scr_txt = getattr(current_msg, "raw_text", None) or getattr(current_msg, "message", "") or ""
+            has_force_reply = type(getattr(current_msg, "reply_markup", None)).__name__ == "ReplyKeyboardForceReply"
             can_press, safety_reason = self.safety.button_verdict(
                 label=str(lbl or ""),
                 button_type=str(btype or "callback"),
                 screen_text=str(scr_txt),
                 callback_data=cb_raw,
                 requires_password=req_pwd,
+                has_force_reply=has_force_reply,
             )
             if not can_press:
                 return StepExecutionResult(

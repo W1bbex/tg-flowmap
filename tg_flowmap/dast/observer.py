@@ -34,7 +34,7 @@ class ScreenObserver:
         ctx = self.ctx
         capture = capture_message(msg, ctx.bot, event_type, ctx.state)
         buttons = extract_buttons(getattr(msg, "reply_markup", None), capture.message_id)
-        ctx.safety.classify_buttons(buttons, capture.raw_text)
+        ctx.safety.classify_buttons(buttons, capture.raw_text, has_force_reply=capture.has_force_reply)
         fp = screen_fingerprint(
             capture.raw_text,
             [e.to_dict() for e in capture.entities],
@@ -155,7 +155,7 @@ class ScreenObserver:
         ]
         nav_labels = [
             b.label for b in buttons
-            if not b.blocked_reason and b.button_type in ("callback", "reply")
+            if not b.blocked_reason and b.button_type in allowed_types
         ]
         requires_input = ctx.safety.screen_requires_input(
             capture.raw_text,

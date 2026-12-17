@@ -386,7 +386,10 @@ def test_input_screen_with_only_cancel_back_button():
     s = SafetyFilter(Config(root=Path(".")))
     assert s.screen_requires_input("Введите код подтверждения:", False, [])
     assert s.screen_requires_input("Отправьте ваш email для продолжения", False, ["❌ Отмена", "⬅ Назад"])
-    assert not s.screen_requires_input("Отправьте ваш email", False, ["Каталог", "Профиль"])
+    assert s.screen_requires_input("Отправьте ваш email", False, ["Каталог", "Профиль"])
+    assert not s.screen_requires_input("Выберите раздел:", False, ["Каталог", "Профиль"])
+    assert not s.screen_requires_input("Select type:", False, ["Pro", "Basic"])
+    assert not s.screen_requires_input("Промокоды", False, ["Открыть"])
     assert not s.screen_requires_input("Главное меню", False, ["Каталог"])
 
 
@@ -488,4 +491,27 @@ def test_strict_allowlist_blocks_unknown_actions_on_neutral_screens():
     ok_cb, reason_cb = sf.button_verdict("Открыть раздел", "callback", "Главное меню", callback_data=b"buy_now")
     assert ok_cb is False
     assert reason_cb == "danger_callback_word:buy"
+
+
+def test_input_screen_blocks_non_exit_buttons_in_verdict_and_classify():
+    from tg_flowmap.dast.models import ButtonRef
+
+    sf = make_safety()
+    ok_skip, reason_skip = sf.button_verdict("Пропустить", "callback", "Введите ваш email")
+    assert ok_skip is False
+    assert reason_skip == "input_required_screen"
+
+    ok_force, reason_force = sf.button_verdict("Каталог", "callback", "Любой экран", has_force_reply=True)
+    assert ok_force is False
+    assert reason_force == "input_required_screen"
+
+    buttons = [
+        ButtonRef(row=0, col=0, label="Пропустить", button_type="callback"),
+        ButtonRef(row=0, col=1, label="Назад", button_type="callback"),
+        ButtonRef(row=0, col=2, label="Отмена", button_type="callback"),
+    ]
+    sf.classify_buttons(buttons, "Введите ваш email")
+    assert buttons[0].blocked_reason == "input_required_screen"
+    assert buttons[1].blocked_reason is None
+    assert buttons[2].blocked_reason is None
 

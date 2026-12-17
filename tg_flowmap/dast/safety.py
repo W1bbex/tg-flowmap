@@ -54,12 +54,23 @@ ACTION_CONFIRMATION_WORDS = [
     "confirm order", "confirm payment", "confirm purchase",
     "irreversible", "cannot be undone", "необратим",
 ]
-INPUT_PROMPT_WORDS = [
-    "введите", "укажите", "отправьте", "напишите", "введи", "укажи",
-    "send", "enter", "type", "input", "e-mail", "email", "код", "code",
+INPUT_PROMPT_IMPERATIVES = [
+    "введите", "введи", "укажите", "укажи", "напишите", "напиши",
+    "отправьте", "отправь", "пришлите", "пришли", "впишите", "впиши",
+    "заполните", "заполни",
+    "enter your", "enter the", "enter a", "please enter",
+    "type your", "type the", "type a", "please type",
+    "input your", "input the", "please input",
+    "send your", "send the", "send a", "send me", "please send",
+    "reply with", "write your", "provide your", "paste your",
 ]
+INPUT_PROMPT_WEAK_WORDS = [
+    "e-mail", "email", "код", "code", "send", "enter", "type", "input",
+]
+INPUT_PROMPT_WORDS = [*INPUT_PROMPT_IMPERATIVES, *INPUT_PROMPT_WEAK_WORDS]
 
 _CODE_WORD_RE = re.compile(r"(?:\b|_|^)(?:код[а-яё]*|code)(?:\b|_|$)", re.UNICODE)
+_LEADING_EN_INPUT_RE = re.compile(r"(?:^|[.!?\n]\s*)(?:enter|type|input|send)\b", re.UNICODE)
 
 _EMOJI_CHARS = re.compile(
     "["
@@ -128,6 +139,14 @@ class SafetyFilter:
             re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
             for w in PROCEED_WORDS if _norm(w)
         ]
+        self.strong_input_patterns = [
+            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
+            for w in INPUT_PROMPT_IMPERATIVES if _norm(w)
+        ]
+        self.weak_input_patterns = [
+            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
+            for w in INPUT_PROMPT_WEAK_WORDS if _norm(w)
+        ]
 
     def find_danger_word(self, text: str) -> str | None:
         if not text:
@@ -185,6 +204,13 @@ class SafetyFilter:
         rest = _EMOJI_CHARS.sub(" ", rest)
         return not any(ch.isalpha() for ch in rest)
 
+    def _has_explicit_input_prompt(self, normalized_text: str) -> bool:
+        if not normalized_text:
+            return False
+        return any(pat.search(normalized_text) for pat in self.strong_input_patterns) or bool(
+            _LEADING_EN_INPUT_RE.search(normalized_text)
+        )
+
     def _is_proceed_action(self, label: str) -> bool:
         lnorm = _norm(label)
         if not lnorm or self.is_back(label):
@@ -225,13 +251,14 @@ class SafetyFilter:
         screen_text: str,
         callback_data: bytes | None = None,
         requires_password: bool = False,
+        has_force_reply: bool = False,
     ) -> tuple[bool, str | None]:
         """(can_press, reason). reason=None -> можно нажимать.
 
         Жёсткие блоки (requires_password, цена+действие, checkout/payment/
         password/confirmation-экраны) НЕ обходятся ручным allowlist. Allowlist
-        снимает только мягкие блоки по тексту кнопки и ограничения
-        strict_allowlist.
+        снимает только мягкие блоки по тексту кнопки и ограничения контекста
+        ввода / strict_allowlist.
         """
         lnorm = _norm(label)
 
@@ -325,19 +352,43 @@ class SafetyFilter:
         if ctx["has_price"] and not known_purpose:
             return False, "price_screen_unknown_action"
 
+        if (has_force_reply or self._has_explicit_input_prompt(_norm(screen_text))) and not self._is_exit_label(label):
+            return False, "input_required_screen"
+
         if self.strict_allowlist and not known_purpose:
             return False, "strict_allowlist_unknown_action"
 
         return True, None
 
-    def classify_buttons(self, buttons: list, screen_text: str) -> list:
+    def classify_buttons(
+        self,
+        buttons: list,
+        screen_text: str,
+        *,
+        has_force_reply: bool = False,
+    ) -> list:
         """Проставляет blocked_reason каждой кнопке (list of ButtonRef)."""
         for b in buttons:
             can, reason = self.button_verdict(
                 b.label, b.button_type, screen_text, b.callback_data,
                 requires_password=getattr(b, "requires_password", False),
+                has_force_reply=has_force_reply,
             )
             b.blocked_reason = reason if not can else None
+
+        allowed_types = ("callback", "reply") if self.cfg.press_reply_keyboard else ("callback",)
+        nav_labels = [
+            b.label for b in buttons
+            if not b.blocked_reason and b.button_type in allowed_types
+        ]
+        if self.screen_requires_input(screen_text, has_force_reply, nav_labels):
+            for b in buttons:
+                if (
+                    b.blocked_reason is None
+                    and not self._is_exit_label(b.label)
+                    and _norm(b.label) not in self.allowed_labels
+                ):
+                    b.blocked_reason = "input_required_screen"
         return buttons
 
     # ------------------------------------------------------------------ misc
@@ -375,32 +426,26 @@ class SafetyFilter:
         self, text: str, has_force_reply: bool,
         pressable_labels: list[str] | None = None,
     ) -> bool:
-        """Экран ожидает текстовый ввода от пользователя.
+        """Экран ожидает текстовый ввод от пользователя.
 
-        Признаки: ForceReply; текст-вопрос с ?/:
-        на конце; ИЛИ текст похож на запрос ввода (введите/send/…),
-        а все доступные кнопки — только Cancel/Back (бот ждёт текст,
-        предлагая лишь отмену).
+        Признаки: ForceReply; явный запрос ввода (введите/укажите/enter your/…);
+        ИЛИ текст-вопрос с ?/: на конце / слабое слово ввода, когда нет
+        навигационных кнопок кроме выхода/отмены.
         """
-        labels = [_norm(lbl) for lbl in (pressable_labels or []) if _norm(lbl)]
-        exit_like = self.back_words + self.cancel_words
-        has_nav_buttons = any(not any(w and w in lbl for w in exit_like) for lbl in labels)
-
-        # Если на экране есть реальные навигационные кнопки выбора — это не блокирующий ввод текста
-        if has_nav_buttons and not has_force_reply:
-            return False
-
-        if self.requires_input_hint(text, has_force_reply):
+        if has_force_reply:
             return True
         t = _norm(text or "")
+        if self._has_explicit_input_prompt(t):
+            return True
+        labels = [lbl for lbl in (pressable_labels or []) if _norm(lbl)]
+        has_nav_buttons = any(not self._is_exit_label(lbl) for lbl in labels)
+        if has_nav_buttons:
+            return False
+        if self.requires_input_hint(text, has_force_reply=False):
+            return True
         if not t:
             return False
-        promptish = any(w in t for w in (self.input_prompt_words))
-        if not promptish:
-            return False
-        if not labels:
-            return True  # запрос ввода без кнопок
-        return all(any(w and w in lbl for w in exit_like) for lbl in labels)
+        return any(pat.search(t) for pat in self.weak_input_patterns)
 
     # -------------------------------------------------------- manual answers
     @staticmethod

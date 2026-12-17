@@ -275,7 +275,7 @@ def test_maybe_answer_input_and_mid_screen_reposition_failure(tmp_path: Path):
         ask_msg = FakeMessage(
             1,
             "Введите код:",
-            reply_markup=inline_markup([[("Away", b"away")]]),
+            reply_markup=inline_markup([[("Отмена", b"away")]]),
         )
         other_msg = FakeMessage(2, "Other screen", reply_markup=inline_markup([[("Stay", b"stay")]]))
         nav = FakeNavigator(ask_msg, {b"away": {"kind": "new", "msg": other_msg}})
@@ -286,6 +286,7 @@ def test_maybe_answer_input_and_mid_screen_reposition_failure(tmp_path: Path):
 
         async def _check_input_guard():
             ref, _, rowid = await crawler.observer.observe(ask_msg, "new", 0, None, [], "/start", None, create_route=True)
+            assert ref.requires_input is True
             crawler.context.set_position(ref.screen_id, ask_msg, rowid)
             crawler.recovery.return_to_screen = AsyncMock(return_value=False)
             item = state.pop_frontier("@inp_bot")
@@ -454,13 +455,18 @@ def test_dast_hot_coroutines_offload_state_calls_to_thread(tmp_path: Path):
         state.close()
 
 
-def test_crawler_blocks_price_actions_and_enforces_strict_allowlist(tmp_path: Path):
+def test_crawler_stops_on_input_screen_with_buttons_and_blocks_price_actions(tmp_path: Path):
     from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
 
     state = State(tmp_path / "safety_e2e.db")
     try:
         cfg = Config(root=tmp_path, wait_response_timeout=0.05, wait_stabilization=0.01)
-        menu = FakeMessage(1, "Меню", reply_markup=inline_markup([[("Тариф", b"to_price")]]))
+        menu = FakeMessage(1, "Меню", reply_markup=inline_markup([[("Ввод", b"to_inp"), ("Тариф", b"to_price")]]))
+        ask_msg = FakeMessage(
+            2,
+            "Введите ваш email для продолжения",
+            reply_markup=inline_markup([[("Пропустить", b"skip"), ("Каталог", b"cat"), ("Назад", b"back_in")]]),
+        )
         price_msg = FakeMessage(
             3,
             "Тариф Pro — 990 ₽",
@@ -469,6 +475,8 @@ def test_crawler_blocks_price_actions_and_enforces_strict_allowlist(tmp_path: Pa
         nav = FakeNavigator(
             menu,
             {
+                b"to_inp": {"kind": "edit", "msg": ask_msg},
+                b"back_in": {"kind": "edit", "msg": menu},
                 b"to_price": {"kind": "edit", "msg": price_msg},
                 b"back_pro": {"kind": "edit", "msg": menu},
             },
@@ -476,7 +484,11 @@ def test_crawler_blocks_price_actions_and_enforces_strict_allowlist(tmp_path: Pa
         crawler, _ = make_crawler(cfg, state, nav, "@guard_bot", tmp_path)
         status = asyncio.run(crawler.run())
         assert status == "done"
+        assert b"skip" not in nav.presses
+        assert b"cat" not in nav.presses
         assert b"act_pro" not in nav.presses
+        inp_screens = [s for s in state.screens_all("@guard_bot") if "email" in s["text_norm"]]
+        assert inp_screens and inp_screens[0]["requires_input"] == 1
     finally:
         state.close()
 
