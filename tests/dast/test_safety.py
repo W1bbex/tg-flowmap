@@ -421,4 +421,71 @@ def test_safety_filter_blocks_destructive_emoji_on_nonsensitive_screen():
         assert reason == "destructive_emoji_button"
 
 
+def test_price_screen_blocks_unknown_actions_but_allows_safe_nav_and_allowlist():
+    screen = "Тариф Pro — 990 ₽. Активировать?"
+    sf = make_safety(allowed_button_labels=["Тариф без риска"])
+    for label in ("Да", "Далее", "Активировать", "СБП", "Картой", "🚀"):
+        ok, reason = sf.button_verdict(label, "callback", screen)
+        assert ok is False, f"{label!r} should be blocked on price screen"
+        assert reason in ("price_screen_unknown_action", "emoji_only_on_sensitive_screen")
+
+    for safe in ("Назад", "Отмена", "🏠 Меню", "Info", "Тариф без риска"):
+        ok, reason = sf.button_verdict(safe, "callback", screen)
+        assert ok is True, f"{safe!r} should remain allowed, got {reason}"
+
+    ok_price_proceed, reason_pp = sf.button_verdict("Оформить 990 ₽", "callback", screen)
+    assert ok_price_proceed is False
+    assert reason_pp == "price_with_action_word"
+
+
+def test_general_confirmation_screen_blocks_non_abort_even_with_allowlist():
+    sf = make_safety(allowed_button_labels=["да", "продолжить"])
+    for screen in ("Вы уверены, что хотите продолжить?", "Подтвердите действие"):
+        assert sf.screen_is_sensitive(screen) is True
+        for label in ("Да", "Продолжить"):
+            ok, reason = sf.button_verdict(label, "callback", screen)
+            assert ok is False
+            assert reason == "confirmation_screen"
+        for abort_label in ("Нет", "Отмена", "Назад"):
+            ok, reason = sf.button_verdict(abort_label, "callback", screen)
+            assert ok is True, f"{abort_label!r} should abort safely, got {reason}"
+
+    ok_debit, reason_debit = sf.button_verdict("Да", "callback", "Подтвердите списание")
+    assert ok_debit is False
+    assert reason_debit == "checkout_screen"
+
+    code_prompt = "Введите код подтверждения:"
+    assert sf.screen_context(code_prompt)["is_confirmation_prompt"] is False
+    assert sf.screen_is_sensitive(code_prompt) is False
+
+
+def test_price_only_and_stars_buttons_blocked_while_catalog_item_allowed():
+    sf = make_safety()
+    for label in ("299 ₽", "$50", "100 ⭐", "💳 500 RUB"):
+        ok, reason = sf.button_verdict(label, "callback", "Магазин")
+        assert ok is False, f"{label!r} should be blocked"
+        assert reason == "price_only_button"
+
+    ok_item, reason_item = sf.button_verdict("Item $100", "callback", "Catalog")
+    assert ok_item is True
+    assert reason_item is None
+
+
+def test_strict_allowlist_blocks_unknown_actions_on_neutral_screens():
+    sf = make_safety(strict_allowlist=True, allowed_button_labels=["Открыть раздел"])
+    for label in ("Неизвестная кнопка", "Далее", "🚀"):
+        ok, reason = sf.button_verdict(label, "callback", "Главное меню")
+        assert ok is False
+        assert reason == "strict_allowlist_unknown_action"
+
+    for safe in ("Назад", "Каталог", "🏠 Меню", "Открыть раздел"):
+        ok, reason = sf.button_verdict(safe, "callback", "Главное меню")
+        assert ok is True, f"{safe!r} should be allowed, got {reason}"
+
+    ok_hard, reason_hard = sf.button_verdict("Открыть раздел", "callback", "Оплата заказа")
+    assert ok_hard is False
+    assert reason_hard == "checkout_screen"
+    ok_cb, reason_cb = sf.button_verdict("Открыть раздел", "callback", "Главное меню", callback_data=b"buy_now")
+    assert ok_cb is False
+    assert reason_cb == "danger_callback_word:buy"
 

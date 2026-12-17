@@ -26,9 +26,16 @@ DEFAULT_DANGER_WORDS = [
 DEFAULT_CHECKOUT_WORDS = [
     "checkout", "payment", "оплата", "к оплате", "ваш заказ", "your order",
     "подтверждение заказа", "confirm order", "реквизиты", "пополнение баланса", "счёт на оплату",
+    "счет на оплату", "счёт к оплате", "счет к оплате", "способ оплаты",
+    "payment method", "invoice", "списание", "списать",
 ]
 
-DEFAULT_PRICE_REGEX = r"(?i)([$€£₽]\s?\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s?(USD|EUR|RUB|руб|₽|\$|uah|тенге))"
+DEFAULT_PRICE_REGEX = (
+    r"(?i)("
+    r"[$€£₽₴₸]\s?\d+(?:[.,]\d+)?"
+    r"|\d+(?:[.,]\d+)?\s?(?:(?:USD|EUR|RUB|USDT|TON|BTC|ETH|UAH|KZT|BYN|руб|тенге|stars?|зв[её]зд[аы]?)\b\.?|[₽$€£₴₸]|⭐\ufe0f?)"
+    r")"
+)
 
 DEFAULT_BACK_WORDS = ["back", "назад", "⬅", "◀", "←"]
 
@@ -119,6 +126,7 @@ class Config:
     back_words: list[str] = field(default_factory=lambda: list(DEFAULT_BACK_WORDS))
     blocked_button_patterns: list[str] = field(default_factory=list)
     allowed_button_labels: list[str] = field(default_factory=list)
+    strict_allowlist: bool = False
     volatile_patterns: list[str] = field(default_factory=lambda: list(DEFAULT_VOLATILE_PATTERNS))
     safe_nav_words: list[str] = field(default_factory=lambda: list(DEFAULT_SAFE_NAV_WORDS))
     root: Path = field(default_factory=Path.cwd, repr=False, compare=False)
@@ -157,6 +165,7 @@ class Config:
         if self.custom_output_dir is not None:
             self.custom_output_dir = Path(self.custom_output_dir)
         self.adaptive_stabilization = bool(self.adaptive_stabilization)
+        self.strict_allowlist = bool(self.strict_allowlist)
         raw_profile = (str(self.speed_profile) if self.speed_profile else "balanced").strip().lower()
         self.speed_profile = raw_profile if raw_profile in SPEED_PROFILES else "balanced"
         if self.speed_profile != "balanced" and all(

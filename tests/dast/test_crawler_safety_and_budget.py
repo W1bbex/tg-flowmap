@@ -453,3 +453,60 @@ def test_dast_hot_coroutines_offload_state_calls_to_thread(tmp_path: Path):
     finally:
         state.close()
 
+
+def test_crawler_blocks_price_actions_and_enforces_strict_allowlist(tmp_path: Path):
+    from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+
+    state = State(tmp_path / "safety_e2e.db")
+    try:
+        cfg = Config(root=tmp_path, wait_response_timeout=0.05, wait_stabilization=0.01)
+        menu = FakeMessage(1, "Меню", reply_markup=inline_markup([[("Тариф", b"to_price")]]))
+        price_msg = FakeMessage(
+            3,
+            "Тариф Pro — 990 ₽",
+            reply_markup=inline_markup([[("Активировать", b"act_pro"), ("Назад", b"back_pro")]]),
+        )
+        nav = FakeNavigator(
+            menu,
+            {
+                b"to_price": {"kind": "edit", "msg": price_msg},
+                b"back_pro": {"kind": "edit", "msg": menu},
+            },
+        )
+        crawler, _ = make_crawler(cfg, state, nav, "@guard_bot", tmp_path)
+        status = asyncio.run(crawler.run())
+        assert status == "done"
+        assert b"act_pro" not in nav.presses
+    finally:
+        state.close()
+
+    strict_state = State(tmp_path / "strict_e2e.db")
+    try:
+        strict_cfg = Config(
+            root=tmp_path,
+            strict_allowlist=True,
+            allowed_button_labels=["Открыть"],
+            wait_response_timeout=0.05,
+            wait_stabilization=0.01,
+        )
+        root_msg = FakeMessage(
+            1,
+            "Главная",
+            reply_markup=inline_markup([[("Открыть", b"open_ok"), ("Mystery", b"mystery")]]),
+        )
+        sub_msg = FakeMessage(2, "Раздел", reply_markup=inline_markup([[("Назад", b"back_s")]]))
+        strict_nav = FakeNavigator(
+            root_msg,
+            {
+                b"open_ok": {"kind": "edit", "msg": sub_msg},
+                b"back_s": {"kind": "edit", "msg": root_msg},
+            },
+        )
+        strict_crawler, _ = make_crawler(strict_cfg, strict_state, strict_nav, "@strict_bot", tmp_path)
+        strict_status = asyncio.run(strict_crawler.run())
+        assert strict_status == "done"
+        assert b"open_ok" in strict_nav.presses
+        assert b"mystery" not in strict_nav.presses
+    finally:
+        strict_state.close()
+

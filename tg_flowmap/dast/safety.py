@@ -46,10 +46,20 @@ PROCEED_WORDS = [
     "next", "continue", "proceed", "submit", "order", "finish", "done",
 ]
 CANCEL_WORDS = ["cancel", "отмена", "отменить", "stop", "стоп", "прервать"]
+ACTION_CONFIRMATION_WORDS = [
+    "вы уверены", "точно хотите", "действительно хотите",
+    "подтвердите", "подтвердить заказ", "подтвердить оплату",
+    "подтвердить действие", "подтвердить списание", "подтвердить покупку",
+    "are you sure", "please confirm", "confirm your", "confirm action",
+    "confirm order", "confirm payment", "confirm purchase",
+    "irreversible", "cannot be undone", "необратим",
+]
 INPUT_PROMPT_WORDS = [
     "введите", "укажите", "отправьте", "напишите", "введи", "укажи",
     "send", "enter", "type", "input", "e-mail", "email", "код", "code",
 ]
+
+_CODE_WORD_RE = re.compile(r"(?:\b|_|^)(?:код[а-яё]*|code)(?:\b|_|$)", re.UNICODE)
 
 _EMOJI_CHARS = re.compile(
     "["
@@ -93,6 +103,7 @@ class SafetyFilter:
         self.payment_instruction_words = [_norm(w) for w in PAYMENT_INSTRUCTION_WORDS]
         self.cancel_words = [_norm(w) for w in CANCEL_WORDS]
         self.input_prompt_words = [_norm(w) for w in INPUT_PROMPT_WORDS]
+        self.strict_allowlist = bool(getattr(cfg, "strict_allowlist", False))
         self.destructive_patterns = [
             re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
             for w in DESTRUCTIVE_WORDS if _norm(w)
@@ -101,9 +112,17 @@ class SafetyFilter:
             re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
             for w in CONFIRMATION_PROMPT_WORDS if _norm(w)
         ]
+        self.action_confirmation_patterns = [
+            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
+            for w in ACTION_CONFIRMATION_WORDS if _norm(w)
+        ]
         self.safe_abort_patterns = [
             re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
             for w in SAFE_ABORT_WORDS if _norm(w)
+        ]
+        self.cancel_patterns = [
+            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
+            for w in CANCEL_WORDS if _norm(w)
         ]
         self.proceed_patterns = [
             re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
@@ -139,6 +158,33 @@ class SafetyFilter:
             return False
         return self.is_back(label) or any(pat.search(lnorm) for pat in self.safe_abort_patterns)
 
+    def _is_exit_label(self, label: str) -> bool:
+        if self._is_safe_abort(label):
+            return True
+        lnorm = _norm(label)
+        if not lnorm or self.find_danger_word(lnorm):
+            return False
+        if any(pat.search(lnorm) for pat in self.destructive_patterns):
+            return False
+        return any(pat.search(lnorm) for pat in self.cancel_patterns)
+
+    def _is_confirmation_prompt(self, normalized_text: str) -> bool:
+        if not normalized_text:
+            return False
+        if self._is_destructive_confirmation(normalized_text):
+            return True
+        if _CODE_WORD_RE.search(normalized_text):
+            return False
+        return any(pat.search(normalized_text) for pat in self.action_confirmation_patterns)
+
+    def _is_price_only_label(self, label: str) -> bool:
+        lnorm = _norm(label)
+        if not lnorm or not self.price_re.search(lnorm):
+            return False
+        rest = self.price_re.sub(" ", lnorm)
+        rest = _EMOJI_CHARS.sub(" ", rest)
+        return not any(ch.isalpha() for ch in rest)
+
     def _is_proceed_action(self, label: str) -> bool:
         lnorm = _norm(label)
         if not lnorm or self.is_back(label):
@@ -157,6 +203,7 @@ class SafetyFilter:
             "has_quantity": any(w in t for w in self.quantity_words),
             "password_required": any(w in t for w in self.password_words),
             "is_destructive_confirmation": self._is_destructive_confirmation(t),
+            "is_confirmation_prompt": self._is_confirmation_prompt(t),
         }
 
     def screen_is_sensitive(self, screen_text: str) -> bool:
@@ -167,6 +214,7 @@ class SafetyFilter:
             or ctx["has_payment_instruction"]
             or ctx["password_required"]
             or ctx["is_destructive_confirmation"]
+            or ctx["is_confirmation_prompt"]
         )
 
     # ----------------------------------------------------------------- кнопка
@@ -181,8 +229,9 @@ class SafetyFilter:
         """(can_press, reason). reason=None -> можно нажимать.
 
         Жёсткие блоки (requires_password, цена+действие, checkout/payment/
-        password-экраны) НЕ обходятся ручным allowlist. Allowlist снимает
-        только мягкие блоки по тексту кнопки (danger_word, patterns и т.п.).
+        password/confirmation-экраны) НЕ обходятся ручным allowlist. Allowlist
+        снимает только мягкие блоки по тексту кнопки и ограничения
+        strict_allowlist.
         """
         lnorm = _norm(label)
 
@@ -200,16 +249,21 @@ class SafetyFilter:
         if not lnorm:
             return False, "empty_label"
 
-        # Цена + слово-действие в одной кнопке — самое опасное
-        if self.price_re.search(lnorm) and self.find_danger_word(lnorm):
-            return False, "price_with_action_word"
-
         ctx = self.screen_context(screen_text)
         is_proceed = self._is_proceed_action(label)
+
+        # Цена + слово-действие или слово продолжения в одной кнопке
+        if self.price_re.search(lnorm) and (self.find_danger_word(lnorm) or is_proceed):
+            return False, "price_with_action_word"
+
+        label_plain = _norm(_EMOJI_CHARS.sub(" ", label or ""))
         is_safe_nav = (
-            self._is_safe_abort(label)
-            or any(bw and bw in lnorm for bw in self.back_words)
-            or (lnorm in self.safe_nav_words and not is_proceed)
+            self._is_exit_label(label)
+            or (
+                (lnorm in self.safe_nav_words or (bool(label_plain) and label_plain in self.safe_nav_words))
+                and not is_proceed
+                and not self.find_danger_word(lnorm)
+            )
         )
         known_purpose = is_safe_nav or lnorm in self.allowed_labels
         # Emoji-only кнопка неизвестного назначения на чувствительном экране
@@ -239,6 +293,10 @@ class SafetyFilter:
             for pat in self.blocked_patterns:
                 if pat.search(cbnorm):
                     return False, f"blocked_pattern_in_callback:{pat.pattern}"
+        if ctx["has_price"] and ctx["has_quantity"] and not known_purpose:
+            return False, "quantity_total_unknown_action"
+        if ctx["is_confirmation_prompt"] and not self._is_safe_abort(label):
+            return False, "confirmation_screen"
 
         # --- ручной allowlist: снимает мягкие блоки по тексту кнопки ---------
         if lnorm in self.allowed_labels:
@@ -261,8 +319,14 @@ class SafetyFilter:
             if pat.search(lnorm):
                 return False, f"blocked_pattern:{pat.pattern}"
 
-        if ctx["has_price"] and ctx["has_quantity"] and not known_purpose:
-            return False, "quantity_total_unknown_action"
+        if self._is_price_only_label(label):
+            return False, "price_only_button"
+
+        if ctx["has_price"] and not known_purpose:
+            return False, "price_screen_unknown_action"
+
+        if self.strict_allowlist and not known_purpose:
+            return False, "strict_allowlist_unknown_action"
 
         return True, None
 

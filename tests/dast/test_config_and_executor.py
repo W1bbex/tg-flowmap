@@ -272,3 +272,14 @@ def test_speed_profiles_defaults_and_json_overrides(tmp_path: Path):
     assert loaded.delay_min == 0.1
     assert loaded.delay_max == 0.2
 
+
+def test_strict_allowlist_config_roundtrip(tmp_path: Path):
+    default_cfg = Config(root=tmp_path)
+    assert default_cfg.strict_allowlist is False
+
+    cfg = Config(root=tmp_path, strict_allowlist=True)
+    cfg_path = tmp_path / "strict_cfg.json"
+    cfg.save(cfg_path)
+    reloaded = load_config(cfg_path)
+    assert reloaded.strict_allowlist is True
+
