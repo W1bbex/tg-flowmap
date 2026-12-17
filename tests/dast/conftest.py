@@ -231,6 +231,8 @@ def make_message_capture(
 
 
 def make_crawler_manual(cfg, state, nav, manual=None, tmp_path=None, bot="@fake_bot"):
+    if manual:
+        cfg.allow_manual_answers = True
     writer = TimelineWriter((tmp_path or cfg.root) / f"manual_{bot}.jsonl")
     weakref.finalize(writer, writer.close)
     logger = ActionLogger(state, writer)

@@ -269,7 +269,12 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
         global_limiter = GlobalLimiter(cfg.global_min_interval)
         flood_gate = FloodGate()
         semaphore = asyncio.Semaphore(cfg.max_parallel_bots)
-        manual_answers = load_manual_answers(cfg.root / "manual_answers.json")
+        if cfg.allow_manual_answers:
+            manual_answers = load_manual_answers(cfg.root / "manual_answers.json")
+            if manual_answers:
+                logger.warning("Включена автоотправка ответов из manual_answers.json (значения скрыты).")
+        else:
+            manual_answers = {}
         safety = SafetyFilter(cfg)
 
         progress_task = asyncio.create_task(

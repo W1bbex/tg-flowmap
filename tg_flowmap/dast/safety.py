@@ -83,6 +83,17 @@ _EMOJI_CHARS = re.compile(
     "]+"
 )
 _DESTRUCTIVE_EMOJIS = frozenset({"🗑", "❌", "✖", "✕", "🚫", "⛔"})
+_NON_PRESSABLE_BUTTON_TYPES = frozenset({
+    "url", "switch_inline", "switch_inline_current", "game",
+    "login_url", "web_app", "user_profile", "request_poll",
+    "request_location", "request_contact", "other",
+})
+_SCREEN_BLOCK_FLAGS = (
+    ("is_checkout", "checkout_screen"),
+    ("has_wallet", "payment_screen"),
+    ("has_payment_instruction", "payment_screen"),
+    ("password_required", "password_required"),
+)
 
 
 def is_emoji_only(label: str) -> bool:
@@ -95,14 +106,24 @@ def _norm(s: Any) -> str:
     return re.sub(r"\s+", " ", str(s if s is not None else "").strip()).lower()
 
 
+def _compile_named_word_patterns(words: Iterable[str]) -> list[tuple[str, re.Pattern[str]]]:
+    compiled: list[tuple[str, re.Pattern[str]]] = []
+    for raw in words:
+        norm = _norm(raw)
+        if norm:
+            compiled.append((norm, re.compile(r"(?:\b|_|^)" + re.escape(norm) + r"(?:\b|_|$)", re.UNICODE)))
+    return compiled
+
+
+def _compile_word_patterns(words: Iterable[str]) -> list[re.Pattern[str]]:
+    return [pat for _, pat in _compile_named_word_patterns(words)]
+
+
 class SafetyFilter:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.danger_words = [_norm(w) for w in cfg.danger_words if w]
-        self.danger_patterns = [
-            (w, re.compile(r'(?:\b|_|^)' + re.escape(w) + r'(?:\b|_|$)', re.UNICODE))
-            for w in self.danger_words if w
-        ]
+        self.danger_patterns = _compile_named_word_patterns(self.danger_words)
         self.checkout_words = [_norm(w) for w in cfg.checkout_words if w]
         self.back_words = [_norm(w) for w in cfg.back_words if w]
         self.safe_nav_words = {_norm(w) for w in cfg.safe_nav_words if w}
@@ -115,38 +136,14 @@ class SafetyFilter:
         self.cancel_words = [_norm(w) for w in CANCEL_WORDS]
         self.input_prompt_words = [_norm(w) for w in INPUT_PROMPT_WORDS]
         self.strict_allowlist = bool(getattr(cfg, "strict_allowlist", False))
-        self.destructive_patterns = [
-            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
-            for w in DESTRUCTIVE_WORDS if _norm(w)
-        ]
-        self.confirmation_patterns = [
-            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
-            for w in CONFIRMATION_PROMPT_WORDS if _norm(w)
-        ]
-        self.action_confirmation_patterns = [
-            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
-            for w in ACTION_CONFIRMATION_WORDS if _norm(w)
-        ]
-        self.safe_abort_patterns = [
-            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
-            for w in SAFE_ABORT_WORDS if _norm(w)
-        ]
-        self.cancel_patterns = [
-            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
-            for w in CANCEL_WORDS if _norm(w)
-        ]
-        self.proceed_patterns = [
-            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
-            for w in PROCEED_WORDS if _norm(w)
-        ]
-        self.strong_input_patterns = [
-            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
-            for w in INPUT_PROMPT_IMPERATIVES if _norm(w)
-        ]
-        self.weak_input_patterns = [
-            re.compile(r"(?:\b|_|^)" + re.escape(_norm(w)) + r"(?:\b|_|$)", re.UNICODE)
-            for w in INPUT_PROMPT_WEAK_WORDS if _norm(w)
-        ]
+        self.destructive_patterns = _compile_word_patterns(DESTRUCTIVE_WORDS)
+        self.confirmation_patterns = _compile_word_patterns(CONFIRMATION_PROMPT_WORDS)
+        self.action_confirmation_patterns = _compile_word_patterns(ACTION_CONFIRMATION_WORDS)
+        self.safe_abort_patterns = _compile_word_patterns(SAFE_ABORT_WORDS)
+        self.cancel_patterns = _compile_word_patterns(CANCEL_WORDS)
+        self.proceed_patterns = _compile_word_patterns(PROCEED_WORDS)
+        self.strong_input_patterns = _compile_word_patterns(INPUT_PROMPT_IMPERATIVES)
+        self.weak_input_patterns = _compile_word_patterns(INPUT_PROMPT_WEAK_WORDS)
 
     def find_danger_word(self, text: str) -> str | None:
         if not text:
@@ -244,6 +241,94 @@ class SafetyFilter:
         )
 
     # ----------------------------------------------------------------- кнопка
+    def _is_known_button_purpose(self, label: str, lnorm: str, is_proceed: bool) -> bool:
+        label_plain = _norm(_EMOJI_CHARS.sub(" ", label or ""))
+        is_safe_nav = (
+            self._is_exit_label(label)
+            or (
+                (lnorm in self.safe_nav_words or (bool(label_plain) and label_plain in self.safe_nav_words))
+                and not is_proceed
+                and not self.find_danger_word(lnorm)
+            )
+        )
+        return is_safe_nav or lnorm in self.allowed_labels
+
+    def _check_callback_payload(self, callback_data: bytes | bytearray | str | None) -> str | None:
+        if not callback_data:
+            return None
+        cb_text = ""
+        if isinstance(callback_data, (bytes, bytearray)):
+            cb_text = callback_data.decode("utf-8", errors="ignore")
+        elif isinstance(callback_data, str):
+            cb_text = callback_data
+        cbnorm = _norm(cb_text)
+        cb_danger = self.find_danger_word(cbnorm)
+        if cb_danger:
+            return f"danger_callback_word:{cb_danger}"
+        for pat in self.blocked_patterns:
+            if pat.search(cbnorm):
+                return f"blocked_pattern_in_callback:{pat.pattern}"
+        return None
+
+    def _check_hard_blocks(
+        self,
+        label: str,
+        lnorm: str,
+        screen_text: str,
+        ctx: dict[str, Any],
+        is_proceed: bool,
+        known_purpose: bool,
+        callback_data: bytes | bytearray | str | None,
+    ) -> str | None:
+        if self.price_re.search(lnorm) and (self.find_danger_word(lnorm) or is_proceed):
+            return "price_with_action_word"
+        if is_emoji_only(label) and not known_purpose and (ctx["has_price"] or self.screen_is_sensitive(screen_text)):
+            return "emoji_only_on_sensitive_screen"
+        for key, reason in _SCREEN_BLOCK_FLAGS:
+            if ctx[key]:
+                return reason
+        if ctx["is_destructive_confirmation"] and not self._is_safe_abort(label):
+            return "destructive_confirmation_screen"
+        cb_reason = self._check_callback_payload(callback_data)
+        if cb_reason is not None:
+            return cb_reason
+        if ctx["has_price"] and ctx["has_quantity"] and not known_purpose:
+            return "quantity_total_unknown_action"
+        if ctx["is_confirmation_prompt"] and not self._is_safe_abort(label):
+            return "confirmation_screen"
+        return None
+
+    def _check_soft_blocks(
+        self,
+        label: str,
+        lnorm: str,
+        screen_text: str,
+        ctx: dict[str, Any],
+        known_purpose: bool,
+        has_force_reply: bool,
+    ) -> str | None:
+        stripped_emoji = re.sub(r"[\s\ufe0f]+", "", label or "")
+        if is_emoji_only(label) and stripped_emoji and all(ch in _DESTRUCTIVE_EMOJIS for ch in stripped_emoji):
+            return "destructive_emoji_button"
+
+        danger_hit = self.find_danger_word(lnorm)
+        if danger_hit:
+            return f"danger_word:{danger_hit}"
+
+        for pat in self.blocked_patterns:
+            if pat.search(lnorm):
+                return f"blocked_pattern:{pat.pattern}"
+
+        if self._is_price_only_label(label):
+            return "price_only_button"
+        if ctx["has_price"] and not known_purpose:
+            return "price_screen_unknown_action"
+        if (has_force_reply or self._has_explicit_input_prompt(_norm(screen_text))) and not self._is_exit_label(label):
+            return "input_required_screen"
+        if self.strict_allowlist and not known_purpose:
+            return "strict_allowlist_unknown_action"
+        return None
+
     def button_verdict(
         self,
         label: str,
@@ -260,103 +345,33 @@ class SafetyFilter:
         снимает только мягкие блоки по тексту кнопки и ограничения контекста
         ввода / strict_allowlist.
         """
-        lnorm = _norm(label)
-
-        # --- жёсткие блоки: не override'ятся allowlist -----------------------
         if requires_password:
             return False, "requires_password"
-
-        # Кнопки, которые никогда не активируем (только записываем)
-        non_pressable = {"url", "switch_inline", "switch_inline_current", "game",
-                         "login_url", "web_app", "user_profile", "request_poll",
-                         "request_location", "request_contact", "other"}
-        if button_type in non_pressable:
+        if button_type in _NON_PRESSABLE_BUTTON_TYPES:
             return False, f"button_type:{button_type}_not_activated"
 
+        lnorm = _norm(label)
         if not lnorm:
             return False, "empty_label"
 
         ctx = self.screen_context(screen_text)
         is_proceed = self._is_proceed_action(label)
+        known_purpose = self._is_known_button_purpose(label, lnorm, is_proceed)
 
-        # Цена + слово-действие или слово продолжения в одной кнопке
-        if self.price_re.search(lnorm) and (self.find_danger_word(lnorm) or is_proceed):
-            return False, "price_with_action_word"
-
-        label_plain = _norm(_EMOJI_CHARS.sub(" ", label or ""))
-        is_safe_nav = (
-            self._is_exit_label(label)
-            or (
-                (lnorm in self.safe_nav_words or (bool(label_plain) and label_plain in self.safe_nav_words))
-                and not is_proceed
-                and not self.find_danger_word(lnorm)
-            )
+        hard_reason = self._check_hard_blocks(
+            label, lnorm, screen_text, ctx, is_proceed, known_purpose, callback_data
         )
-        known_purpose = is_safe_nav or lnorm in self.allowed_labels
-        # Emoji-only кнопка неизвестного назначения на чувствительном экране
-        if (is_emoji_only(label) and not known_purpose
-                and (ctx["has_price"] or self.screen_is_sensitive(screen_text))):
-            return False, "emoji_only_on_sensitive_screen"
+        if hard_reason is not None:
+            return False, hard_reason
 
-        if ctx["is_checkout"]:
-            return False, "checkout_screen"
-        if ctx["has_wallet"] or ctx["has_payment_instruction"]:
-            return False, "payment_screen"
-        if ctx["password_required"]:
-            return False, "password_required"
-        if ctx["is_destructive_confirmation"] and not self._is_safe_abort(label):
-            return False, "destructive_confirmation_screen"
-        # Проверка опасных действий внутри callback_data payload (проверяется ДО allowlist)
-        if callback_data:
-            cb_text = ""
-            if isinstance(callback_data, (bytes, bytearray)):
-                cb_text = callback_data.decode("utf-8", errors="ignore")
-            elif isinstance(callback_data, str):
-                cb_text = callback_data
-            cbnorm = _norm(cb_text)
-            cb_danger = self.find_danger_word(cbnorm)
-            if cb_danger:
-                return False, f"danger_callback_word:{cb_danger}"
-            for pat in self.blocked_patterns:
-                if pat.search(cbnorm):
-                    return False, f"blocked_pattern_in_callback:{pat.pattern}"
-        if ctx["has_price"] and ctx["has_quantity"] and not known_purpose:
-            return False, "quantity_total_unknown_action"
-        if ctx["is_confirmation_prompt"] and not self._is_safe_abort(label):
-            return False, "confirmation_screen"
-
-        # --- ручной allowlist: снимает мягкие блоки по тексту кнопки ---------
         if lnorm in self.allowed_labels:
             return True, None
 
-        # --- мягкие блоки ------------------------------------------------------
-        stripped_emoji = re.sub(r"[\s\ufe0f]+", "", label or "")
-        if (
-            is_emoji_only(label)
-            and stripped_emoji
-            and all(ch in _DESTRUCTIVE_EMOJIS for ch in stripped_emoji)
-        ):
-            return False, "destructive_emoji_button"
-
-        danger_hit = self.find_danger_word(lnorm)
-        if danger_hit:
-            return False, f"danger_word:{danger_hit}"
-
-        for pat in self.blocked_patterns:
-            if pat.search(lnorm):
-                return False, f"blocked_pattern:{pat.pattern}"
-
-        if self._is_price_only_label(label):
-            return False, "price_only_button"
-
-        if ctx["has_price"] and not known_purpose:
-            return False, "price_screen_unknown_action"
-
-        if (has_force_reply or self._has_explicit_input_prompt(_norm(screen_text))) and not self._is_exit_label(label):
-            return False, "input_required_screen"
-
-        if self.strict_allowlist and not known_purpose:
-            return False, "strict_allowlist_unknown_action"
+        soft_reason = self._check_soft_blocks(
+            label, lnorm, screen_text, ctx, known_purpose, has_force_reply
+        )
+        if soft_reason is not None:
+            return False, soft_reason
 
         return True, None
 

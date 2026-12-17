@@ -379,6 +379,7 @@ def test_manual_answer_masked_in_reports(cfg, state, tmp_path):
     nav.text_msg = result_screen
     secret = "SUPER-SECRET-ANSWER-42"
     manual = {BOT: {"screens": [{"match": "Введите код:", "match_type": "exact", "answer": secret}]}}
+    cfg.allow_manual_answers = True
     writer = TimelineWriter(tmp_path / "m2.jsonl")
     try:
         logger = ActionLogger(state, writer)

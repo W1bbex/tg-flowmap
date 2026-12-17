@@ -150,6 +150,7 @@ def test_manual_answer_not_replayed_or_recorded_in_route(cfg, state, tmp_path):
     nav = FakeNavigator(menu, transitions, start_sequence=[menu, menu, menu, menu])
     nav.text_msg = result_screen
     manual = {BOT: {"screens": [{"match": "Введите код:", "match_type": "exact", "answer": "12345"}]}}
+    cfg.allow_manual_answers = True
     writer = TimelineWriter(tmp_path / "manual.jsonl")
     try:
         logger = ActionLogger(state, writer)

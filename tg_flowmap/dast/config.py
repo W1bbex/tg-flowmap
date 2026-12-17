@@ -127,6 +127,7 @@ class Config:
     blocked_button_patterns: list[str] = field(default_factory=list)
     allowed_button_labels: list[str] = field(default_factory=list)
     strict_allowlist: bool = False
+    allow_manual_answers: bool = False
     volatile_patterns: list[str] = field(default_factory=lambda: list(DEFAULT_VOLATILE_PATTERNS))
     safe_nav_words: list[str] = field(default_factory=lambda: list(DEFAULT_SAFE_NAV_WORDS))
     root: Path = field(default_factory=Path.cwd, repr=False, compare=False)
@@ -166,6 +167,7 @@ class Config:
             self.custom_output_dir = Path(self.custom_output_dir)
         self.adaptive_stabilization = bool(self.adaptive_stabilization)
         self.strict_allowlist = bool(self.strict_allowlist)
+        self.allow_manual_answers = bool(self.allow_manual_answers)
         raw_profile = (str(self.speed_profile) if self.speed_profile else "balanced").strip().lower()
         self.speed_profile = raw_profile if raw_profile in SPEED_PROFILES else "balanced"
         if self.speed_profile != "balanced" and all(
