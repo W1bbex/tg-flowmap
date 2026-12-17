@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from tg_flowmap.core.models import Button, Keyboard
-from tg_flowmap.sast.evaluator import _ast_to_value
+from tg_flowmap.sast.evaluator import ast_to_value
 
 
 @dataclass(frozen=True)
@@ -205,6 +205,49 @@ def unwind_call_chain(call_node: ast.Call) -> tuple[str | None, list[tuple[str, 
     return None, []
 
 
+def _apply_builder_adjust(
+    var_name: str,
+    call: ast.Call,
+    builder_adjust: dict[str, BuilderAdjust],
+    local_vars: dict[str, Any],
+    active_constants: dict[str, Any],
+) -> None:
+    sizes = [
+        adj_val
+        for arg in call.args
+        if type(adj_val := ast_to_value(arg, local_vars, active_constants)) is int and adj_val > 0
+    ]
+    if not sizes:
+        return
+    repeat = True
+    for kw in call.keywords:
+        if kw.arg == "repeat":
+            rep_val = ast_to_value(kw.value, local_vars, active_constants)
+            if isinstance(rep_val, bool):
+                repeat = rep_val
+    builder_adjust[var_name] = BuilderAdjust(sizes=sizes, repeat=repeat)
+
+
+def _append_builder_buttons(
+    target_list: list[Button],
+    call: ast.Call,
+    method: str,
+    parse_arg_buttons: Callable[[ast.AST], list[Button]],
+    local_vars: dict[str, Any],
+    list_mutations: dict[str, list[ast.AST]] | None,
+    local_body_nodes: dict[str, list[ast.AST]] | None,
+) -> None:
+    if method == "button":
+        target_list.extend(parse_arg_buttons(call))
+        return
+    for arg in call.args:
+        if isinstance(arg, ast.Starred):
+            for item in _iter_starred_asts(arg.value, local_vars, list_mutations, local_body_nodes):
+                target_list.extend(parse_arg_buttons(item))
+        else:
+            target_list.extend(parse_arg_buttons(arg))
+
+
 def collect_builder_chain(
     var_name: str,
     chain: list[tuple[str, ast.Call]],
@@ -226,35 +269,19 @@ def collect_builder_chain(
 
     for method, call in chain:
         if list_mutations is not None and method in ("append", "extend") and call.args:
-            if method == "extend" and isinstance(call.args[0], (ast.List, ast.Tuple)):
-                list_mutations.setdefault(var_name, []).extend(call.args[0].elts)
-            else:
-                list_mutations.setdefault(var_name, []).append(call.args[0])
+            items = (
+                call.args[0].elts
+                if method == "extend" and isinstance(call.args[0], (ast.List, ast.Tuple))
+                else [call.args[0]]
+            )
+            list_mutations.setdefault(var_name, []).extend(items)
         elif method in ("add", "button", "row", "insert"):
-            builders.setdefault(var_name, [])
-            if method == "button":
-                builders[var_name].extend(_parse_arg_buttons(call))
-            else:
-                for arg in call.args:
-                    if isinstance(arg, ast.Starred):
-                        for item in _iter_starred_asts(arg.value, local_vars, list_mutations, local_body_nodes):
-                            builders[var_name].extend(_parse_arg_buttons(item))
-                    else:
-                        builders[var_name].extend(_parse_arg_buttons(arg))
+            _append_builder_buttons(
+                builders.setdefault(var_name, []), call, method,
+                _parse_arg_buttons, local_vars, list_mutations, local_body_nodes,
+            )
         elif method == "adjust" and call.args:
-            sizes: list[int] = []
-            for arg in call.args:
-                adj_val = _ast_to_value(arg, local_vars, active_constants)
-                if type(adj_val) is int and adj_val > 0:
-                    sizes.append(adj_val)
-            if sizes:
-                repeat = True
-                for kw in call.keywords:
-                    if kw.arg == "repeat":
-                        rep_val = _ast_to_value(kw.value, local_vars, active_constants)
-                        if isinstance(rep_val, bool):
-                            repeat = rep_val
-                builder_adjust[var_name] = BuilderAdjust(sizes=sizes, repeat=repeat)
+            _apply_builder_adjust(var_name, call, builder_adjust, local_vars, active_constants)
 
 
 def build_keyboard_from_builder(
@@ -349,7 +376,7 @@ def _bind_assigned_target(
         for target_name in targets:
             local_body_nodes.setdefault(target_name, []).append(val_node)
     if evaluate_assigned:
-        val = _ast_to_value(val_node, local_vars, active_constants)
+        val = ast_to_value(val_node, local_vars, active_constants)
         if val is not None:
             for target_name in targets:
                 local_vars[target_name] = val
@@ -372,6 +399,23 @@ def _bind_assigned_target(
     )
 
 
+def _extract_stmt_assign_parts(stmt: ast.AST) -> tuple[list[str], list[ast.Tuple | ast.List], ast.AST | None]:
+    targets: list[str] = []
+    tuple_targets: list[ast.Tuple | ast.List] = []
+    if isinstance(stmt, ast.Assign):
+        raw_targets, val_node = stmt.targets, stmt.value
+    elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+        raw_targets, val_node = [stmt.target], stmt.value
+    else:
+        return targets, tuple_targets, None
+    for t in raw_targets:
+        if isinstance(t, (ast.Tuple, ast.List)):
+            tuple_targets.append(t)
+        elif rec_name := extract_receiver_name(t):
+            targets.append(rec_name)
+    return targets, tuple_targets, val_node
+
+
 def collect_stmt_builder_ops(
     stmt: ast.AST,
     *,
@@ -388,44 +432,17 @@ def collect_stmt_builder_ops(
     tuple_call_bindings: dict[str, tuple[ast.Call, int]] | None = None,
 ) -> None:
     """Collects variable bindings and chained builder operations from a single statement."""
-    targets: list[str] = []
-    tuple_targets: list[ast.Tuple | ast.List] = []
-    val_node: ast.AST | None = None
-
-    if isinstance(stmt, ast.Assign):
-        for t in stmt.targets:
-            if isinstance(t, (ast.Tuple, ast.List)):
-                tuple_targets.append(t)
-            else:
-                rec_name = extract_receiver_name(t)
-                if rec_name:
-                    targets.append(rec_name)
-        val_node = stmt.value
-    elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-        if isinstance(stmt.target, (ast.Tuple, ast.List)):
-            tuple_targets.append(stmt.target)
-        else:
-            rec_name = extract_receiver_name(stmt.target)
-            if rec_name:
-                targets = [rec_name]
-        val_node = stmt.value
-    elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
         var_name, chain = unwind_call_chain(stmt.value)
         if var_name:
             collect_builder_chain(
-                var_name=var_name,
-                chain=chain,
-                builders=builders,
-                builder_adjust=builder_adjust,
-                parse_button_fn=parse_button_fn,
-                local_vars=local_vars,
-                active_constants=active_constants,
-                list_mutations=list_mutations,
-                parse_buttons_fn=parse_buttons_fn,
-                local_body_nodes=local_body_nodes,
+                var_name=var_name, chain=chain, builders=builders, builder_adjust=builder_adjust,
+                parse_button_fn=parse_button_fn, local_vars=local_vars, active_constants=active_constants,
+                list_mutations=list_mutations, parse_buttons_fn=parse_buttons_fn, local_body_nodes=local_body_nodes,
             )
         return
 
+    targets, tuple_targets, val_node = _extract_stmt_assign_parts(stmt)
     if val_node is None:
         return
 
@@ -433,40 +450,24 @@ def collect_stmt_builder_ops(
     for t_seq in tuple_targets:
         if isinstance(unwrapped_val, (ast.Tuple, ast.List)) and len(t_seq.elts) == len(unwrapped_val.elts):
             for elt_t, elt_v in zip(t_seq.elts, unwrapped_val.elts):
-                elt_name = extract_receiver_name(elt_t)
-                if elt_name:
+                if elt_name := extract_receiver_name(elt_t):
                     _bind_assigned_target(
-                        [elt_name],
-                        elt_v,
-                        builders=builders,
-                        builder_types=builder_types,
-                        builder_adjust=builder_adjust,
-                        parse_button_fn=parse_button_fn,
-                        local_vars=local_vars,
-                        active_constants=active_constants,
-                        list_mutations=list_mutations,
-                        local_body_nodes=local_body_nodes,
-                        evaluate_assigned=evaluate_assigned,
+                        [elt_name], elt_v, builders=builders, builder_types=builder_types,
+                        builder_adjust=builder_adjust, parse_button_fn=parse_button_fn, local_vars=local_vars,
+                        active_constants=active_constants, list_mutations=list_mutations,
+                        local_body_nodes=local_body_nodes, evaluate_assigned=evaluate_assigned,
                         parse_buttons_fn=parse_buttons_fn,
                     )
         elif isinstance(unwrapped_val, ast.Call) and tuple_call_bindings is not None:
             for idx, elt_t in enumerate(t_seq.elts):
-                elt_name = extract_receiver_name(elt_t)
-                if elt_name:
+                if elt_name := extract_receiver_name(elt_t):
                     tuple_call_bindings[elt_name] = (unwrapped_val, idx)
 
     if targets:
         _bind_assigned_target(
-            targets,
-            val_node,
-            builders=builders,
-            builder_types=builder_types,
-            builder_adjust=builder_adjust,
-            parse_button_fn=parse_button_fn,
-            local_vars=local_vars,
-            active_constants=active_constants,
-            list_mutations=list_mutations,
-            local_body_nodes=local_body_nodes,
-            evaluate_assigned=evaluate_assigned,
+            targets, val_node, builders=builders, builder_types=builder_types,
+            builder_adjust=builder_adjust, parse_button_fn=parse_button_fn, local_vars=local_vars,
+            active_constants=active_constants, list_mutations=list_mutations,
+            local_body_nodes=local_body_nodes, evaluate_assigned=evaluate_assigned,
             parse_buttons_fn=parse_buttons_fn,
         )

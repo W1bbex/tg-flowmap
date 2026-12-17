@@ -135,7 +135,7 @@ def _get_scoped_fn_helper(
         imports = state.file_imports.get(file_str, {})
         if "." not in name and name in imports and "." in imports[name]:
             mod_part, sym_name = imports[name].rsplit(".", 1)
-            for mod_file in _find_module_files(state, mod_part):
+            for mod_file in find_module_files(state, mod_part):
                 hit = module_map.get(mod_file, {}).get(sym_name)
                 if hit is not None:
                     return hit
@@ -182,7 +182,7 @@ def get_command_helper_for_file(
     )
 
 
-def _find_module_files(state: AstParseState, module_dotted: str) -> List[str]:
+def find_module_files(state: AstParseState, module_dotted: str) -> List[str]:
     parts = [p for p in module_dotted.split(".") if p]
     if not parts:
         return []
@@ -201,6 +201,77 @@ def _find_module_files(state: AstParseState, module_dotted: str) -> List[str]:
     return candidates
 
 
+def _resolve_named_handler(
+    state: AstParseState,
+    fn_name: str,
+    file_str: str,
+    imports: dict[str, str],
+) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+    local_fn = state.module_functions.get(file_str, {}).get(fn_name)
+    if local_fn is not None:
+        return local_fn
+    imported = imports.get(fn_name)
+    if imported and "." in imported:
+        mod_part, sym_name = imported.rsplit(".", 1)
+        for mod_file in find_module_files(state, mod_part):
+            if (hit := state.module_functions.get(mod_file, {}).get(sym_name)) is not None:
+                return hit
+        if sym_name in state.global_functions:
+            return state.global_functions[sym_name]
+    return state.global_functions.get(fn_name)
+
+
+def _resolve_self_cls_method(
+    state: AstParseState,
+    file_str: str,
+    attr: str,
+    owner_class: Optional[str],
+) -> tuple[bool, Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]]:
+    cls_methods = state.module_class_methods.get(file_str, {})
+    if owner_class:
+        return True, cls_methods.get((owner_class, attr))
+    attr_hits = [fn_pair for (_cls_n, m_name), fn_pair in cls_methods.items() if m_name == attr]
+    if len(attr_hits) == 1:
+        return True, attr_hits[0]
+    if len(attr_hits) > 1:
+        return True, None
+    if (local_fn := state.module_functions.get(file_str, {}).get(attr)) is not None:
+        return True, local_fn
+    return False, None
+
+
+def _resolve_attribute_handler(
+    state: AstParseState,
+    handler_expr: ast.Attribute,
+    file_str: str,
+    imports: dict[str, str],
+    owner_class: Optional[str],
+) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+    attr = handler_expr.attr
+    if isinstance(handler_expr.value, ast.Name):
+        recv = handler_expr.value.id
+        if recv in ("self", "cls"):
+            handled, hit = _resolve_self_cls_method(state, file_str, attr, owner_class)
+            if handled:
+                return hit
+        if imported_mod := imports.get(recv):
+            for mod_file in find_module_files(state, imported_mod):
+                if (hit := state.module_functions.get(mod_file, {}).get(attr)) is not None:
+                    return hit
+    else:
+        chain: list[str] = []
+        cur: ast.AST = handler_expr.value
+        while isinstance(cur, ast.Attribute):
+            chain.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            mod_dotted = ".".join(reversed([*chain, cur.id]))
+            for mod_file in find_module_files(state, mod_dotted):
+                if (hit := state.module_functions.get(mod_file, {}).get(attr)) is not None:
+                    return hit
+    return state.global_functions.get(attr)
+
+
 def resolve_handler_function(
     state: AstParseState,
     handler_expr: ast.AST,
@@ -210,61 +281,11 @@ def resolve_handler_function(
     """Resolves a handler reference expression (`fn`, `alias`, `mod.fn`) to `(FunctionDef, owner_path)`."""
     file_str = str(filepath)
     imports = state.file_imports.get(file_str, {})
-
     if isinstance(handler_expr, ast.Name):
-        fn_name = handler_expr.id
-        local_fn = state.module_functions.get(file_str, {}).get(fn_name)
-        if local_fn is not None:
-            return local_fn
-        imported = imports.get(fn_name)
-        if imported and "." in imported:
-            mod_part, sym_name = imported.rsplit(".", 1)
-            for mod_file in _find_module_files(state, mod_part):
-                hit = state.module_functions.get(mod_file, {}).get(sym_name)
-                if hit is not None:
-                    return hit
-            if sym_name in state.global_functions:
-                return state.global_functions[sym_name]
-        return state.global_functions.get(fn_name)
-
+        return _resolve_named_handler(state, handler_expr.id, file_str, imports)
     if isinstance(handler_expr, ast.Attribute):
-        attr = handler_expr.attr
-        if isinstance(handler_expr.value, ast.Name):
-            recv = handler_expr.value.id
-            if recv in ("self", "cls"):
-                cls_methods = state.module_class_methods.get(file_str, {})
-                if owner_class:
-                    cls_hit = cls_methods.get((owner_class, attr))
-                    if cls_hit is not None:
-                        return cls_hit
-                    return None
-                attr_hits = [fn_pair for (_cls_n, m_name), fn_pair in cls_methods.items() if m_name == attr]
-                if len(attr_hits) == 1:
-                    return attr_hits[0]
-                if len(attr_hits) > 1:
-                    return None
-                local_fn = state.module_functions.get(file_str, {}).get(attr)
-                if local_fn is not None:
-                    return local_fn
-            imported_mod = imports.get(recv)
-            if imported_mod:
-                for mod_file in _find_module_files(state, imported_mod):
-                    hit = state.module_functions.get(mod_file, {}).get(attr)
-                    if hit is not None:
-                        return hit
-        else:
-            chain: list[str] = []
-            cur: ast.AST = handler_expr.value
-            while isinstance(cur, ast.Attribute):
-                chain.append(cur.attr)
-                cur = cur.value
-            if isinstance(cur, ast.Name):
-                chain.append(cur.id)
-                mod_dotted = ".".join(reversed(chain))
-                for mod_file in _find_module_files(state, mod_dotted):
-                    hit = state.module_functions.get(mod_file, {}).get(attr)
-                    if hit is not None:
-                        return hit
-        return state.global_functions.get(attr)
-
+        return _resolve_attribute_handler(state, handler_expr, file_str, imports, owner_class)
     return None
+
+
+_find_module_files = find_module_files
