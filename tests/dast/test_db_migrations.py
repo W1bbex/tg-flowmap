@@ -253,3 +253,44 @@ def test_idempotent_migration_adds_exhausted_columns_to_stable_actions(tmp_path)
         assert exhausted[0]["exhausted_attempts"] == 3
     finally:
         state.close()
+
+
+def test_migration_scrubs_legacy_plaintext_text_steps_in_routes_and_frontier(tmp_path):
+    import json
+    from tg_flowmap.dast.schema import SCHEMA
+    from tg_flowmap.dast.state import State
+
+    db_file = tmp_path / "legacy_plaintext.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.executescript(SCHEMA)
+    legacy_path = json.dumps([
+        {"screen_id": "s0", "action": "Ask", "button_fp": "fp_ask"},
+        {"screen_id": "s1", "step_type": "text", "text": "TOP-SECRET-PIN", "action": "text: TOP-SECRET-PIN", "button_fp": ""},
+    ])
+    conn.execute(
+        "INSERT INTO routes(bot, route_id, route_fingerprint, parent_route, screen_id, path_json, depth, created_at) "
+        "VALUES('@b', 'r1', 'rfp1', NULL, 's1', ?, 1, 't')",
+        (legacy_path,),
+    )
+    conn.execute(
+        "INSERT INTO frontier(bot, route_id, screen_id, path_json, depth, status, created_at) "
+        "VALUES('@b', 'r1', 's1', ?, 1, 'pending', 't')",
+        (legacy_path,),
+    )
+    conn.commit()
+    conn.close()
+
+    state = State(db_file)
+    try:
+        route_row = state._query_one("SELECT path_json FROM routes WHERE route_id='r1'")
+        frontier_row = state._query_one("SELECT path_json FROM frontier WHERE route_id='r1'")
+        for row in (route_row, frontier_row):
+            assert row is not None
+            assert "TOP-SECRET-PIN" not in row["path_json"]
+            steps = json.loads(row["path_json"])
+            assert steps[0] == {"screen_id": "s0", "action": "Ask", "button_fp": "fp_ask"}
+            assert steps[1]["step_type"] == "text"
+            assert "text" not in steps[1]
+            assert steps[1]["action"] == "manual answer: [скрыто]"
+    finally:
+        state.close()

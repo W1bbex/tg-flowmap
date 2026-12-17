@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-import sqlite3
-import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import json
 from pathlib import Path
+import sqlite3
+import threading
+from typing import Any
 
-from tg_flowmap.dast.schema import SCHEMA, _MIGRATION_COLUMNS
+from tg_flowmap.dast.schema import MIGRATION_COLUMNS, SCHEMA
 
 
 def _enable_wal(conn: sqlite3.Connection) -> None:
@@ -25,6 +27,27 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _scrub_path_json(raw_json: str) -> str | None:
+    try:
+        steps = json.loads(raw_json)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(steps, list):
+        return None
+    changed = False
+    cleaned: list[Any] = []
+    for step in steps:
+        if isinstance(step, dict) and step.get("step_type") == "text":
+            if "text" in step or step.get("action") != "manual answer: [скрыто]":
+                redacted = {key: value for key, value in step.items() if key != "text"}
+                redacted["action"] = "manual answer: [скрыто]"
+                cleaned.append(redacted)
+                changed = True
+                continue
+        cleaned.append(step)
+    return json.dumps(cleaned, ensure_ascii=False) if changed else None
 
 
 class Database:
@@ -47,6 +70,7 @@ class Database:
                 # executescript commits any pending transaction before running its SQL.
                 self.conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}")
                 self._add_missing_columns()
+                self._scrub_legacy_route_secrets()
                 self.conn.commit()
         except BaseException:
             self.conn.close()
@@ -56,9 +80,22 @@ class Database:
         """Idempotently adds missing columns without modifying existing data."""
         with self.transaction():
             self._add_missing_columns()
+            self._scrub_legacy_route_secrets()
+
+    def _scrub_legacy_route_secrets(self) -> None:
+        for table in ("routes", "frontier"):
+            rows = self.conn.execute(
+                f"SELECT id, path_json FROM {table} "
+                "WHERE path_json LIKE '%\"step_type\"%' "
+                "AND (path_json LIKE '%\"text\"%' OR path_json NOT LIKE '%manual answer: [скрыто]%')"
+            ).fetchall()
+            for row in rows:
+                scrubbed = _scrub_path_json(row["path_json"])
+                if scrubbed is not None:
+                    self.conn.execute(f"UPDATE {table} SET path_json=? WHERE id=?", (scrubbed, row["id"]))
 
     def _add_missing_columns(self) -> None:
-        for table, cols in _MIGRATION_COLUMNS.items():
+        for table, cols in MIGRATION_COLUMNS.items():
             existing = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             for name, decl in cols.items():
                 if name not in existing:

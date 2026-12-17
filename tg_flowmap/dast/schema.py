@@ -226,7 +226,7 @@ CREATE INDEX IF NOT EXISTS idx_metrics_bot ON metrics(bot);
 """
 
 # Идемпотентные миграции: колонка -> DDL (добавляется только если отсутствует)
-_MIGRATION_COLUMNS: dict[str, dict[str, str]] = {
+MIGRATION_COLUMNS: dict[str, dict[str, str]] = {
     "buttons": {
         "style_bg_primary": "INTEGER DEFAULT 0",
         "style_bg_success": "INTEGER DEFAULT 0",
