@@ -72,3 +72,34 @@ def test_gitignore_protects_telethon_sessions():
     gitignore_text = (PKG_DIR.parent / ".gitignore").read_text(encoding="utf-8")
     assert "*.session" in gitignore_text
     assert "*.session-journal" in gitignore_text
+
+
+def test_no_cross_module_private_imports():
+    """Verify modules never import private underscore symbols across module boundaries."""
+    violations: list[str] = []
+    for py_file in sorted(PKG_DIR.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            mod = node.module or ""
+            if node.level == 0 and not mod.startswith("tg_flowmap"):
+                continue
+            for alias in node.names:
+                name = alias.name
+                is_dunder = name.startswith("__") and name.endswith("__")
+                if name.startswith("_") and not is_dunder:
+                    rel = py_file.relative_to(PKG_DIR)
+                    violations.append(f"{rel}:{node.lineno}: from {mod} import {name}")
+    assert not violations, f"Disallowed cross-module private imports: {violations}"
+
+
+def test_python_modules_within_size_limit():
+    """Keep Python modules focused and bounded at <= 500 LOC."""
+    max_loc = 500
+    oversized: list[str] = []
+    for py_file in sorted(PKG_DIR.rglob("*.py")):
+        loc = len(py_file.read_text(encoding="utf-8").splitlines())
+        if loc > max_loc:
+            oversized.append(f"{py_file.relative_to(PKG_DIR)} ({loc} LOC > {max_loc})")
+    assert not oversized, f"Oversized Python modules detected: {oversized}"
