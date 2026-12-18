@@ -136,6 +136,36 @@ def _load_existing_config_for_update(cfg_path: Path) -> tuple[dict[str, Any] | N
     return data, None
 
 
+def _prompt_telegram_credentials() -> tuple[str, str] | None:
+    if is_interactive():
+        api_id_val = questionary.text(
+            "Введите ваш api_id (число):",
+            validate=_validate_api_id_input,
+            style=CUSTOM_STYLE,
+        ).ask()
+        if not api_id_val:
+            return None
+        api_hash_val = questionary.password(
+            "Введите ваш api_hash (32 символа):",
+            validate=_validate_api_hash_input,
+            style=CUSTOM_STYLE,
+        ).ask()
+        return (api_id_val, api_hash_val) if api_hash_val else None
+
+    api_id_val = input("api_id: ").strip()
+    api_hash_val = getpass.getpass("api_hash: ").strip()
+    if (
+        not api_id_val.isascii()
+        or not api_id_val.isdigit()
+        or int(api_id_val) <= 0
+        or len(api_hash_val) < 10
+        or api_hash_val == "YOUR_TELEGRAM_API_HASH"
+    ):
+        print("[ERROR] Некорректные параметры.")
+        return None
+    return api_id_val, api_hash_val
+
+
 def _quick_configure_telethon(cfg_path: Path) -> bool:
     existing_data, read_err = _load_existing_config_for_update(cfg_path)
     if read_err is not None:
@@ -145,34 +175,10 @@ def _quick_configure_telethon(cfg_path: Path) -> bool:
             print(f"[ERROR] {read_err}")
         return False
 
-    if is_interactive():
-        api_id_val = questionary.text(
-            "Введите ваш api_id (число):",
-            validate=_validate_api_id_input,
-            style=CUSTOM_STYLE,
-        ).ask()
-        if not api_id_val:
-            return False
-
-        api_hash_val = questionary.password(
-            "Введите ваш api_hash (32 символа):",
-            validate=_validate_api_hash_input,
-            style=CUSTOM_STYLE,
-        ).ask()
-        if not api_hash_val:
-            return False
-    else:
-        api_id_val = input("api_id: ").strip()
-        api_hash_val = getpass.getpass("api_hash: ").strip()
-        if (
-            not api_id_val.isascii()
-            or not api_id_val.isdigit()
-            or int(api_id_val) <= 0
-            or len(api_hash_val) < 10
-            or api_hash_val == "YOUR_TELEGRAM_API_HASH"
-        ):
-            print("[ERROR] Некорректные параметры.")
-            return False
+    creds = _prompt_telegram_credentials()
+    if creds is None:
+        return False
+    api_id_val, api_hash_val = creds
 
     if existing_data is not None:
         config_data = dict(existing_data)
@@ -320,15 +326,7 @@ def configure_speed_profile(cfg_path: Path) -> bool:
         return False
 
 
-def handle_config_action() -> None:
-    cfg_file = get_config_path()
-    can_reset = cfg_file.is_file()
-
-    if HAS_RICH_UI:
-        badge, _ = get_telethon_status_summary(cfg_file)
-        console.print(f"\n[bold cyan]⚙️  Настройки Telegram API[/bold cyan] [dim]•[/dim] {badge}")
-        console.print(f"[dim]Файл: {cfg_file.resolve()}[/dim]\n")
-
+def _prompt_config_action(can_reset: bool) -> str:
     if is_interactive():
         choices = [
             Choice("⚡ Настроить ключи (api_id и api_hash)", value="wizard"),
@@ -337,30 +335,56 @@ def handle_config_action() -> None:
         ]
         if can_reset:
             choices.append(Choice("🗑️  Сбросить настройки", value="reset"))
-        choices.append(Separator())
-        choices.append(Choice("⬅️  Назад", value="back"))
+        choices.extend([Separator(), Choice("⬅️  Назад", value="back")])
+        return str(questionary.select("Действие:", choices=choices, style=CUSTOM_STYLE).ask() or "back")
 
-        action = questionary.select("Действие:", choices=choices, style=CUSTOM_STYLE).ask()
+    print("[1] Настроить ключи")
+    print("[2] Открыть в блокноте")
+    print("[4] Выбрать профиль скорости DAST")
+    if can_reset:
+        print("[3] Сбросить настройки")
+    print("[0] Назад")
+    raw = input("Выбор [1]: ").strip()
+    if raw in ("", "1"):
+        return "wizard"
+    if raw == "2":
+        return "open"
+    if raw == "4":
+        return "speed"
+    if raw == "3" and can_reset:
+        return "reset"
+    return "back"
+
+
+def _reset_config_file(cfg_file: Path) -> None:
+    if not cfg_file.exists():
+        return
+    if is_interactive():
+        confirmed = questionary.confirm(
+            f"Удалить {cfg_file.name} с сохранёнными ключами?",
+            default=False,
+            style=CUSTOM_STYLE,
+        ).ask()
     else:
-        print("[1] Настроить ключи")
-        print("[2] Открыть в блокноте")
-        print("[4] Выбрать профиль скорости DAST")
-        if can_reset:
-            print("[3] Сбросить настройки")
-        print("[0] Назад")
-        raw = input("Выбор [1]: ").strip()
-        action = (
-            "wizard"
-            if raw in ("", "1")
-            else "open"
-            if raw == "2"
-            else "speed"
-            if raw == "4"
-            else "reset"
-            if (raw == "3" and can_reset)
-            else "back"
-        )
+        ans = input(f"Удалить {cfg_file.name}? [y/N]: ").strip().lower()
+        confirmed = ans in ("y", "yes", "д", "да")
+    if not confirmed:
+        return
+    cfg_file.unlink()
+    if HAS_RICH_UI:
+        console.print("[green]✔ Настройки сброшены.[/green]")
+    else:
+        print("✔ Настройки сброшены.")
 
+
+def handle_config_action() -> None:
+    cfg_file = get_config_path()
+    if HAS_RICH_UI:
+        badge, _ = get_telethon_status_summary(cfg_file)
+        console.print(f"\n[bold cyan]⚙️  Настройки Telegram API[/bold cyan] [dim]•[/dim] {badge}")
+        console.print(f"[dim]Файл: {cfg_file.resolve()}[/dim]\n")
+
+    action = _prompt_config_action(cfg_file.is_file())
     if action == "wizard":
         run_telegram_config_wizard(cfg_file)
     elif action == "speed":
@@ -372,19 +396,4 @@ def handle_config_action() -> None:
         except OSError:
             print(f"[!] Откройте вручную: {cfg_file.resolve()}")
     elif action == "reset":
-        if cfg_file.exists():
-            if is_interactive():
-                confirmed = questionary.confirm(
-                    f"Удалить {cfg_file.name} с сохранёнными ключами?",
-                    default=False,
-                    style=CUSTOM_STYLE,
-                ).ask()
-            else:
-                ans = input(f"Удалить {cfg_file.name}? [y/N]: ").strip().lower()
-                confirmed = ans in ("y", "yes", "д", "да")
-            if confirmed:
-                cfg_file.unlink()
-                if HAS_RICH_UI:
-                    console.print("[green]✔ Настройки сброшены.[/green]")
-                else:
-                    print("✔ Настройки сброшены.")
+        _reset_config_file(cfg_file)

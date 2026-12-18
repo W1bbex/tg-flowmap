@@ -44,25 +44,50 @@ RESERVED_CLI_COMMANDS = {
 }
 
 
+def _find_uncached_emoji_ids(emoji_ids: set[str]) -> list[str]:
+    from tg_flowmap.sast.emoji import get_default_cache_dir, load_cached_emoji
+
+    cache_dir = get_default_cache_dir()
+    if cache_dir is None:
+        return list(emoji_ids)
+    return [eid for eid in emoji_ids if not load_cached_emoji(eid, cache_dir)]
+
+
+def _prompt_emoji_token(uncached_count: int) -> str | None:
+    msg = f"✨ В коде обнаружено {uncached_count} некэшированных Telegram Premium эмодзи."
+    if HAS_RICH_UI:
+        console.print(f"\n[bold magenta]{msg}[/bold magenta]")
+    else:
+        print(f"\n{msg}")
+    if is_interactive():
+        raw_tok = questionary.password(
+            "🔑 Токен бота для стикеров (Enter для пропуска):",
+            style=CUSTOM_STYLE,
+        ).ask()
+    else:
+        raw_tok = getpass.getpass("🔑 Токен бота для стикеров (Enter для пропуска): ").strip()
+    return raw_tok.strip() if raw_tok else None
+
+
+def _print_status_line(message: str, *, rich_style: str | None = None, prefix: str = "") -> None:
+    if HAS_RICH_UI:
+        body = f"[{rich_style}]{message}[/{rich_style}]" if rich_style else message
+        console.print(body)
+    else:
+        print(f"{prefix}{message}")
+
+
 def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
     """Выполняет SAST-анализ и открывает интерактивную HTML-карту в браузере."""
     target_err = validate_sast_target(target_path)
     if target_err is not None:
-        err_msg = f"❌ {target_err}"
-        if HAS_RICH_UI:
-            console.print(f"[bold red]{err_msg}[/bold red]")
-        else:
-            print(f"[ERROR] {err_msg}")
+        _print_status_line(f"❌ {target_err}", rich_style="bold red", prefix="[ERROR] ")
         return 1
 
     target_out_dir = output_dir or get_output_dir()
     with reserved_sast_output_stem(target_path, target_out_dir) as (bot_name, collision_renamed):
         if collision_renamed:
-            info_msg = f"Имя отчёта в {target_out_dir} занято; используем '{bot_name}'."
-            if HAS_RICH_UI:
-                console.print(f"[yellow]{info_msg}[/yellow]")
-            else:
-                print(info_msg)
+            _print_status_line(f"Имя отчёта в {target_out_dir} занято; используем '{bot_name}'.", rich_style="yellow")
 
         output_html = target_out_dir / f"{bot_name}_map.html"
         output_md = target_out_dir / f"{bot_name}_report.md"
@@ -75,33 +100,10 @@ def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
         else:
             parser.parse_dir(target_path)
 
-        uncached_emoji_ids: list[str] = []
-        if parser.custom_emoji_ids and not bot_token:
-            from tg_flowmap.sast.emoji import get_default_cache_dir, load_cached_emoji
-
-            cache_dir = get_default_cache_dir()
-            if cache_dir is None:
-                uncached_emoji_ids = list(parser.custom_emoji_ids)
-            else:
-                uncached_emoji_ids = [eid for eid in parser.custom_emoji_ids if not load_cached_emoji(eid, cache_dir)]
-
-        if uncached_emoji_ids and not bot_token and sys.stdin.isatty():
-            msg = f"✨ В коде обнаружено {len(uncached_emoji_ids)} некэшированных Telegram Premium эмодзи."
-            if HAS_RICH_UI:
-                console.print(f"\n[bold magenta]{msg}[/bold magenta]")
-            else:
-                print(f"\n{msg}")
-
-            if is_interactive():
-                raw_tok = questionary.password(
-                    "🔑 Токен бота для стикеров (Enter для пропуска):",
-                    style=CUSTOM_STYLE,
-                ).ask()
-            else:
-                raw_tok = getpass.getpass("🔑 Токен бота для стикеров (Enter для пропуска): ").strip()
-
-            if raw_tok:
-                bot_token = raw_tok.strip()
+        if parser.custom_emoji_ids and not bot_token and sys.stdin.isatty():
+            uncached_emoji_ids = _find_uncached_emoji_ids(parser.custom_emoji_ids)
+            if uncached_emoji_ids:
+                bot_token = _prompt_emoji_token(len(uncached_emoji_ids))
 
         if HAS_RICH_UI:
             console.print(f"\n[bold cyan]🚀 Анализ своего бота:[/bold cyan] [underline]{target_path.resolve()}[/underline]")
@@ -260,80 +262,83 @@ def handle_demo_action() -> None:
         print("\n💡 Демонстрационная карта построена!")
 
 
+_MENU_KEY_MAP = {
+    "": "demo",
+    "4": "demo",
+    "1": "sast",
+    "2": "dast",
+    "3": "compare",
+    "5": "config",
+    "0": "exit",
+    "q": "exit",
+    "exit": "exit",
+}
+
+
+def _prompt_menu_choice(cfg_file: Path) -> tuple[str | None, bool]:
+    """Returns `(choice, should_retry)` for one menu prompt iteration."""
+    telethon_badge, _ = get_telethon_status_summary(cfg_file)
+    if HAS_RICH_UI:
+        console.print()
+        console.print(f"[bold cyan]🧭 TG-FLOWMAP v{__version__}[/bold cyan]  [dim]•[/dim]  Telethon: {telethon_badge}")
+        console.print("[dim]Аудит своего бота, обход конкурента и AI-бенчмаркинг воронок[/dim]\n")
+    else:
+        print("\n" + "=" * 60)
+        print("  🧭 TG-FLOWMAP — Интерактивный запуск анализатора ботов")
+        print("=" * 60)
+
+    if is_interactive():
+        try:
+            choice = questionary.select(
+                "Выберите действие:",
+                choices=[
+                    Choice("🔍 1. Анализ своего бота          (исходный код .py)", value="sast"),
+                    Choice("🕵️  2. Обход чужого бота          (Telegram @username)", value="dast"),
+                    Choice("⚔️  3. Сравнить своего и чужого   (AI UX Benchmark)", value="compare"),
+                    Choice("🎨 4. Демо-тур                   (пример готовой карты)", value="demo"),
+                    Choice("⚙️  5. Настройки API              (config.json)", value="config"),
+                    Separator(),
+                    Choice("🚪 0. Выход", value="exit"),
+                ],
+                style=CUSTOM_STYLE,
+            ).ask()
+        except (KeyboardInterrupt, EOFError):
+            return None, False
+        return choice, False
+
+    print("  [1] 🔍 Анализ своего бота (.py)")
+    print("  [2] 🕵️  Обход чужого бота (@username)")
+    print("  [3] ⚔️  Сравнить своего и чужого (AI Benchmark)")
+    print("  [4] 🎨 Демо-тур (Sample Bot)")
+    print("  [5] ⚙️  Настройки API (config.json)")
+    print("  [0] 🚪 Выход")
+    try:
+        raw_c = input("Выбор [4]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return None, False
+    choice = _MENU_KEY_MAP.get(raw_c)
+    if choice is None:
+        print(f"[ERROR] Неизвестный пункт меню: {raw_c!r}. Выберите от 0 до 5.")
+        return None, True
+    return choice, False
+
+
 def interactive_menu() -> None:
     cfg_file = get_config_path()
-
+    handlers = {
+        "sast": handle_sast_action,
+        "dast": handle_dast_action,
+        "compare": handle_compare_action,
+        "demo": handle_demo_action,
+        "config": handle_config_action,
+    }
     while True:
-        telethon_badge, _ = get_telethon_status_summary(cfg_file)
-
-        if HAS_RICH_UI:
-            console.print()
-            console.print(f"[bold cyan]🧭 TG-FLOWMAP v{__version__}[/bold cyan]  [dim]•[/dim]  Telethon: {telethon_badge}")
-            console.print("[dim]Аудит своего бота, обход конкурента и AI-бенчмаркинг воронок[/dim]\n")
-        else:
-            print("\n" + "=" * 60)
-            print("  🧭 TG-FLOWMAP — Интерактивный запуск анализатора ботов")
-            print("=" * 60)
-
-        if is_interactive():
-            try:
-                choice = questionary.select(
-                    "Выберите действие:",
-                    choices=[
-                        Choice("🔍 1. Анализ своего бота          (исходный код .py)", value="sast"),
-                        Choice("🕵️  2. Обход чужого бота          (Telegram @username)", value="dast"),
-                        Choice("⚔️  3. Сравнить своего и чужого   (AI UX Benchmark)", value="compare"),
-                        Choice("🎨 4. Демо-тур                   (пример готовой карты)", value="demo"),
-                        Choice("⚙️  5. Настройки API              (config.json)", value="config"),
-                        Separator(),
-                        Choice("🚪 0. Выход", value="exit"),
-                    ],
-                    style=CUSTOM_STYLE,
-                ).ask()
-            except (KeyboardInterrupt, EOFError):
-                break
-        else:
-            print("  [1] 🔍 Анализ своего бота (.py)")
-            print("  [2] 🕵️  Обход чужого бота (@username)")
-            print("  [3] ⚔️  Сравнить своего и чужого (AI Benchmark)")
-            print("  [4] 🎨 Демо-тур (Sample Bot)")
-            print("  [5] ⚙️  Настройки API (config.json)")
-            print("  [0] 🚪 Выход")
-            try:
-                raw_c = input("Выбор [4]: ").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                break
-
-            mapping = {
-                "": "demo",
-                "4": "demo",
-                "1": "sast",
-                "2": "dast",
-                "3": "compare",
-                "5": "config",
-                "0": "exit",
-                "q": "exit",
-                "exit": "exit",
-            }
-            choice = mapping.get(raw_c)
-            if choice is None:
-                print(f"[ERROR] Неизвестный пункт меню: {raw_c!r}. Выберите от 0 до 5.")
-                continue
-
+        choice, should_retry = _prompt_menu_choice(cfg_file)
+        if should_retry:
+            continue
         if not choice or choice == "exit":
-            if HAS_RICH_UI:
-                console.print("[dim]До свидания![/dim]")
-            else:
-                print("До свидания!")
+            _print_status_line("До свидания!", rich_style="dim")
             break
-
-        if choice == "sast":
-            handle_sast_action()
-        elif choice == "dast":
-            handle_dast_action()
-        elif choice == "compare":
-            handle_compare_action()
-        elif choice == "demo":
-            handle_demo_action()
-        elif choice == "config":
-            handle_config_action()
+        action = handlers.get(choice)
+        if action is not None:
+            action()
