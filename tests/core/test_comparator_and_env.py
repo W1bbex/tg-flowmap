@@ -454,3 +454,53 @@ def test_export_warns_when_previous_incomplete_marker_present(tmp_path, caplog):
     assert comparator.has_incomplete_export_marker(tmp_path) is False
     assert any("незавершённого" in rec.message for rec in caplog.records)
 
+
+def test_legacy_route_patterns_preserves_callback_command_and_text_fallbacks():
+    from tg_flowmap.core.models import MessageNode
+    from tg_flowmap.core.routes import RoutePattern
+
+    cb_node = MessageNode(id="cb:menu", title="menu", aliases=["home", "prefix:*"])
+    assert cb_node.route_patterns("callback") == [
+        RoutePattern("callback", "menu"),
+        RoutePattern("callback", "home"),
+        RoutePattern("callback", "prefix:", "prefix"),
+    ]
+    assert cb_node.route_patterns("command") == []
+
+    cmd_node = MessageNode(
+        id="cmd:/start",
+        title="/start",
+        trigger_type="command",
+        aliases=["/begin", "open_cb"],
+        callback_aliases=["open_cb"],
+    )
+    assert cmd_node.route_patterns("command") == [
+        RoutePattern("command", "/start"),
+        RoutePattern("command", "/begin"),
+    ]
+    assert cmd_node.route_patterns("callback") == [RoutePattern("callback", "open_cb")]
+
+    explicit = MessageNode(
+        id="cb:ignored",
+        title="ignored",
+        routes=[RoutePattern("text", "hi", "exact")],
+    )
+    assert explicit.route_patterns("callback") == []
+    assert explicit.route_patterns("text") == [RoutePattern("text", "hi", "exact")]
+
+
+def test_extract_sast_screens_and_issue_type_of_shared_helpers():
+    from tg_flowmap.core.comparison_metrics import extract_sast_screens, issue_type_of
+    from tg_flowmap.core.models import BotMap, Button, Issue, Keyboard, MessageNode
+
+    kb = Keyboard(name="k", rows=[[Button(text="Go", callback_data="go")]])
+    bot_map = BotMap(
+        nodes={"cmd:/start": MessageNode(id="cmd:/start", title="Start", keyboard=kb)},
+        issues=[Issue(severity="error", issue_type="dead_end", message="broken")],
+    )
+    assert extract_sast_screens(bot_map) == [
+        {"screen_id": "cmd:/start", "title": "Start", "buttons": ["Go"]}
+    ]
+    assert issue_type_of(bot_map.issues[0]) == "dead_end"
+    assert issue_type_of({"issue_type": "missing_back"}) == "missing_back"
+    assert issue_type_of({"issue_type": None}) == ""

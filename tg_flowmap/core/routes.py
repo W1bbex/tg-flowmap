@@ -107,3 +107,61 @@ def intersect_routes(left: RoutePattern, right: RoutePattern) -> RoutePattern | 
         match_from_start=left.match_from_start,
         match_full=left.match_full,
     )
+
+
+def _legacy_callback_patterns(
+    node_id: str,
+    primary: str,
+    aliases: list[str],
+    callback_aliases: list[str] | None,
+) -> list[RoutePattern]:
+    is_cb_node = node_id.startswith("cb:")
+    resolved_aliases = (
+        callback_aliases
+        if callback_aliases is not None
+        else (aliases if is_cb_node else [])
+    )
+    values = [primary, *resolved_aliases] if is_cb_node else resolved_aliases
+    return [legacy_pattern("callback", value) for value in dict.fromkeys(values)]
+
+
+def _legacy_text_or_command_patterns(
+    kind: RouteKind,
+    node_id: str,
+    trigger_type: str,
+    primary: str,
+    aliases: list[str],
+    callback_aliases: list[str] | None,
+) -> list[RoutePattern]:
+    prefix = "cmd:" if kind == "command" else "txt:"
+    cb_aliases = set(callback_aliases or ())
+    include_non_cmd = kind == "command" or node_id.startswith(("txt:", "cmd:"))
+    values = [
+        alias for alias in aliases
+        if alias not in cb_aliases
+        and (alias.startswith("/") == (kind == "command"))
+        and include_non_cmd
+    ]
+    if node_id.startswith(prefix) or (kind == "command" and trigger_type == "command"):
+        values.insert(0, primary)
+    build = legacy_pattern if trigger_type == "text_pattern" else RoutePattern
+    return [build(kind, value) for value in dict.fromkeys(values) if value]
+
+
+def legacy_route_patterns(
+    *,
+    kind: RouteKind,
+    node_id: str,
+    trigger_type: str,
+    trigger_pattern: str,
+    aliases: list[str],
+    callback_aliases: list[str] | None,
+) -> list[RoutePattern]:
+    """Derives RoutePattern entries from legacy MessageNode fields when `routes` is absent."""
+    prefix = {"callback": "cb:", "command": "cmd:", "text": "txt:"}[kind]
+    primary = trigger_pattern or node_id.removeprefix(prefix)
+    if kind == "callback":
+        return _legacy_callback_patterns(node_id, primary, aliases, callback_aliases)
+    return _legacy_text_or_command_patterns(
+        kind, node_id, trigger_type, primary, aliases, callback_aliases
+    )
