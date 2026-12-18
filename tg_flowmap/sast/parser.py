@@ -7,8 +7,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Generic, Optional, TypeVar, overload
 
-from tg_flowmap.core.models import Keyboard, MessageNode
+from tg_flowmap.core.models import BotMap, Keyboard, MessageNode
 from tg_flowmap.core.routes import RoutePattern
+from tg_flowmap.sast.analyzer import GraphAnalyzer
 from tg_flowmap.sast.command_parser import CommandParser
 from tg_flowmap.sast.dispatch_parser import DispatchParser
 from tg_flowmap.sast.keyboard_parser import KeyboardParser
@@ -98,6 +99,7 @@ class AstParser:
     global_constants: _StateField[dict[str, Any]] = _StateField("global_constants")
     module_constants: _StateField[dict[str, dict[str, Any]]] = _StateField("module_constants")
     custom_emoji_ids: _StateField[set[str]] = _StateField("custom_emoji_ids")
+    discovered_callbacks: _StateField[set[tuple[str, bool]]] = _StateField("discovered_callbacks", readonly=True)
     definite_menu_commands: _StateField[set[str]] = _StateField("definite_menu_commands", readonly=True)
     registered_menu_commands: _StateField[set[str]] = _StateField("registered_menu_commands")
     has_set_my_commands: _StateField[bool] = _StateField("has_set_my_commands")
@@ -347,3 +349,34 @@ class AstParser:
         )
         node.id = alt_id
         self.state.nodes[alt_id] = node
+
+
+def build_bot_map(
+    parser: AstParser,
+    target_path: Optional[Path] = None,
+    *,
+    no_python_sources: Optional[bool] = None,
+) -> BotMap:
+    """Builds an analyzed BotMap from a populated AstParser using a single shared wiring path."""
+    if no_python_sources is None:
+        no_python_sources = not (
+            parser.parsed_files or parser.skipped_files or parser.skipped_directories or parser.nodes
+        )
+    analyzer = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        screen_aliases=parser.screen_aliases,
+        hub_return_nodes=parser.hub_return_nodes,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+        skipped_files=parser.skipped_files,
+        skipped_directories=parser.skipped_directories,
+        ambiguous_menu_commands=parser.ambiguous_menu_commands,
+        definite_menu_commands=parser.definite_menu_commands,
+        no_python_sources=no_python_sources,
+        target_path=target_path,
+        has_bot_signals=parser.has_bot_signals,
+        unparsed_registrations=parser.unparsed_registrations,
+        discovered_callbacks=parser.discovered_callbacks,
+    )
+    return analyzer.build_map()

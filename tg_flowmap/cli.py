@@ -14,8 +14,7 @@ from tg_flowmap.core.comparator import BotComparator, has_incomplete_export_mark
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.core.models import BotMap
 from tg_flowmap.launcher.ui import setup_console_utf8
-from tg_flowmap.sast.analyzer import GraphAnalyzer
-from tg_flowmap.sast.parser import AstParser
+from tg_flowmap.sast.parser import AstParser, build_bot_map
 from tg_flowmap.sast_output import (
     load_sast_emojis,
     reserved_sast_output_stem as reserved_sast_output_stem,
@@ -137,25 +136,7 @@ def run_analysis(
             parser.parse_dir(target_path)
 
     no_python_sources = _report_sast_parse_warnings(parser, target_path)
-
-    analyzer = GraphAnalyzer(
-        parser.nodes,
-        parser.keyboards,
-        screen_aliases=parser.screen_aliases,
-        hub_return_nodes=parser.hub_return_nodes,
-        registered_commands=parser.registered_menu_commands,
-        has_set_my_commands=parser.has_set_my_commands,
-        skipped_files=parser.skipped_files,
-        skipped_directories=parser.skipped_directories,
-        ambiguous_menu_commands=parser.ambiguous_menu_commands,
-        definite_menu_commands=parser.definite_menu_commands,
-        no_python_sources=no_python_sources,
-        target_path=target_path,
-        has_bot_signals=parser.has_bot_signals,
-        unparsed_registrations=parser.unparsed_registrations,
-        discovered_callbacks=parser.state.discovered_callbacks,
-    )
-    bot_map = analyzer.build_map()
+    bot_map = build_bot_map(parser, target_path, no_python_sources=no_python_sources)
 
     load_sast_emojis(parser, bot_map, target_path, bot_token, token_loader=load_env_token)
     _print_sast_summary(parser, bot_map, target_path)

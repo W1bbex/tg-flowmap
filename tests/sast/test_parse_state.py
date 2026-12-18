@@ -10,7 +10,7 @@ from tg_flowmap.sast import keyboard_parser
 from tg_flowmap.sast.dispatch_parser import DispatchResult
 from tg_flowmap.sast.keyboard_store import KeyboardStore
 from tg_flowmap.sast.parse_state import AstParseState
-from tg_flowmap.sast.parser import AstParser
+from tg_flowmap.sast.parser import AstParser, build_bot_map
 
 
 def test_ast_parse_state_resets_cleanly_without_mutating_prior_snapshot(tmp_path: Path):
@@ -223,3 +223,38 @@ async def on_screen(call):
     assert isinstance(result, DispatchResult)
     assert result.is_toast_only is True
     assert result.text == "Saved!"
+
+
+def test_build_bot_map_exposes_discovered_callbacks_and_no_sources(tmp_path: Path):
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    empty_parser = AstParser()
+    empty_parser.parse_dir(empty_dir)
+    empty_map = build_bot_map(empty_parser, empty_dir)
+    assert any(issue.issue_type == "no_sources" for issue in empty_map.issues)
+
+    bot_dir = tmp_path / "bot"
+    bot_dir.mkdir()
+    (bot_dir / "main.py").write_text(
+        """
+from aiogram import F, Router
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+router = Router()
+
+def menu_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Missing", callback_data="ghost")]])
+
+@router.callback_query(F.data == "home")
+async def home(call):
+    await call.message.answer("Home", reply_markup=menu_kb())
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(bot_dir)
+    assert parser.discovered_callbacks is parser.state.discovered_callbacks
+    with pytest.raises(AttributeError):
+        parser.discovered_callbacks = set()  # type: ignore[misc]
+    bot_map = build_bot_map(parser, bot_dir)
+    assert any(issue.issue_type == "dead_end" and "ghost" in issue.message for issue in bot_map.issues)

@@ -13,8 +13,7 @@ from tg_flowmap.core.comparison_metrics import (
 )
 from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
-from tg_flowmap.sast.analyzer import GraphAnalyzer
-from tg_flowmap.sast.parser import AstParser
+from tg_flowmap.sast.parser import AstParser, build_bot_map
 
 logger = logging.getLogger(__name__)
 
@@ -36,24 +35,11 @@ def _looks_like_source_path(target: str) -> bool:
 
 
 def _build_sast_bot_map(parser: AstParser, path: Path):
-    analyzer = GraphAnalyzer(
-        parser.nodes,
-        parser.keyboards,
-        screen_aliases=parser.screen_aliases,
-        hub_return_nodes=parser.hub_return_nodes,
-        registered_commands=parser.registered_menu_commands,
-        has_set_my_commands=parser.has_set_my_commands,
-        ambiguous_menu_commands=parser.ambiguous_menu_commands,
-        definite_menu_commands=parser.definite_menu_commands,
-        skipped_files=parser.skipped_files,
-        skipped_directories=parser.skipped_directories,
-        has_bot_signals=parser.has_bot_signals,
-        unparsed_registrations=parser.unparsed_registrations,
+    return build_bot_map(
+        parser,
+        path,
         no_python_sources=(not parser.parsed_files and not parser.skipped_files and not parser.nodes),
-        target_path=path,
-        discovered_callbacks=parser.state.discovered_callbacks,
     )
-    return analyzer.build_map()
 
 
 def _load_sast_target(path: Path) -> dict | None:
