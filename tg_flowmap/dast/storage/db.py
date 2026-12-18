@@ -125,55 +125,46 @@ class Database:
         with self.lock:
             return self.conn.execute(sql, params).fetchone()
 
+    def _tx_callbacks(self, depth: int):
+        if depth == 0:
+            self.conn.execute("BEGIN IMMEDIATE")
+            return self.conn.commit, self.conn.rollback
+        sp_name = f"sp_{depth}"
+        self.conn.execute(f"SAVEPOINT {sp_name}")
+
+        def _commit() -> None:
+            self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+
+        def _rollback() -> None:
+            self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+            self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+
+        return _commit, _rollback
+
+    @staticmethod
+    def _rollback_quietly(rollback_fn) -> None:
+        try:
+            rollback_fn()
+        except sqlite3.Error:
+            pass
+
     @contextmanager
     def transaction(self):
         """Executes a block inside `BEGIN IMMEDIATE ... COMMIT / ROLLBACK` with savepoint nesting."""
         with self.lock:
             depth = self._tx_depth
-            if depth == 0:
-                self.conn.execute("BEGIN IMMEDIATE")
-                self._tx_depth = 1
-                try:
-                    yield self.conn
-                except BaseException:
-                    try:
-                        self.conn.rollback()
-                    except sqlite3.Error:
-                        pass
-                    raise
-                else:
-                    try:
-                        self.conn.commit()
-                    except BaseException:
-                        try:
-                            self.conn.rollback()
-                        except sqlite3.Error:
-                            pass
-                        raise
-                finally:
-                    self._tx_depth = 0
+            commit_fn, rollback_fn = self._tx_callbacks(depth)
+            self._tx_depth = depth + 1
+            try:
+                yield self.conn
+            except BaseException:
+                self._rollback_quietly(rollback_fn)
+                raise
             else:
-                sp_name = f"sp_{depth}"
-                self.conn.execute(f"SAVEPOINT {sp_name}")
-                self._tx_depth = depth + 1
                 try:
-                    yield self.conn
+                    commit_fn()
                 except BaseException:
-                    try:
-                        self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
-                        self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
-                    except sqlite3.Error:
-                        pass
+                    self._rollback_quietly(rollback_fn)
                     raise
-                else:
-                    try:
-                        self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
-                    except BaseException:
-                        try:
-                            self.conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
-                            self.conn.execute(f"RELEASE SAVEPOINT {sp_name}")
-                        except sqlite3.Error:
-                            pass
-                        raise
-                finally:
-                    self._tx_depth = depth
+            finally:
+                self._tx_depth = depth

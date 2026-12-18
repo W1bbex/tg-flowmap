@@ -26,6 +26,39 @@ def _is_posix() -> bool:
     return os.name == "posix"
 
 
+def _chmod_if_too_open(path: Path, target_mode: int, label: str) -> None:
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o077:
+            logger.warning("%s %s (%o) слишком широкие; ограничиваю до %04o.", label, path, mode, target_mode)
+            os.chmod(path, target_mode)
+    except OSError as exc:
+        logger.warning("Не удалось ограничить права %s %s: %s", label, path, exc)
+
+
+def _harden_session_dir(session_dir: Path, root_dir: Path, *, parent_was_missing: bool) -> None:
+    try:
+        parent_resolved = session_dir.resolve()
+        root_resolved = root_dir.resolve()
+        inside_root_subdir = parent_resolved != root_resolved and parent_resolved.is_relative_to(root_resolved)
+        if (inside_root_subdir or parent_was_missing) and parent_resolved != root_resolved:
+            _chmod_if_too_open(session_dir, 0o700, "Права каталога сессий")
+    except OSError as exc:
+        logger.warning("Не удалось проверить права каталога сессий %s: %s", session_dir, exc)
+
+
+def _precreate_session_file(session_file: Path) -> None:
+    if session_file.exists():
+        return
+    try:
+        fd = os.open(session_file, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        os.close(fd)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        logger.warning("Не удалось создать session-файл %s с правами 0600: %s", session_file, exc)
+
+
 def harden_session_permissions(
     session_path: Path,
     *,
@@ -39,47 +72,13 @@ def harden_session_permissions(
     session_file.parent.mkdir(parents=True, exist_ok=True)
     if not _is_posix():
         return
-
     if root_dir is not None:
-        try:
-            parent_resolved = session_file.parent.resolve()
-            root_resolved = root_dir.resolve()
-            inside_root_subdir = parent_resolved != root_resolved and parent_resolved.is_relative_to(root_resolved)
-            if (inside_root_subdir or parent_was_missing) and parent_resolved != root_resolved:
-                dir_mode = stat.S_IMODE(session_file.parent.stat().st_mode)
-                if dir_mode & 0o077:
-                    logger.warning(
-                        "Права каталога сессий %s (%o) слишком широкие; ограничиваю до 0700.",
-                        session_file.parent,
-                        dir_mode,
-                    )
-                    os.chmod(session_file.parent, 0o700)
-        except OSError as exc:
-            logger.warning("Не удалось проверить права каталога сессий %s: %s", session_file.parent, exc)
-
-    if precreate and not session_file.exists():
-        try:
-            fd = os.open(session_file, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-            os.close(fd)
-        except FileExistsError:
-            pass
-        except OSError as exc:
-            logger.warning("Не удалось создать session-файл %s с правами 0600: %s", session_file, exc)
-
+        _harden_session_dir(session_file.parent, root_dir, parent_was_missing=parent_was_missing)
+    if precreate:
+        _precreate_session_file(session_file)
     for candidate in paths:
-        if not candidate.exists():
-            continue
-        try:
-            mode = stat.S_IMODE(candidate.stat().st_mode)
-            if mode & 0o077:
-                logger.warning(
-                    "Session-файл %s имеет слишком широкие права (%o); ограничиваю до 0600.",
-                    candidate,
-                    mode,
-                )
-                os.chmod(candidate, 0o600)
-        except OSError as exc:
-            logger.warning("Не удалось ограничить права на session-файл %s: %s", candidate, exc)
+        if candidate.exists():
+            _chmod_if_too_open(candidate, 0o600, "Права session-файла")
 
 
 async def create_client(cfg: Config):

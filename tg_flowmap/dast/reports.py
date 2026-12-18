@@ -57,37 +57,42 @@ def _routes_export(state: State, bot: str) -> list[dict]:
     return out
 
 
+def _clip_single_entity(ent: Any, text: str, max_u16: int) -> dict | None:
+    if not isinstance(ent, dict):
+        return None
+    offset = ent.get("offset")
+    length = ent.get("length")
+    if type(offset) is not int or type(length) is not int or length <= 0:
+        return None
+    if offset >= max_u16 or offset + length <= 0:
+        return None
+    start = max(0, offset)
+    new_len = min(max_u16, offset + length) - start
+    if new_len <= 0:
+        return None
+    item = dict(ent)
+    item["offset"] = start
+    item["length"] = new_len
+    if "utf16_offset" in item:
+        item["utf16_offset"] = start
+    if start != offset or new_len != length:
+        sliced = utf16_slice(text, start, new_len)
+        if "text" in item:
+            item["text"] = sliced
+        if item.get("symbol") is not None:
+            item["symbol"] = sliced
+    return item
+
+
 def _clip_entities_to_text(entities: list[dict], text: str) -> list[dict]:
     max_u16 = utf16_length(text)
     if max_u16 <= 0 or not entities:
         return []
     clipped: list[dict] = []
     for ent in entities:
-        if not isinstance(ent, dict):
-            continue
-        offset = ent.get("offset")
-        length = ent.get("length")
-        if type(offset) is not int or type(length) is not int or length <= 0:
-            continue
-        if offset >= max_u16 or offset + length <= 0:
-            continue
-        start = max(0, offset)
-        end = min(max_u16, offset + length)
-        new_len = end - start
-        if new_len <= 0:
-            continue
-        item = dict(ent)
-        item["offset"] = start
-        item["length"] = new_len
-        if "utf16_offset" in item:
-            item["utf16_offset"] = start
-        if start != offset or new_len != length:
-            sliced = utf16_slice(text, start, new_len)
-            if "text" in item:
-                item["text"] = sliced
-            if item.get("symbol") is not None:
-                item["symbol"] = sliced
-        clipped.append(item)
+        item = _clip_single_entity(ent, text, max_u16)
+        if item is not None:
+            clipped.append(item)
     return clipped
 
 

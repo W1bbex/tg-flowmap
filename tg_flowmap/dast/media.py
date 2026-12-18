@@ -44,39 +44,71 @@ def media_file_name(msg, kind: str, tg_id: str | None = None, doc: object = None
     return f"msg{mid}{idx_part}_{_safe(kind)}_{_safe(tg_id or '')}{ext}"
 
 
+_EXTRA_MEDIA_ATTRS = ("video", "animation", "audio", "voice", "sticker")
+
+
+def _extract_photo_size(photo: Any) -> int | None:
+    found_sizes: list[int] = []
+    for sz in getattr(photo, "sizes", None) or ():
+        s_val = getattr(sz, "size", None)
+        if type(s_val) is int:
+            found_sizes.append(s_val)
+        prog = getattr(sz, "sizes", None)
+        if isinstance(prog, (list, tuple)):
+            found_sizes.extend(item for item in prog if type(item) is int)
+    if found_sizes:
+        return max(found_sizes)
+    p_size = getattr(photo, "size", None)
+    return p_size if type(p_size) is int else None
+
+
 def _extract_media_size(msg) -> int | None:
     """Извлекает известный размер медиа в байтах (document, photo sizes, video/audio/voice)."""
     doc = getattr(msg, "document", None)
-    if doc is not None:
-        doc_size = getattr(doc, "size", None)
-        if type(doc_size) is int:
-            return doc_size
-
+    doc_size = getattr(doc, "size", None) if doc is not None else None
+    if type(doc_size) is int:
+        return doc_size
     photo = getattr(msg, "photo", None)
     if photo is not None:
-        found_sizes: list[int] = []
-        for sz in getattr(photo, "sizes", None) or ():
-            s_val = getattr(sz, "size", None)
-            if type(s_val) is int:
-                found_sizes.append(s_val)
-            prog = getattr(sz, "sizes", None)
-            if isinstance(prog, (list, tuple)):
-                for item in prog:
-                    if type(item) is int:
-                        found_sizes.append(item)
-        if found_sizes:
-            return max(found_sizes)
-        p_size = getattr(photo, "size", None)
-        if type(p_size) is int:
-            return p_size
-
-    for attr in ("video", "animation", "audio", "voice", "sticker"):
-        media_obj = getattr(msg, attr, None)
-        if media_obj is not None:
-            m_size = getattr(media_obj, "size", None)
-            if type(m_size) is int:
-                return m_size
+        photo_size = _extract_photo_size(photo)
+        if photo_size is not None:
+            return photo_size
+    for attr in _EXTRA_MEDIA_ATTRS:
+        m_size = getattr(getattr(msg, attr, None), "size", None)
+        if type(m_size) is int:
+            return m_size
     return None
+
+
+def _unlink_quietly(target: Path) -> None:
+    if not target.exists():
+        return
+    try:
+        target.unlink()
+    except OSError:
+        pass
+
+
+def _resolve_media_target(msg: Any, media_dir: Path, index: int | None) -> Path | None:
+    photo = getattr(msg, "photo", None)
+    doc = getattr(msg, "document", None)
+    if photo is None and doc is None and not any(getattr(msg, attr, None) is not None for attr in _EXTRA_MEDIA_ATTRS):
+        return None
+    media_dir.mkdir(parents=True, exist_ok=True)
+    kind = "photo" if photo is not None else ("document" if doc is not None else "media")
+    tg_id = getattr(photo, "id", None) or getattr(doc, "id", None) or ""
+    return media_dir / media_file_name(msg, kind, str(tg_id) if tg_id else None, doc=doc, index=index)
+
+
+async def _pause_for_flood_wait(exc: Exception, flood_gate: Any | None) -> None:
+    fw = getattr(exc, "seconds", None)
+    if fw is None or flood_gate is None:
+        return
+    try:
+        wait_sec = float(fw)
+    except (TypeError, ValueError):
+        return
+    await flood_gate.pause(wait_sec + random.uniform(1, 5))
 
 
 async def download_media(
@@ -93,25 +125,12 @@ async def download_media(
     - При ошибке частично скачанный файл удаляется;
     - Ошибки не прерывают обход (возвращается None)."""
     try:
-        doc = getattr(msg, "document", None)
         size = _extract_media_size(msg)
         if max_size_bytes is not None and size is not None and size > max_size_bytes:
-            return None  # слишком большой — не качаем
-
-        photo = getattr(msg, "photo", None)
-        has_media = photo is not None or doc is not None or any(
-            getattr(msg, attr, None) is not None
-            for attr in ("video", "animation", "audio", "voice", "sticker")
-        )
-        if not has_media:
             return None
-
-        media_dir = Path(media_dir)
-        media_dir.mkdir(parents=True, exist_ok=True)
-        kind = "photo" if photo is not None else ("document" if doc is not None else "media")
-        tg_id = getattr(photo, "id", None) or getattr(doc, "id", None) or ""
-        fname = media_file_name(msg, kind, str(tg_id) if tg_id else None, doc=doc, index=index)
-        target = media_dir / fname
+        target = _resolve_media_target(msg, Path(media_dir), index)
+        if target is None:
+            return None
         if target.exists() and target.stat().st_size > 0:
             return str(target)
         if before_download is not None:
@@ -119,27 +138,12 @@ async def download_media(
         try:
             result = await client.download_media(msg, file=str(target))
         except BaseException:
-            if target.exists():
-                try:
-                    target.unlink()  # не оставляем частичный файл при отмене или ошибке
-                except OSError:
-                    pass
+            _unlink_quietly(target)
             raise
         if not result:
-            if target.exists():
-                try:
-                    target.unlink()
-                except OSError:
-                    pass
+            _unlink_quietly(target)
             return None
         return str(result)
     except Exception as exc:  # noqa: BLE001 — медиа не критично для обхода
-        fw = getattr(exc, "seconds", None)
-        if fw is not None and flood_gate is not None:
-            try:
-                wait_sec = float(fw)
-            except (TypeError, ValueError):
-                wait_sec = None
-            if wait_sec is not None:
-                await flood_gate.pause(wait_sec + random.uniform(1, 5))
+        await _pause_for_flood_wait(exc, flood_gate)
         return None

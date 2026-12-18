@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import random
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from .config import Config
 from .models import ButtonRef, CallbackResult, PressOutcome
@@ -250,6 +250,41 @@ class Navigator:
         masked_text = f"[скрыто, длина {len(text or '')}]"
         return await self._send_message_action(f"text:{why}", {"text": masked_text}, text)
 
+    async def _dispatch_button_press(
+        self, action_id: str, button: ButtonRef, message_id: int
+    ) -> tuple[CallbackResult | None, str | None, bool, PressOutcome | None]:
+        if button.button_type == "callback" and button.callback_data is not None:
+            cb, err = await self._press_callback(button, message_id)
+            return cb, err, (err is None or _is_callback_timeout_error(err)), None
+        if button.button_type == "reply" and self.cfg.press_reply_keyboard:
+            await self.client.send_message(self.chat, button.label)
+            return None, None, True, None
+        error = f"unsupported button type: {button.button_type}"
+        await self.logger.finish_action(action_id, self.bot, "blocked", error=error)
+        return None, error, False, PressOutcome(kind="error", action_id=action_id, error=error)
+
+    async def _await_button_events(self, err: str | None) -> tuple[tuple[str, Any] | None, list]:
+        if err is not None and not _is_callback_timeout_error(err):
+            return None, []
+        if hasattr(self.router, "adaptive"):
+            self.router.adaptive = getattr(self.cfg, "adaptive_stabilization", True)
+        return await self.router.wait_result(
+            self.cfg.wait_response_timeout,
+            self.cfg.wait_stabilization,
+        )
+
+    @staticmethod
+    def _classify_press_outcome(
+        primary: tuple[str, Any] | None, err: str | None, cb: CallbackResult | None
+    ) -> tuple[str, Any, str]:
+        if primary is not None:
+            return primary[0], primary[1], "success"
+        if err is not None:
+            return "error", None, "error"
+        if cb is not None and cb.exception is None:
+            return "answer_only", None, "success"
+        return "timeout", None, "timeout"
+
     async def press_button(self, button: ButtonRef, message_id: int) -> PressOutcome:
         """Нажатие inline-callback или reply-кнопки. Полный результат
         GetBotCallbackAnswerRequest сохраняется в PressOutcome.callback.
@@ -264,47 +299,21 @@ class Navigator:
         if button.blocked_reason or button.requires_password:
             reason = ("requires_password" if button.requires_password
                       else f"blocked:{button.blocked_reason}")
-            await self.logger.finish_action(
-                action_id, self.bot, "blocked", error=reason)
+            await self.logger.finish_action(action_id, self.bot, "blocked", error=reason)
             return PressOutcome(kind="error", action_id=action_id, error=reason)
         t0 = time.monotonic()
-        cb: CallbackResult | None = None
-        err: str | None = None
         delivered = False
         try:
             await self._through_limiters()
             self.router.drain()
-            if button.button_type == "callback" and button.callback_data is not None:
-                cb, err = await self._press_callback(button, message_id)
-                delivered = err is None or _is_callback_timeout_error(err)
-            elif button.button_type == "reply" and self.cfg.press_reply_keyboard:
-                await self.client.send_message(self.chat, button.label)
-                delivered = True
-            else:
-                await self.logger.finish_action(
-                    action_id, self.bot, "blocked",
-                    error=f"unsupported button type: {button.button_type}")
-                return PressOutcome(kind="error", action_id=action_id,
-                                    error=f"unsupported button type: {button.button_type}")
-            if err is not None and not _is_callback_timeout_error(err):
-                primary, extras = None, []
-            else:
-                if hasattr(self.router, "adaptive"):
-                    self.router.adaptive = getattr(self.cfg, "adaptive_stabilization", True)
-                primary, extras = await self.router.wait_result(
-                    self.cfg.wait_response_timeout,
-                    self.cfg.wait_stabilization,
-                )
+            cb, err, delivered, blocked_outcome = await self._dispatch_button_press(
+                action_id, button, message_id
+            )
+            if blocked_outcome is not None:
+                return blocked_outcome
+            primary, extras = await self._await_button_events(err)
             duration_ms = int((time.monotonic() - t0) * 1000)
-            if primary is not None:
-                kind, message = primary
-                status = "success"
-            elif err is not None:
-                kind, message, status = "error", None, "error"
-            elif cb is not None and cb.exception is None:
-                kind, message, status = "answer_only", None, "success"
-            else:
-                kind, message, status = "timeout", None, "timeout"
+            kind, message, status = self._classify_press_outcome(primary, err, cb)
             if cb is not None:
                 cb.duration_ms = duration_ms
             await self.logger.finish_action(

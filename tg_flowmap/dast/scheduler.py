@@ -197,6 +197,22 @@ async def _setup_bot_runner(
     return asyncio.create_task(_runner(), name=f"crawl:{username}"), None
 
 
+async def _close_scan_resources(client, handlers: list, writers: list[TimelineWriter], state: State | None) -> None:
+    for (h,) in handlers:
+        try:
+            client.remove_event_handler(h)
+        except Exception as exc:  # noqa: BLE001 — teardown must continue for remaining handlers
+            logger.debug("Ошибка снятия event handler при остановке: %s", exc)
+    for w in writers:
+        await asyncio.to_thread(w.close)
+    if state is not None:
+        await asyncio.to_thread(state.close)
+    try:
+        await client.disconnect()
+    except Exception as exc:  # noqa: BLE001 — best-effort disconnect during teardown
+        logger.debug("Ошибка disconnect при остановке: %s", exc)
+
+
 async def _teardown_scan(
     client,
     progress_task: asyncio.Task | None,
@@ -220,32 +236,45 @@ async def _teardown_scan(
         if pending_tasks:
             await asyncio.gather(*pending_tasks, return_exceptions=True)
     finally:
-        for (h,) in handlers:
-            try:
-                client.remove_event_handler(h)
-            except Exception as exc:  # noqa: BLE001 — teardown must continue for remaining handlers
-                logger.debug("Ошибка снятия event handler при остановке: %s", exc)
-        for w in writers:
-            await asyncio.to_thread(w.close)
-        if state is not None:
-            await asyncio.to_thread(state.close)
-        try:
-            await client.disconnect()
-        except Exception as exc:  # noqa: BLE001 — best-effort disconnect during teardown
-            logger.debug("Ошибка disconnect при остановке: %s", exc)
+        await _close_scan_resources(client, handlers, writers, state)
+
+
+def _load_scan_manual_answers(cfg: Config) -> dict:
+    if not cfg.allow_manual_answers:
+        return {}
+    manual_answers = load_manual_answers(cfg.root / "manual_answers.json")
+    if manual_answers:
+        logger.warning("Включена автоотправка ответов из manual_answers.json (значения скрыты).")
+    return manual_answers
+
+
+async def _collect_task_statuses(
+    state: State,
+    scheduled_bots: list[str],
+    tasks: list[asyncio.Task],
+) -> dict[str, str]:
+    statuses: dict[str, str] = {}
+    if not tasks:
+        return statuses
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    for bot, res in zip(scheduled_bots, results):
+        if isinstance(res, BaseException):
+            statuses[bot] = f"error: {res}"
+            await asyncio.to_thread(state.set_bot_status, bot, "error", str(res))
+        else:
+            statuses[bot] = str(res)
+    return statuses
 
 
 async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[str, str]:
     """Обходит список ботов. Возвращает {username: финальный статус}."""
     from telethon import events
 
-    # Настройка ротации логов Telethon
     setup_logging(
         log_dir=cfg.root / "logs",
         max_mb=getattr(cfg, "telethon_log_max_mb", 5.0),
         backup_count=getattr(cfg, "telethon_log_backups", 3),
     )
-
     bots = _dedupe_bots(bots)
     if not bots:
         return {}
@@ -264,17 +293,11 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
                 "Не удалось авторизоваться в Telegram. Запустите ещё раз и пройдите "
                 "вход (телефон → код → 2FA)."
             )
-
         state = State(cfg.db_path)
         global_limiter = GlobalLimiter(cfg.global_min_interval)
         flood_gate = FloodGate()
         semaphore = asyncio.Semaphore(cfg.max_parallel_bots)
-        if cfg.allow_manual_answers:
-            manual_answers = load_manual_answers(cfg.root / "manual_answers.json")
-            if manual_answers:
-                logger.warning("Включена автоотправка ответов из manual_answers.json (значения скрыты).")
-        else:
-            manual_answers = {}
+        manual_answers = _load_scan_manual_answers(cfg)
         safety = SafetyFilter(cfg)
 
         progress_task = asyncio.create_task(
@@ -284,20 +307,9 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
         statuses: dict[str, str] = {}
         for username in bots:
             task, err_status = await _setup_bot_runner(
-                client,
-                events,
-                cfg,
-                state,
-                safety,
-                manual_answers,
-                global_limiter,
-                flood_gate,
-                semaphore,
-                username,
-                resume,
-                writers,
-                crawlers,
-                handlers,
+                client, events, cfg, state, safety, manual_answers,
+                global_limiter, flood_gate, semaphore, username, resume,
+                writers, crawlers, handlers,
             )
             if err_status is not None or task is None:
                 if err_status is not None:
@@ -305,15 +317,7 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
                 continue
             tasks.append(task)
             scheduled_bots.append(username)
-
-        if tasks:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            for bot, res in zip(scheduled_bots, results):
-                if isinstance(res, BaseException):
-                    statuses[bot] = f"error: {res}"
-                    await asyncio.to_thread(state.set_bot_status, bot, "error", str(res))
-                else:
-                    statuses[bot] = str(res)
+        statuses.update(await _collect_task_statuses(state, scheduled_bots, tasks))
         return statuses
     finally:
         await _teardown_scan(client, progress_task, tasks, crawlers, handlers, writers, state)

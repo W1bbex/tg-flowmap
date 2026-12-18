@@ -22,6 +22,32 @@ from pathlib import Path
 _MAX_REPR = 500
 
 
+def _unknown_repr(value) -> dict:
+    return {
+        "$unknown": type(value).__name__,
+        "repr": repr(value)[:_MAX_REPR],
+    }
+
+
+def _clean_container(value, seen: set[int], depth: int, max_depth: int):
+    val_id = id(value)
+    if val_id in seen:
+        return {"$cycle": type(value).__name__, "id": val_id}
+    seen.add(val_id)
+    try:
+        if isinstance(value, dict):
+            return {str(k): clean(v, seen, depth + 1, max_depth) for k, v in value.items()}
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [clean(v, seen, depth + 1, max_depth) for v in value]
+        try:
+            converted = value.to_dict()
+        except Exception:  # noqa: BLE001 - падение to_dict не должно ломать обход
+            return _unknown_repr(value)
+        return clean(converted, seen, depth + 1, max_depth)
+    finally:
+        seen.discard(val_id)
+
+
 def clean(value, _seen=None, _depth: int = 0, max_depth: int = 30):
     """Рекурсивно превращает значение в JSON-совместимое с защитой от циклов."""
     if isinstance(value, float):
@@ -29,55 +55,18 @@ def clean(value, _seen=None, _depth: int = 0, max_depth: int = 30):
     if value is None or isinstance(value, (bool, int, str)):
         return value
     if _depth >= max_depth:
-        return {"$unknown": type(value).__name__, "repr": repr(value)[:_MAX_REPR]}
-
-    if _seen is None:
-        _seen = set()
-    val_id = id(value)
-
+        return _unknown_repr(value)
     if isinstance(value, (bytes, bytearray)):
-        return {
-            "$bytes": {
-                "b64": base64.b64encode(bytes(value)).decode("ascii"),
-                "hex": bytes(value).hex(),
-            }
-        }
+        raw = bytes(value)
+        return {"$bytes": {"b64": base64.b64encode(raw).decode("ascii"), "hex": raw.hex()}}
     if isinstance(value, (datetime.datetime, datetime.date)):
         return value.isoformat()
     if isinstance(value, Path):
         return str(value)
-    if isinstance(value, dict):
-        if val_id in _seen:
-            return {"$cycle": type(value).__name__, "id": val_id}
-        _seen.add(val_id)
-        try:
-            return {str(k): clean(v, _seen, _depth + 1, max_depth) for k, v in value.items()}
-        finally:
-            _seen.discard(val_id)
-    if isinstance(value, (list, tuple, set, frozenset)):
-        if val_id in _seen:
-            return {"$cycle": type(value).__name__, "id": val_id}
-        _seen.add(val_id)
-        try:
-            return [clean(v, _seen, _depth + 1, max_depth) for v in value]
-        finally:
-            _seen.discard(val_id)
-    to_dict = getattr(value, "to_dict", None)
-    if callable(to_dict):
-        if val_id in _seen:
-            return {"$cycle": type(value).__name__, "id": val_id}
-        _seen.add(val_id)
-        try:
-            converted = value.to_dict()
-            return clean(converted, _seen, _depth + 1, max_depth)
-        except Exception:  # noqa: BLE001 - падение to_dict не должно ломать обход
-            pass
-        finally:
-            _seen.discard(val_id)
-    return {
-        "$unknown": type(value).__name__,
-        "repr": repr(value)[:_MAX_REPR],
-    }
+    seen = set() if _seen is None else _seen
+    if isinstance(value, (dict, list, tuple, set, frozenset)) or callable(getattr(value, "to_dict", None)):
+        return _clean_container(value, seen, _depth, max_depth)
+    return _unknown_repr(value)
 
 
 def safe_dumps(obj, indent: int | None = None) -> str:
