@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import replace
-import re
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -19,32 +19,24 @@ from tg_flowmap.sast.linter import (
     lint_incomplete_coverage,
     lint_no_sources,
     lint_orphan_commands,
-    lint_skipped_files,
     lint_skipped_directories,
+    lint_skipped_files,
+)
+from tg_flowmap.sast.missing_back_linter import (
+    KeyboardKey,
+    collect_root_keyboard_names,
+    lint_missing_back,
 )
 
 _BACK_TEXT_KEYWORDS = (
     "назад", "back", "«", "‹", "↩", "отмена", "cancel", "закрыть", "close", "выход", "меню"
 )
-
-
 _BACK_WORDS = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in _BACK_TEXT_KEYWORDS if k.isalnum()) + r")\b")
 _BACK_SYMBOLS = tuple(k for k in _BACK_TEXT_KEYWORDS if not k.isalnum())
-
-
 _BACK_CB_SEGMENT_RE = re.compile(
     r"(?:^|[:_-])(?:back|close|dismiss|cancel|return|exit|home|menu|main_menu|root_menu)(?:$|[:_-])"
     r"|(?:^|[:_-])back_"
     r"|(?:^|[:_-])no$"
-)
-_ROOT_KB_KEYWORDS = (
-    "main_menu",
-    "mainmenu",
-    "root_menu",
-    "start_menu",
-    "hub_root",
-    "root_kb",
-    "start_stop",
 )
 
 
@@ -52,15 +44,20 @@ def _is_back_label(text: str) -> bool:
     return bool(_BACK_WORDS.search(text.lower())) or any(symbol in text for symbol in _BACK_SYMBOLS)
 
 
-KeyboardKey = Tuple[str, str, Optional[int]]
+def _is_back_callback(btn: Button, cb: str) -> bool:
+    cb_low = cb.lower()
+    return (
+        _is_back_label(btn.text or "")
+        or cb_low in ("menu", "main", "home", "root", "back", "close", "dismiss", "cancel", "exit")
+        or any(cb_low.endswith(s) for s in ("_close", "_cancel", "_back", "_exit", "_no"))
+        or _BACK_CB_SEGMENT_RE.search(cb_low) is not None
+    )
 
 
-def _keyboard_def_key(kb: Optional[Keyboard]) -> Optional[KeyboardKey]:
-    if not kb or not getattr(kb, "name", None):
-        return None
-    return (kb.name, getattr(kb, "source_file", ""), getattr(kb, "line_number", None))
-
-
+def _btn_source_file(btn: Button, node: MessageNode) -> str:
+    if btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None):
+        return node.keyboard.source_file
+    return node.source_file
 
 
 class GraphAnalyzer:
@@ -102,14 +99,34 @@ class GraphAnalyzer:
         self.edges: List[Edge] = []
         self.issues: List[Issue] = []
 
-    def _collect_root_keyboard_names(self) -> Set[KeyboardKey]:
-        root_kbs: Set[KeyboardKey] = set()
-        for root_id in (*ROOT_NODE_IDS, "cb:hub:root"):
-            node = self.nodes.get(root_id)
-            kb_key = _keyboard_def_key(node.keyboard if node else None)
-            if kb_key is not None:
-                root_kbs.add(kb_key)
-        return root_kbs
+    def _match_reply_targets(self, text_val: str) -> dict[str, bool]:
+        if not text_val:
+            return {}
+        kinds: tuple[RouteKind, ...] = ("command", "text") if text_val.startswith("/") else ("text",)
+        found = {
+            nid: all(route.match != "exact" for route in matches)
+            for nid, screen in self.nodes.items()
+            if (matches := [route for kind in kinds for route in screen.route_patterns(kind) if route.matches(text_val)])
+        }
+        alias_cands = (f"cmd:{text_val}", f"txt:{text_val}") if text_val.startswith("/") else (f"txt:{text_val}",)
+        for candidate in alias_cands:
+            alias = self.screen_aliases.get(candidate)
+            if alias in self.nodes and alias not in found:
+                found[alias] = False
+        return found
+
+    def _reply_route_is_ambiguous(self, targets: dict[str, bool]) -> bool:
+        unscoped_handlers: set[tuple[str, str | int]] = set()
+        handlers_by_scope: dict[str, set[tuple[str, str | int]]] = {}
+        for nid in targets:
+            screen = self.nodes.get(nid)
+            hkey = (screen.source_file, screen.handler_id or screen.line_number or nid) if screen else ("", nid)
+            scope = (screen.state_scope or "").strip() if screen else ""
+            if scope:
+                handlers_by_scope.setdefault(scope, set()).add(hkey)
+            else:
+                unscoped_handlers.add(hkey)
+        return len(unscoped_handlers) > 1 or any(len(h) > 1 for h in handlers_by_scope.values())
 
     def _resolve_reply_button_edge(self, node_id: str, node: MessageNode, btn: Button) -> bool:
         if btn.unverified or btn.request_kind is not None:
@@ -118,88 +135,93 @@ class GraphAnalyzer:
             return False
         btn_is_back = _is_back_label(btn.text)
         raw_text = btn.text
-        stripped_text = raw_text.strip()
-
-        def _match_targets(text_val: str) -> dict[str, bool]:
-            if not text_val:
-                return {}
-            kinds: tuple[RouteKind, ...] = ("command", "text") if text_val.startswith("/") else ("text",)
-            found = {
-                nid: all(route.match != "exact" for route in matches)
-                for nid, screen in self.nodes.items()
-                if (matches := [route for kind in kinds for route in screen.route_patterns(kind) if route.matches(text_val)])
-            }
-            alias_cands = (f"cmd:{text_val}", f"txt:{text_val}") if text_val.startswith("/") else (f"txt:{text_val}",)
-            for candidate in alias_cands:
-                alias = self.screen_aliases.get(candidate)
-                if alias in self.nodes and alias not in found:
-                    found[alias] = False
-            return found
-
-        targets = _match_targets(raw_text)
-        if not targets and stripped_text != raw_text:
-            targets = _match_targets(stripped_text)
+        targets = self._match_reply_targets(raw_text)
+        if not targets and raw_text.strip() != raw_text:
+            targets = self._match_reply_targets(raw_text.strip())
 
         if not targets:
             btn.dead_end = True
-            btn_source = (
-                node.keyboard.source_file
-                if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
-                else node.source_file
-            )
             self.issues.append(
                 Issue(
                     severity="warning",
                     issue_type="dead_end",
                     message=f"Reply-кнопка '{raw_text}' не имеет обработчика в коде.",
                     node_id=node_id,
-                    source_file=btn_source,
+                    source_file=_btn_source_file(btn, node),
                     line_number=btn.line_number or node.line_number,
                 )
             )
             return False
 
-        unscoped_handlers: set[tuple[str, str | int]] = set()
-        handlers_by_scope: dict[str, set[tuple[str, str | int]]] = {}
-        for nid in targets:
-            screen = self.nodes.get(nid)
-            hkey = (
-                (screen.source_file, screen.handler_id or screen.line_number or nid)
-                if screen
-                else ("", nid)
-            )
-            scope = (screen.state_scope or "").strip() if screen else ""
-            if scope:
-                handlers_by_scope.setdefault(scope, set()).add(hkey)
-            else:
-                unscoped_handlers.add(hkey)
-
-        ambiguous = len(unscoped_handlers) > 1 or any(len(h) > 1 for h in handlers_by_scope.values())
+        ambiguous = self._reply_route_is_ambiguous(targets)
         if ambiguous:
-            self.issues.append(Issue(
-                severity="warning",
-                issue_type="ambiguous_reply_route",
-                message=f"Reply-кнопка '{btn.text}' подходит сразу под несколько обработчиков: {', '.join(sorted(targets))}",
-                node_id=node_id,
-                source_file=node.keyboard.source_file or node.source_file,
-                line_number=btn.line_number or node.line_number,
-            ))
+            self.issues.append(
+                Issue(
+                    severity="warning",
+                    issue_type="ambiguous_reply_route",
+                    message=f"Reply-кнопка '{btn.text}' подходит сразу под несколько обработчиков: {', '.join(sorted(targets))}",
+                    node_id=node_id,
+                    source_file=node.keyboard.source_file or node.source_file,
+                    line_number=btn.line_number or node.line_number,
+                )
+            )
         for target, is_pattern in targets.items():
-            self.edges.append(Edge(
-                from_node_id=node_id,
-                to_node_id=target,
-                button_text=btn.text,
-                callback_data=btn.text,
-                is_back=btn_is_back,
-                status="dynamic" if ambiguous or is_pattern else "ok",
-            ))
+            self.edges.append(
+                Edge(
+                    from_node_id=node_id,
+                    to_node_id=target,
+                    button_text=btn.text,
+                    callback_data=btn.text,
+                    is_back=btn_is_back,
+                    status="dynamic" if ambiguous or is_pattern else "ok",
+                )
+            )
         base_src_id = base_route_id(node)
         has_non_self_target = any(
-            t != node_id and base_route_id(self.nodes[t]) != base_src_id
-            for t in targets
-            if t in self.nodes
+            t != node_id and base_route_id(self.nodes[t]) != base_src_id for t in targets if t in self.nodes
         )
         return has_non_self_target and btn_is_back and base_src_id not in ROOT_NODE_IDS
+
+    def _emit_callback_targets(self, node_id: str, node: MessageNode, btn: Button, base_node_id: str) -> bool:
+        cb = btn.callback_data
+        if not cb:
+            return False
+        has_back = False
+        is_back = _is_back_callback(btn, cb)
+        for target_node_id, status in self._resolve_targets(
+            cb, btn.callback_dynamic, structured_static_route=btn.callback_structured_route
+        ):
+            if (
+                is_back
+                and base_node_id not in ("cb:menu", "cmd:/start", "cb:start")
+                and target_node_id != node_id
+                and target_node_id in self.nodes
+                and base_route_id(self.nodes[target_node_id]) != base_node_id
+            ):
+                has_back = True
+            self.edges.append(
+                Edge(
+                    from_node_id=node_id,
+                    to_node_id=target_node_id,
+                    button_text=btn.text,
+                    callback_data=cb,
+                    is_back=is_back,
+                    status=status,
+                )
+            )
+            if status == "dead_end":
+                btn.dead_end = True
+                self.issues.append(
+                    Issue(
+                        severity="error",
+                        issue_type="dead_end",
+                        message=f"Кнопка '{btn.text}' ведёт на коллбек '{cb}', для которого нет обработчика в коде!",
+                        node_id=node_id,
+                        source_file=_btn_source_file(btn, node),
+                        line_number=btn.line_number or node.line_number,
+                    )
+                )
+        return has_back
 
     def _resolve_node_edges(
         self,
@@ -209,7 +231,7 @@ class GraphAnalyzer:
     ) -> bool:
         if not node.keyboard:
             return False
-
+        del root_keyboards
         base_node_id = base_route_id(node)
         has_back_button = False
         for btn in node.keyboard.all_buttons():
@@ -217,187 +239,22 @@ class GraphAnalyzer:
             self.issues.extend(button_issues)
             if any(issue.issue_type == "invalid_button" for issue in button_issues):
                 continue
-
             if btn.url:
                 self.edges.append(
-                    Edge(
-                        from_node_id=node_id,
-                        to_node_id=f"url:{btn.url}",
-                        button_text=btn.text,
-                        callback_data=btn.url,
-                        is_back=False,
-                        status="url",
-                    )
+                    Edge(from_node_id=node_id, to_node_id=f"url:{btn.url}", button_text=btn.text,
+                         callback_data=btn.url, is_back=False, status="url")
                 )
-                continue
-
-            if btn.web_app:
+            elif btn.web_app:
                 self.edges.append(
-                    Edge(
-                        from_node_id=node_id,
-                        to_node_id=f"web_app:{btn.web_app}",
-                        button_text=btn.text,
-                        callback_data=btn.web_app,
-                        is_back=False,
-                        status="web_app",
-                    )
+                    Edge(from_node_id=node_id, to_node_id=f"web_app:{btn.web_app}", button_text=btn.text,
+                         callback_data=btn.web_app, is_back=False, status="web_app")
                 )
-                continue
-
-            if not btn.callback_data:
-                if btn.unverified or btn.request_kind is not None:
-                    continue
-                if self._resolve_reply_button_edge(node_id, node, btn):
+            elif not btn.callback_data:
+                if not btn.unverified and btn.request_kind is None and self._resolve_reply_button_edge(node_id, node, btn):
                     has_back_button = True
-                continue
-
-            cb = btn.callback_data
-            cb_low = cb.lower()
-            btn_text = btn.text or ""
-            is_back = (
-                _is_back_label(btn_text or "")
-                or cb_low in ("menu", "main", "home", "root", "back", "close", "dismiss", "cancel", "exit")
-                or any(cb_low.endswith(s) for s in ("_close", "_cancel", "_back", "_exit", "_no"))
-                or _BACK_CB_SEGMENT_RE.search(cb_low) is not None
-            )
-            for target_node_id, status in self._resolve_targets(
-                cb,
-                btn.callback_dynamic,
-                structured_static_route=btn.callback_structured_route,
-            ):
-                if (
-                    is_back
-                    and base_node_id not in ("cb:menu", "cmd:/start", "cb:start")
-                    and target_node_id is not None
-                    and target_node_id != node_id
-                    and target_node_id in self.nodes
-                    and base_route_id(self.nodes[target_node_id]) != base_node_id
-                ):
-                    has_back_button = True
-                self.edges.append(
-                    Edge(
-                        from_node_id=node_id,
-                        to_node_id=target_node_id,
-                        button_text=btn.text,
-                        callback_data=cb,
-                        is_back=is_back,
-                        status=status,
-                    )
-                )
-                if status == "dead_end":
-                    btn.dead_end = True
-                    btn_source = (
-                        node.keyboard.source_file
-                        if (btn.line_number and node.keyboard and getattr(node.keyboard, "source_file", None))
-                        else node.source_file
-                    )
-                    self.issues.append(
-                        Issue(
-                            severity="error",
-                            issue_type="dead_end",
-                            message=f"Кнопка '{btn.text}' ведёт на коллбек '{cb}', для которого нет обработчика в коде!",
-                            node_id=node_id,
-                            source_file=btn_source,
-                            line_number=btn.line_number or node.line_number,
-                        )
-                    )
-
+            elif self._emit_callback_targets(node_id, node, btn, base_node_id):
+                has_back_button = True
         return has_back_button
-
-    def _lint_missing_back(
-        self,
-        root_keyboards: Set[KeyboardKey],
-        explicit_back_nodes: Set[str],
-    ) -> None:
-        from collections import deque
-
-        adj: Dict[str, Set[str]] = {}
-        incoming_sources: Dict[str, Set[str]] = {}
-        for edge in self.edges:
-            if (
-                edge.status not in ("ok", "dynamic")
-                or edge.to_node_id is None
-                or edge.to_node_id not in self.nodes
-                or edge.from_node_id not in self.nodes
-            ):
-                continue
-            src_base = base_route_id(self.nodes[edge.from_node_id])
-            dst_base = base_route_id(self.nodes[edge.to_node_id])
-            if src_base == dst_base:
-                continue
-            adj.setdefault(src_base, set()).add(dst_base)
-            incoming_sources.setdefault(dst_base, set()).add(src_base)
-
-        depths: Dict[str, int] = {}
-        queue: deque[str] = deque()
-        for nid, node in self.nodes.items():
-            base = base_route_id(node)
-            kb_key = _keyboard_def_key(node.keyboard)
-            is_root_kb = (
-                kb_key is not None
-                and node.keyboard is not None
-                and (kb_key in root_keyboards or any(k in node.keyboard.name.lower() for k in _ROOT_KB_KEYWORDS))
-            )
-            if base in ROOT_NODE_IDS or is_root_kb:
-                if base not in depths:
-                    depths[base] = 0
-                    queue.append(base)
-        while queue:
-            cur = queue.popleft()
-            d = depths[cur]
-            for nxt in adj.get(cur, ()):
-                if nxt not in depths:
-                    depths[nxt] = d + 1
-                    queue.append(nxt)
-
-        nodes_with_kb: Set[str] = {
-            base_route_id(n) for n in self.nodes.values() if n.keyboard and n.keyboard.rows
-        }
-
-        for node_id, node in self.nodes.items():
-            if not node.keyboard:
-                continue
-            base_node_id = base_route_id(node)
-            kb_key = _keyboard_def_key(node.keyboard)
-            is_root_kb = False
-            if kb_key is not None and node.keyboard is not None:
-                is_root_kb = kb_key in root_keyboards or any(k in node.keyboard.name.lower() for k in _ROOT_KB_KEYWORDS)
-            if base_node_id in ROOT_NODE_IDS or is_root_kb:
-                continue
-
-            has_back = node_id in explicit_back_nodes
-            if not has_back:
-                src_depth = depths.get(base_node_id)
-                for dst_base in adj.get(base_node_id, ()):
-                    if dst_base in ROOT_NODE_IDS:
-                        has_back = True
-                        break
-                    dst_depth = depths.get(dst_base)
-                    if src_depth is not None and dst_depth is not None and dst_depth < src_depth:
-                        has_back = True
-                        break
-                    if dst_base in incoming_sources.get(base_node_id, ()):
-                        has_back = True
-                        break
-                    if (
-                        len(incoming_sources.get(dst_base, ())) >= 3
-                        and dst_base in nodes_with_kb
-                        and (dst_depth is not None and (src_depth is None or dst_depth <= src_depth))
-                    ):
-                        has_back = True
-                        break
-
-            if not has_back:
-                self.issues.append(
-                    Issue(
-                        severity="warning",
-                        issue_type="missing_back",
-                        message=f"В экране '{node.title}' нет кнопки возврата (« Назад / В меню »). Пользователь может оказаться в тупике.",
-                        node_id=node_id,
-                        source_file=node.source_file,
-                        line_number=node.line_number,
-                    )
-                )
 
     def _connect_hub_returns(self) -> None:
         hub_target = "cb:menu" if "cb:menu" in self.nodes else "cmd:/start"
@@ -408,14 +265,8 @@ class GraphAnalyzer:
                 e.from_node_id == ret_id and e.to_node_id == hub_target for e in self.edges
             ):
                 self.edges.append(
-                    Edge(
-                        from_node_id=ret_id,
-                        to_node_id=hub_target,
-                        button_text="В меню",
-                        callback_data="menu",
-                        is_back=True,
-                        status="ok",
-                    )
+                    Edge(from_node_id=ret_id, to_node_id=hub_target, button_text="В меню",
+                         callback_data="menu", is_back=True, status="ok")
                 )
 
     def build_map(self) -> BotMap:
@@ -435,25 +286,22 @@ class GraphAnalyzer:
             )
         )
 
-        root_keyboards = self._collect_root_keyboard_names()
+        root_keyboards = collect_root_keyboard_names(self.nodes)
         explicit_back_nodes: Set[str] = set()
         mapped_nodes = dict(self.nodes)
         for node_id, node in self.nodes.items():
             if node.keyboard is None:
                 continue
-            # Dead-end flags belong to this map, not the parser or earlier builds.
             rows = [[replace(btn, dead_end=False) for btn in row] for row in node.keyboard.rows]
             mapped_nodes[node_id] = replace(node, keyboard=replace(node.keyboard, rows=rows))
             if self._resolve_node_edges(node_id, mapped_nodes[node_id], root_keyboards):
                 explicit_back_nodes.add(node_id)
 
         self._connect_hub_returns()
-        self._lint_missing_back(root_keyboards, explicit_back_nodes)
+        self.issues.extend(lint_missing_back(self.nodes, self.edges, root_keyboards, explicit_back_nodes))
         self.issues.extend(
             lint_dangling_handlers(
-                self.nodes,
-                self.edges,
-                self.keyboards,
+                self.nodes, self.edges, self.keyboards,
                 discovered_callbacks=self.discovered_callbacks,
                 has_incomplete_coverage=bool(self.unparsed_registrations),
             )
@@ -472,12 +320,7 @@ class GraphAnalyzer:
         )
 
         stats = compute_map_stats(mapped_nodes, self.edges, self.issues)
-        return BotMap(
-            nodes=mapped_nodes,
-            edges=list(self.edges),
-            issues=list(self.issues),
-            stats=stats,
-        )
+        return BotMap(nodes=mapped_nodes, edges=list(self.edges), issues=list(self.issues), stats=stats)
 
     def _resolve_targets(
         self,
