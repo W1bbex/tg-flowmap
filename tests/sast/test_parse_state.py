@@ -143,3 +143,39 @@ def test_ast_parser_public_properties_delegate_to_state():
     custom_aliases = {"cmd:/a": "cb:a"}
     parser.screen_aliases = custom_aliases
     assert parser.state.screen_aliases is custom_aliases
+
+
+def test_reset_clears_keyboard_fn_defs_cache(tmp_path: Path):
+    file_a = tmp_path / "kb_mod.py"
+    file_a.write_text(
+        """
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+def item_kb(prefix: str = "old"):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Open", callback_data=f"{prefix}:1")]]
+    )
+""",
+        encoding="utf-8",
+    )
+    file_b = tmp_path / "other.py"
+    file_b.write_text(
+        """
+VALUE = 1
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_file(file_a)
+    assert any(name == "item_kb" for _path, name in parser.keyboard_parser._keyboard_fn_defs)
+
+    parser.parse_file(file_b, reset=True)
+    assert parser.keyboard_parser._keyboard_fn_defs == {}
+
+    # Overwriting the exact same path must not resurrect stale AST definitions either.
+    parser.parse_file(file_a, reset=True)
+    assert any(name == "item_kb" for _path, name in parser.keyboard_parser._keyboard_fn_defs)
+    file_a.write_text("VALUE = 2\n", encoding="utf-8")
+    parser.parse_file(file_a, reset=True)
+    assert parser.keyboard_parser._keyboard_fn_defs == {}

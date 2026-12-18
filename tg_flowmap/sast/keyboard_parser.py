@@ -114,6 +114,10 @@ class KeyboardParser:
             tuple[str, str], tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path, str | None]
         ] = {}
 
+    def clear_caches(self) -> None:
+        """Clears cached keyboard function AST definitions between parser runs."""
+        self._keyboard_fn_defs.clear()
+
     def _register_keyboard(
         self,
         filepath: Path,

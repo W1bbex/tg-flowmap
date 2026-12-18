@@ -127,6 +127,7 @@ class AstParser:
         self.keyboards = KeyboardStore(self.state, self.keyboard_parser.get_keyboard)
         self.keyboard_parser.state = self.state
         self.keyboard_parser.keyboards = self.keyboards
+        self.keyboard_parser.clear_caches()
         self.consolidator.state = self.state
         self.command_parser.state = self.state
         self.command_parser.clear_caches()
