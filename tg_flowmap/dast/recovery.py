@@ -33,8 +33,20 @@ class RecoveryService:
         self.manual_input = manual_input or ManualInputService(
             context,
             observer,
-            lambda sid, path, rid: self.return_to_screen(sid, path, rid),
+            self._call_return_to_screen,
         )
+
+    async def _call_return_to_screen(
+        self, screen_id: str, path: list[dict], route_id: str | None
+    ) -> bool:
+        # Late lookup preserves instance overrides/mocks on `return_to_screen`.
+        return await self.return_to_screen(screen_id, path, route_id)
+
+    def set_local_path_executor(
+        self, execute_local_path: Callable[[list[Any]], Awaitable[bool]]
+    ) -> None:
+        """Attaches the local graph path executor after dependent services are initialized."""
+        self._execute_local_path = execute_local_path
 
     def _record_local_return(self, actions_saved: int = 0) -> None:
         ctx = self.ctx

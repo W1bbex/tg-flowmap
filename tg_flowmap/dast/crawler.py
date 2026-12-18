@@ -82,7 +82,6 @@ class BotCrawler:
         self.recovery = RecoveryService(
             self.context,
             observer=self.observer,
-            execute_local_path=lambda path_edges: self.action_runner.execute_local_path(path_edges),
         )
         self.frontier_explorer = FrontierExplorer(
             self.context,
@@ -95,6 +94,7 @@ class BotCrawler:
             recovery=self.recovery,
             frontier_explorer=self.frontier_explorer,
         )
+        self.recovery.set_local_path_executor(self.action_runner.execute_local_path)
         self.alt_prober = AltBranchProber(
             self.context,
             observer=self.observer,
