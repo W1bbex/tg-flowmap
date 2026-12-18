@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .live_safety import check_live_button_safety
-from .models import ButtonRef, PressOutcome, ScreenRef
+from .models import ButtonRef, NavigatorProtocol, PressOutcome, ScreenRef
 from .navigation_graph import NavigationGraph
 from .screen_identity import extract_field, match_button_instance
 
@@ -32,7 +32,7 @@ class StepExecutionResult:
 
 
 class NavigationExecutor:
-    def __init__(self, bot: str, navigator, graph: NavigationGraph, safety):
+    def __init__(self, bot: str, navigator: NavigatorProtocol, graph: NavigationGraph, safety):
         self.bot = bot
         self.navigator = navigator
         self.graph = graph

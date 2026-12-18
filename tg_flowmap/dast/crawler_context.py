@@ -12,7 +12,7 @@ from typing import Any
 
 from .config import Config
 from .crawler_helpers import AbortScan
-from .models import CrawlerMetrics
+from .models import CrawlerMetrics, NavigatorProtocol
 from .navigation_executor import NavigationExecutor
 from .navigation_graph import NavigationGraph
 from .route_planner import RoutePlanner
@@ -29,7 +29,7 @@ class CrawlerContext:
     state: State
     logger: ActionLogger
     safety: SafetyFilter
-    navigator: Any
+    navigator: NavigatorProtocol
     manual_answers: dict
     bot: str
     media_dir: Path | None

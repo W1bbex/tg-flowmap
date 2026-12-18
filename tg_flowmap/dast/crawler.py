@@ -23,7 +23,7 @@ from .crawler_context import CrawlerContext
 from .crawler_helpers import AbortScan, run_db_shielded
 from .fingerprint import route_fingerprint, route_id_of
 from .frontier_explorer import FrontierExplorer
-from .models import ScreenRef
+from .models import NavigatorProtocol, ScreenRef
 from .navigation_executor import NavigationExecutor
 from .navigation_graph import NavigationGraph
 from .observer import ScreenObserver
@@ -43,7 +43,7 @@ class BotCrawler:
         state: State,
         logger: ActionLogger,
         safety: SafetyFilter,
-        navigator,
+        navigator: NavigatorProtocol,
         manual_answers: dict,
         bot: str,
         media_dir: Path | None = None,

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
 
 
 def bytes_b64(data: bytes | None) -> str | None:
@@ -315,4 +317,16 @@ class CrawlerMetrics:
             "avoided_replays": self.avoided_replays,
             "estimated_actions_saved": self.estimated_actions_saved,
         }
+
+
+class NavigatorProtocol(Protocol):
+    """Structural contract for DAST navigator backends used by the crawler."""
+
+    async def send_start(self) -> PressOutcome: ...
+
+    async def send_text(self, text: str, why: str = "manual_answer") -> PressOutcome: ...
+
+    async def press_button(self, button: ButtonRef, message_id: int) -> PressOutcome: ...
+
+    async def download_media(self, msg: Any, media_dir: Path, index: int | None = None) -> Any: ...
 
