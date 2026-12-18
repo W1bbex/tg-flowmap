@@ -45,6 +45,3 @@ __all__ = [
     "iter_eval_strings",
     "match_callback_regex",
 ]
-
-_eval_re_flags = eval_re_flags
-_iter_eval_strings = iter_eval_strings
