@@ -17,7 +17,7 @@ import asyncio
 from pathlib import Path
 
 from .action_runner import ActionRunner
-from .alt_branch_prober import AltBranchProber
+from .alt_branch_prober import AltBranchProber, queue_alt_entry_if_eligible
 from .config import Config
 from .crawler_context import CrawlerContext
 from .crawler_helpers import AbortScan, run_db_shielded
@@ -75,7 +75,10 @@ class BotCrawler:
         self._load_metrics()
         self.context.load_divergent_contexts()
 
-        self.observer = ScreenObserver(self.context)
+        self.observer = ScreenObserver(
+            self.context,
+            on_alt_entry_candidate=queue_alt_entry_if_eligible,
+        )
         self.recovery = RecoveryService(
             self.context,
             observer=self.observer,

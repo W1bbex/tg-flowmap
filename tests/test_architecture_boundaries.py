@@ -103,3 +103,18 @@ def test_python_modules_within_size_limit():
         if loc > max_loc:
             oversized.append(f"{py_file.relative_to(PKG_DIR)} ({loc} LOC > {max_loc})")
     assert not oversized, f"Oversized Python modules detected: {oversized}"
+
+
+def test_dast_observer_does_not_import_alt_branch_prober():
+    """Keep ScreenObserver decoupled from AltBranchProber (including TYPE_CHECKING)."""
+    observer_path = PKG_DIR / "dast" / "observer.py"
+    tree = ast.parse(observer_path.read_text(encoding="utf-8"), filename=str(observer_path))
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("alt_branch_prober"):
+            violations.append(f"observer.py:{node.lineno} imports {node.module}")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if "alt_branch_prober" in alias.name:
+                    violations.append(f"observer.py:{node.lineno} imports {alias.name}")
+    assert not violations, f"Unexpected observer -> alt_branch_prober imports: {violations}"

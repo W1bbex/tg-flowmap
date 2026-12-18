@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
-from .alt_branch_prober import queue_alt_entry_if_eligible
 from .capture import capture_message, extract_buttons
 from .crawler_context import CrawlerContext
 from .crawler_helpers import outcome_event_type, select_nav_index
@@ -43,8 +43,14 @@ def _build_route_path_steps(
 class ScreenObserver:
     """Фиксирует экраны, сообщения, кнопки, медиа и маршруты в состоянии обходчика."""
 
-    def __init__(self, context: CrawlerContext) -> None:
+    def __init__(
+        self,
+        context: CrawlerContext,
+        *,
+        on_alt_entry_candidate: Callable[..., None] | None = None,
+    ) -> None:
         self.ctx = context
+        self._on_alt_entry_candidate = on_alt_entry_candidate
 
     def capture_and_fp(
         self,
@@ -151,8 +157,8 @@ class ScreenObserver:
         ctx.last_observed_route_id = stored_route_id
         if (created or became_eligible) and depth < ctx.cfg.max_depth and (pressable or requires_input):
             ctx.state.push_frontier(ctx.bot, stored_route_id, screen_id, path_steps, depth)
-        if not created and fp == base_fp:
-            queue_alt_entry_if_eligible(
+        if not created and fp == base_fp and self._on_alt_entry_candidate is not None:
+            self._on_alt_entry_candidate(
                 ctx,
                 screen_id=screen_id,
                 base_fp=base_fp,
