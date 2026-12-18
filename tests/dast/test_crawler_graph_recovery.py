@@ -700,3 +700,49 @@ def test_alt_entry_persistence_max_depth_loading_and_distinct_route_ids(cfg, sta
     assert diverged is True
     assert any("divergent destination" in (s["text_norm"] or "").lower() for s in state.screens_all(bot_probe))
 
+
+def test_divergent_contexts_rejects_bool_and_invalid_entries(cfg, state):
+    import json
+    from conftest import FakeNavigator
+    from tg_flowmap.dast.crawler import BotCrawler
+    from tg_flowmap.dast.divergent_contexts import (
+        deserialize_alt_route,
+        load_divergent_contexts,
+        serialize_alt_route,
+    )
+    from tg_flowmap.dast.safety import SafetyFilter
+    from tg_flowmap.dast.timeline_log import ActionLogger
+
+    encoded = serialize_alt_route({
+        "original_screen_id": "s1",
+        "entry_context": "ctx1",
+        "callbacks_by_pos": {(0, 1, "callback"): b"ok", (1, 0, "callback"): "txt"},
+    })
+    decoded = deserialize_alt_route(encoded)
+    assert decoded is not None
+    assert decoded["callbacks_by_pos"] == {(0, 1, "callback"): b"ok", (1, 0, "callback"): "txt"}
+    assert deserialize_alt_route({"original_screen_id": "s1"}) is None
+
+    state.register_bot(BOT)
+    state.progress_set(
+        BOT,
+        "divergent_contexts",
+        json.dumps({
+            "depth_limited_alt_probes": True,
+            "alt_entry_routes": [
+                {
+                    "original_screen_id": "s2",
+                    "entry_context": "ctx2",
+                    "callbacks_by_pos": [[0, 0, "callback", "b64", "%%%invalid%%%"]],
+                }
+            ],
+        }),
+    )
+    crawler = BotCrawler(
+        cfg, state, ActionLogger(state, None), SafetyFilter(cfg),
+        FakeNavigator(FakeMessage(1, "Start"), {}), {}, BOT,
+    )
+    load_divergent_contexts(crawler.context)
+    assert crawler.context.depth_limited_alt_probes == 0
+    assert crawler.context.alt_entry_routes[0]["callbacks_by_pos"] == {}
+
