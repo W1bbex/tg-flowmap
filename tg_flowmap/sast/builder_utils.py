@@ -416,6 +416,23 @@ def _extract_stmt_assign_parts(stmt: ast.AST) -> tuple[list[str], list[ast.Tuple
     return targets, tuple_targets, val_node
 
 
+def _apply_tuple_target_binding(
+    t_seq: ast.Tuple | ast.List,
+    unwrapped_val: ast.AST,
+    *,
+    tuple_call_bindings: dict[str, tuple[ast.Call, int]] | None,
+    bind_kwargs: dict[str, Any],
+) -> None:
+    if isinstance(unwrapped_val, (ast.Tuple, ast.List)) and len(t_seq.elts) == len(unwrapped_val.elts):
+        for elt_t, elt_v in zip(t_seq.elts, unwrapped_val.elts):
+            if elt_name := extract_receiver_name(elt_t):
+                _bind_assigned_target([elt_name], elt_v, **bind_kwargs)
+    elif isinstance(unwrapped_val, ast.Call) and tuple_call_bindings is not None:
+        for idx, elt_t in enumerate(t_seq.elts):
+            if elt_name := extract_receiver_name(elt_t):
+                tuple_call_bindings[elt_name] = (unwrapped_val, idx)
+
+
 def collect_stmt_builder_ops(
     stmt: ast.AST,
     *,
@@ -447,27 +464,15 @@ def collect_stmt_builder_ops(
         return
 
     unwrapped_val = val_node.value if isinstance(val_node, ast.Await) else val_node
+    bind_kwargs: dict[str, Any] = {
+        "builders": builders, "builder_types": builder_types, "builder_adjust": builder_adjust,
+        "parse_button_fn": parse_button_fn, "local_vars": local_vars, "active_constants": active_constants,
+        "list_mutations": list_mutations, "local_body_nodes": local_body_nodes,
+        "evaluate_assigned": evaluate_assigned, "parse_buttons_fn": parse_buttons_fn,
+    }
     for t_seq in tuple_targets:
-        if isinstance(unwrapped_val, (ast.Tuple, ast.List)) and len(t_seq.elts) == len(unwrapped_val.elts):
-            for elt_t, elt_v in zip(t_seq.elts, unwrapped_val.elts):
-                if elt_name := extract_receiver_name(elt_t):
-                    _bind_assigned_target(
-                        [elt_name], elt_v, builders=builders, builder_types=builder_types,
-                        builder_adjust=builder_adjust, parse_button_fn=parse_button_fn, local_vars=local_vars,
-                        active_constants=active_constants, list_mutations=list_mutations,
-                        local_body_nodes=local_body_nodes, evaluate_assigned=evaluate_assigned,
-                        parse_buttons_fn=parse_buttons_fn,
-                    )
-        elif isinstance(unwrapped_val, ast.Call) and tuple_call_bindings is not None:
-            for idx, elt_t in enumerate(t_seq.elts):
-                if elt_name := extract_receiver_name(elt_t):
-                    tuple_call_bindings[elt_name] = (unwrapped_val, idx)
-
-    if targets:
-        _bind_assigned_target(
-            targets, val_node, builders=builders, builder_types=builder_types,
-            builder_adjust=builder_adjust, parse_button_fn=parse_button_fn, local_vars=local_vars,
-            active_constants=active_constants, list_mutations=list_mutations,
-            local_body_nodes=local_body_nodes, evaluate_assigned=evaluate_assigned,
-            parse_buttons_fn=parse_buttons_fn,
+        _apply_tuple_target_binding(
+            t_seq, unwrapped_val, tuple_call_bindings=tuple_call_bindings, bind_kwargs=bind_kwargs
         )
+    if targets:
+        _bind_assigned_target(targets, val_node, **bind_kwargs)
