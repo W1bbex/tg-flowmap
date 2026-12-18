@@ -10,6 +10,7 @@ from tg_flowmap.core.comparison_metrics import (
     collect_dast_schema_warnings,
     extract_metrics_from_bot_map,
     extract_metrics_from_dast_graph,
+    extract_sast_screens,
 )
 from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
@@ -78,14 +79,7 @@ def _load_sast_target(path: Path) -> dict | None:
         "incomplete_coverage": incomplete_cov,
         "issues": [{"issue_type": i.issue_type, "message": i.message} for i in bot_map.issues if i.issue_type in issue_types],
         "metrics": extract_metrics_from_bot_map(bot_map),
-        "screens": [
-            {
-                "screen_id": nid,
-                "title": node.title,
-                "buttons": [b.text for b in node.keyboard.all_buttons()] if node.keyboard else [],
-            }
-            for nid, node in bot_map.nodes.items()
-        ],
+        "screens": extract_sast_screens(bot_map),
     }
 
 

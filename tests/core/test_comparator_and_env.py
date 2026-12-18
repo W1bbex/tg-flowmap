@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tg_flowmap.core import comparator
+from tg_flowmap.core import comparator, export_publisher
 
 from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.env import load_env_token
@@ -363,8 +363,8 @@ def test_export_does_not_write_when_pair_lock_is_busy(tmp_path, monkeypatch):
     prior.write_bytes(b"old comparison")
     lock_path = tmp_path / ".compare_export.lock"
     lock_path.write_bytes(b"other publisher")
-    lock = comparator._export_pair_lock
-    monkeypatch.setattr(comparator, "_export_pair_lock", lambda path: lock(path, timeout=0))
+    lock = export_publisher.export_pair_lock
+    monkeypatch.setattr(export_publisher, "export_pair_lock", lambda path: lock(path, timeout=0))
     with pytest.raises(TimeoutError, match="export lock"):
         BotComparator("A", {}, "B", {}).export(tmp_path)
     assert prior.read_bytes() == b"old comparison"
@@ -379,14 +379,14 @@ def test_export_restores_previous_output_if_prompt_write_fails(tmp_path, monkeyp
     if existing:
         comparison.write_bytes(b"previous comparison")
         prompt.write_bytes(b"previous prompt")
-    orig = comparator.atomic_write_text
+    orig = export_publisher.atomic_write_text
 
     def fail_prompt(path, content):
         if path == prompt:
             raise OSError("prompt unavailable")
         return orig(path, content)
 
-    monkeypatch.setattr(comparator, "atomic_write_text", fail_prompt)
+    monkeypatch.setattr(export_publisher, "atomic_write_text", fail_prompt)
     with pytest.raises(OSError, match="prompt unavailable"):
         BotComparator("A", {}, "B", {}).export(tmp_path)
     if existing:
@@ -401,8 +401,8 @@ def test_export_restores_previous_output_if_prompt_write_fails(tmp_path, monkeyp
 def test_export_flags_incomplete_pair_if_rollback_fails(tmp_path, monkeypatch):
     (tmp_path / "comparison.md").write_bytes(b"previous comparison")
     (tmp_path / "llm_prompt.md").write_bytes(b"previous prompt")
-    orig_text = comparator.atomic_write_text
-    orig_bytes = comparator.atomic_write_bytes
+    orig_text = export_publisher.atomic_write_text
+    orig_bytes = export_publisher.atomic_write_bytes
 
     def fail_prompt(path, content):
         if path.name == "llm_prompt.md":
@@ -414,8 +414,8 @@ def test_export_flags_incomplete_pair_if_rollback_fails(tmp_path, monkeypatch):
             raise OSError("comparison rollback unavailable")
         return orig_bytes(path, content)
 
-    monkeypatch.setattr(comparator, "atomic_write_text", fail_prompt)
-    monkeypatch.setattr(comparator, "atomic_write_bytes", fail_restore)
+    monkeypatch.setattr(export_publisher, "atomic_write_text", fail_prompt)
+    monkeypatch.setattr(export_publisher, "atomic_write_bytes", fail_restore)
     with pytest.raises(OSError, match="rollback failed"):
         BotComparator("A", {}, "B", {}).export(tmp_path)
     assert (tmp_path / "comparison-export.incomplete").exists()
@@ -427,7 +427,7 @@ def test_export_restores_previous_output_if_interrupted_after_replace(tmp_path, 
     before = {"comparison.md": b"old comparison", "llm_prompt.md": b"old prompt"}
     for name, contents in before.items():
         (tmp_path / name).write_bytes(contents)
-    orig = comparator.atomic_write_text
+    orig = export_publisher.atomic_write_text
 
     def interrupt_after_replace(path, content):
         orig(path, content)
@@ -435,7 +435,7 @@ def test_export_restores_previous_output_if_interrupted_after_replace(tmp_path, 
             assert path.read_bytes() != before[filename]
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(comparator, "atomic_write_text", interrupt_after_replace)
+    monkeypatch.setattr(export_publisher, "atomic_write_text", interrupt_after_replace)
     with pytest.raises(KeyboardInterrupt):
         BotComparator("A", {}, "B", {}).export(tmp_path)
     assert {name: (tmp_path / name).read_bytes() for name in before} == before
@@ -447,9 +447,10 @@ def test_export_warns_when_previous_incomplete_marker_present(tmp_path, caplog):
     marker.write_text("stale incomplete export", encoding="utf-8")
     assert comparator.has_incomplete_export_marker(tmp_path) is True
 
-    with caplog.at_level("WARNING", logger="tg_flowmap.core.comparator"):
+    with caplog.at_level("WARNING", logger="tg_flowmap.core.export_publisher"):
         out = BotComparator("A", {}, "B", {}).export(tmp_path)
 
     assert out["comparison"].exists() and out["llm_prompt"].exists()
     assert comparator.has_incomplete_export_marker(tmp_path) is False
     assert any("незавершённого" in rec.message for rec in caplog.records)
+

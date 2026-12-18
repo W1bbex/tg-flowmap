@@ -49,11 +49,27 @@ def _count_node_keyboard_buttons(node: dict[str, Any]) -> int:
     return sum(len(row) for row in rows if isinstance(row, (list, tuple)))
 
 
+def issue_type_of(issue: Any) -> str:
+    """Extracts normalized issue_type from either a dict snapshot or an Issue object."""
+    if isinstance(issue, dict):
+        return str(issue.get("issue_type") or "")
+    return str(getattr(issue, "issue_type", "") or "")
+
+
+def extract_sast_screens(bot_map: Any) -> list[dict[str, Any]]:
+    """Projects a SAST BotMap's nodes into the comparison/LLM export screen format."""
+    return [
+        {
+            "screen_id": nid,
+            "title": node.title,
+            "buttons": [b.text for b in node.keyboard.all_buttons()] if node.keyboard else [],
+        }
+        for nid, node in bot_map.nodes.items()
+    ]
+
+
 def _count_issue_type(issues: Any, issue_type: str) -> int:
-    return sum(
-        1 for iss in issues
-        if (iss.get("issue_type") if isinstance(iss, dict) else getattr(iss, "issue_type", "")) == issue_type
-    )
+    return sum(1 for iss in issues if issue_type_of(iss) == issue_type)
 
 
 def _bot_map_metrics(screens_count: int, buttons_count: int, issues: Any) -> dict[str, Any]:

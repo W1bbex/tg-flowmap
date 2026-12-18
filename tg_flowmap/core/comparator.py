@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
-import logging
-import os
 from pathlib import Path
-import time
-from typing import Any, Dict, Iterator
+from typing import Any, Dict
 
 from tg_flowmap.core.comparison_metrics import (
     collect_dast_schema_warnings,
@@ -13,80 +9,16 @@ from tg_flowmap.core.comparison_metrics import (
     extract_metrics_from_bot_map,
     extract_metrics_from_dast,
     extract_metrics_from_dast_graph,
+    extract_sast_screens,
     extract_snapshot_metrics,
+    issue_type_of,
 )
-from tg_flowmap.core.fs_utils import atomic_write_bytes, atomic_write_text
+from tg_flowmap.core.export_publisher import (
+    INCOMPLETE_EXPORT_MARKER as INCOMPLETE_EXPORT_MARKER,
+    export_report_pair,
+    has_incomplete_export_marker as has_incomplete_export_marker,
+)
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
-
-logger = logging.getLogger(__name__)
-INCOMPLETE_EXPORT_MARKER = "comparison-export.incomplete"
-
-
-def has_incomplete_export_marker(output_dir: Path) -> bool:
-    return (output_dir / INCOMPLETE_EXPORT_MARKER).exists()
-
-
-@contextmanager
-def _export_pair_lock(output_dir: Path, timeout: float = 5.0) -> Iterator[None]:
-    lock_path = output_dir / ".compare_export.lock"
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except FileExistsError as exc:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(
-                    f"Timed out acquiring export lock {lock_path}. "
-                    "If a previous process crashed, remove the lock only after confirming no exporter is active."
-                ) from exc
-            time.sleep(min(0.01, remaining))
-    try:
-        os.close(fd)
-        yield
-    finally:
-        lock_path.unlink(missing_ok=True)
-
-
-def _read_export_file(path: Path) -> bytes | None:
-    try:
-        return path.read_bytes()
-    except FileNotFoundError:
-        return None
-
-
-def _publish_export_pair(comparison: Path, comp_text: str, prompt: Path, prompt_text: str) -> None:
-    marker = comparison.parent / INCOMPLETE_EXPORT_MARKER
-    marked_before = marker.exists()
-    if marked_before:
-        logger.warning(
-            "Обнаружен маркер незавершённого предыдущего экспорта %s; пара отчётов будет перезаписана.",
-            marker,
-        )
-    previous = {path: _read_export_file(path) for path in (comparison, prompt)}
-
-    atomic_write_bytes(marker, b"Export in progress or incomplete. Do not use the report pair until this file is gone.\n")
-    try:
-        atomic_write_text(comparison, comp_text)
-        atomic_write_text(prompt, prompt_text)
-    except BaseException:
-        try:
-            # A write can be interrupted after replacement but before returning.
-            # Compare actual files, not a flag set after the write returns.
-            for path, prior in previous.items():
-                if _read_export_file(path) == prior:
-                    continue
-                if prior is None:
-                    path.unlink()
-                else:
-                    atomic_write_bytes(path, prior)
-            if not marked_before:
-                marker.unlink()
-        except OSError as rollback_error:
-            raise OSError(f"Export rollback failed; do not use the pair marked by {marker}") from rollback_error
-        raise
-    marker.unlink()
 
 
 _CRAWL_COUNT_NOTES = (
@@ -98,10 +30,7 @@ _CRAWL_COUNT_NOTES = (
 
 def _format_sast_warnings(name: str, data: dict[str, Any]) -> list[str]:
     warnings: list[str] = []
-    issue_types = [
-        i.get("issue_type") if isinstance(i, dict) else getattr(i, "issue_type", None)
-        for i in data.get("issues") or []
-    ]
+    issue_types = [issue_type_of(i) for i in data.get("issues") or []]
     skipped = data.get("skipped_files", issue_types.count("syntax_error"))
     if skipped:
         warnings.append(f"> Неполный анализ {name} — пропущено файлов: {skipped}.")
@@ -187,14 +116,7 @@ class BotComparator:
         if isinstance(bot_data, dict):
             return bot_data.get("screens") or bot_data.get("nodes")
         if hasattr(bot_data, "nodes"):
-            return [
-                {
-                    "screen_id": nid,
-                    "title": n.title,
-                    "buttons": [b.text for b in n.keyboard.all_buttons()] if n.keyboard else [],
-                }
-                for nid, n in bot_data.nodes.items()
-            ]
+            return extract_sast_screens(bot_data)
         return None
 
     def _resolve_metrics(self) -> tuple[Dict[str, Any], Dict[str, Any]]:
@@ -267,10 +189,6 @@ class BotComparator:
 
     def export(self, output_dir: Path) -> Dict[str, Path]:
         """Saves comparison.md and llm_prompt.md into output_dir without extra user flags."""
-        output_dir.mkdir(parents=True, exist_ok=True)
-        comparison_path = output_dir / "comparison.md"
-        prompt_path = output_dir / "llm_prompt.md"
-
         metrics_a, metrics_b = self._resolve_metrics()
         comp_text = self.build_comparison_markdown()
         screens_a = self._extract_export_screens(self.bot_a_data)
@@ -284,10 +202,4 @@ class BotComparator:
             bot_b_screens=screens_b,
             source_warnings=self._source_warnings(),
         )
-        with _export_pair_lock(output_dir):
-            _publish_export_pair(comparison_path, comp_text, prompt_path, prompt_text)
-
-        return {
-            "comparison": comparison_path,
-            "llm_prompt": prompt_path,
-        }
+        return export_report_pair(output_dir, comparison_text=comp_text, prompt_text=prompt_text)
