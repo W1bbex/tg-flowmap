@@ -9,7 +9,12 @@ import pytest
 from tg_flowmap.sast import keyboard_parser
 from tg_flowmap.sast.dispatch_parser import DispatchResult
 from tg_flowmap.sast.keyboard_store import KeyboardStore
-from tg_flowmap.sast.parse_state import AstParseState
+from tg_flowmap.sast.parse_state import (
+    AstParseState,
+    get_callback_fields_for_file,
+    get_callback_prefixes_for_file,
+    get_constants_for_file,
+)
 from tg_flowmap.sast.parser import AstParser, build_bot_map
 
 
@@ -258,3 +263,36 @@ async def home(call):
         parser.discovered_callbacks = set()  # type: ignore[misc]
     bot_map = build_bot_map(parser, bot_dir)
     assert any(issue.issue_type == "dead_end" and "ghost" in issue.message for issue in bot_map.issues)
+
+
+def test_scoped_mapping_helpers_handle_stem_collision_and_bootstrap_none(tmp_path: Path):
+    state = AstParseState()
+    state.bootstrap_constant_keys.add("ICON")
+    state.global_constants["ICON"] = "global-icon"
+    state.global_callback_prefixes["SharedCB"] = "global"
+    state.global_callback_fields["SharedCB"] = ("id",)
+
+    unique_real = tmp_path / "pkg" / "unique.py"
+    unique_alias = tmp_path / "other" / "unique.py"
+    state.stem_to_files["unique"] = {str(unique_real)}
+    state.module_constants[str(unique_real)] = {"ICON": None, "TITLE": "Unique"}
+    state.module_callback_prefixes[str(unique_real)] = {"UniqueCB": "uniq"}
+    state.module_callback_fields[str(unique_real)] = {"UniqueCB": ("item",)}
+
+    assert get_constants_for_file(state, unique_alias) == {"ICON": "global-icon", "TITLE": "Unique"}
+    assert get_callback_prefixes_for_file(state, unique_alias) == {"SharedCB": "global", "UniqueCB": "uniq"}
+    assert get_callback_fields_for_file(state, unique_alias) == {"SharedCB": ("id",), "UniqueCB": ("item",)}
+
+    dup_a = tmp_path / "a" / "shared.py"
+    dup_b = tmp_path / "b" / "shared.py"
+    dup_missing = tmp_path / "c" / "shared.py"
+    state.stem_to_files["shared"] = {str(dup_a), str(dup_b)}
+    state.module_constants[str(dup_a)] = {"TITLE": "A"}
+    state.module_constants[str(dup_b)] = {"TITLE": "B"}
+    state.module_callback_prefixes[str(dup_a)] = {"DupCB": "a"}
+    state.module_callback_fields[str(dup_a)] = {"DupCB": ("x",)}
+
+    assert get_constants_for_file(state, dup_a) == {"ICON": "global-icon", "TITLE": "A"}
+    assert get_constants_for_file(state, dup_missing) == {"ICON": "global-icon"}
+    assert get_callback_prefixes_for_file(state, dup_missing) == {"SharedCB": "global"}
+    assert get_callback_fields_for_file(state, dup_missing) == {"SharedCB": ("id",)}

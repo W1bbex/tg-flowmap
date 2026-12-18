@@ -3,9 +3,11 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, TypeVar
 
 from tg_flowmap.core.models import Keyboard, MessageNode
+
+_V = TypeVar("_V")
 
 
 @dataclass
@@ -71,55 +73,55 @@ class AstParseState:
     file_frameworks: Dict[str, str] = field(default_factory=dict)
 
 
+def _merge_scoped_dict(
+    state: AstParseState,
+    global_map: Dict[str, _V],
+    module_map: Dict[str, Dict[str, _V]],
+    filepath: Optional[Path] = None,
+    *,
+    skip_none_keys: Optional[Set[str]] = None,
+) -> Dict[str, _V]:
+    target = filepath or state.current_filepath
+    res = dict(global_map)
+    if target is None:
+        return res
+    file_str = str(target)
+    mod_values = module_map.get(file_str)
+    if mod_values is None:
+        stem_owners = state.stem_to_files.get(target.stem, set())
+        if len(stem_owners) == 1:
+            mod_values = module_map.get(next(iter(stem_owners)))
+    if not mod_values:
+        return res
+    if skip_none_keys:
+        for k, v in mod_values.items():
+            if k in skip_none_keys and v is None:
+                continue
+            res[k] = v
+    else:
+        res.update(mod_values)
+    return res
+
+
 def get_constants_for_file(state: AstParseState, filepath: Optional[Path] = None) -> Dict[str, Any]:
     """Returns constant dictionary scoped to the given file, falling back to unambiguous constants."""
-    target = filepath or state.current_filepath
-    res = dict(state.global_constants)
-    if target is not None:
-        file_str = str(target)
-        mod_consts = state.module_constants.get(file_str)
-        if mod_consts is None:
-            stem_owners = state.stem_to_files.get(target.stem, set())
-            if len(stem_owners) == 1:
-                mod_consts = state.module_constants.get(next(iter(stem_owners)))
-        if mod_consts:
-            for k, v in mod_consts.items():
-                if k in state.bootstrap_constant_keys and v is None:
-                    continue
-                res[k] = v
-    return res
+    return _merge_scoped_dict(
+        state,
+        state.global_constants,
+        state.module_constants,
+        filepath,
+        skip_none_keys=state.bootstrap_constant_keys,
+    )
 
 
 def get_callback_prefixes_for_file(state: AstParseState, filepath: Optional[Path] = None) -> Dict[str, str]:
     """Returns CallbackData class -> prefix mapping scoped to the given file plus unambiguous globals."""
-    target = filepath or state.current_filepath
-    res = dict(state.global_callback_prefixes)
-    if target is not None:
-        file_str = str(target)
-        mod_prefixes = state.module_callback_prefixes.get(file_str)
-        if mod_prefixes is None:
-            stem_owners = state.stem_to_files.get(target.stem, set())
-            if len(stem_owners) == 1:
-                mod_prefixes = state.module_callback_prefixes.get(next(iter(stem_owners)))
-        if mod_prefixes:
-            res.update(mod_prefixes)
-    return res
+    return _merge_scoped_dict(state, state.global_callback_prefixes, state.module_callback_prefixes, filepath)
 
 
 def get_callback_fields_for_file(state: AstParseState, filepath: Optional[Path] = None) -> Dict[str, Tuple[str, ...]]:
     """Returns CallbackData class -> field names mapping scoped to the given file plus unambiguous globals."""
-    target = filepath or state.current_filepath
-    res = dict(state.global_callback_fields)
-    if target is not None:
-        file_str = str(target)
-        mod_fields = state.module_callback_fields.get(file_str)
-        if mod_fields is None:
-            stem_owners = state.stem_to_files.get(target.stem, set())
-            if len(stem_owners) == 1:
-                mod_fields = state.module_callback_fields.get(next(iter(stem_owners)))
-        if mod_fields:
-            res.update(mod_fields)
-    return res
+    return _merge_scoped_dict(state, state.global_callback_fields, state.module_callback_fields, filepath)
 
 
 def _get_scoped_fn_helper(
