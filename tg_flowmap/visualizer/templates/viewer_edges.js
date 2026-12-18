@@ -19,10 +19,7 @@
       if (toLayout.y < fromLayout.y) return true;
       const fromRoot = nodeToRoot.get(edge.from_node_id);
       const toRoot = nodeToRoot.get(edge.to_node_id);
-      if ((toRoot === rootId || toRoot === hubId) && fromRoot !== toRoot) {
-        return true;
-      }
-      return false;
+      return (toRoot === rootId || toRoot === hubId) && fromRoot !== toRoot;
     }
 
     function _isNonGraphButtonEl(b) {
@@ -40,44 +37,27 @@
       return buttons.find(b => !_isNonGraphButtonEl(b) && b.dataset.btnText === btnText) || null;
     }
 
-    function pathMatchesButton(p, btnText, callbackData, btnKind = null) {
-      if (btnKind === "url" || btnKind === "web_app" || btnKind === "other_inline") {
-        return false;
-      }
-      if (callbackData) {
-        if (p.dataset.callbackData === callbackData) return true;
-        if (p.dataset.callbackList) {
-          try {
-            const cbList = JSON.parse(p.dataset.callbackList);
-            if (Array.isArray(cbList) && cbList.includes(callbackData)) return true;
-          } catch (_) {
-            if (p.dataset.callbackList === callbackData) return true;
-          }
-        }
-        return false;
-      }
-      if (p.dataset.btn === btnText) return true;
-      if (p.dataset.buttonList) {
-        try {
-          const list = JSON.parse(p.dataset.buttonList);
-          if (Array.isArray(list) && list.includes(btnText)) return true;
-        } catch (_) {
-          if (p.dataset.buttonList === btnText) return true;
-        }
+    function _matchesAttrOrJsonList(attrVal, listAttrVal, expected) {
+      if (attrVal === expected) return true;
+      if (!listAttrVal) return false;
+      try {
+        const parsed = JSON.parse(listAttrVal);
+        if (Array.isArray(parsed) && parsed.includes(expected)) return true;
+      } catch (_) {
+        return listAttrVal === expected;
       }
       return false;
     }
 
-    function renderConnectors() {
-      const edgesGroup = document.getElementById("edges-group");
-      if (!edgesGroup) return;
-      edgesGroup.innerHTML = "";
-      labelsContainer.innerHTML = "";
-      renderedEdgePaths.length = 0;
-      removeTempTargetArrow();
-      document.querySelectorAll(".card-edge-port").forEach(p => p.remove());
+    function pathMatchesButton(p, btnText, callbackData, btnKind = null) {
+      if (btnKind === "url" || btnKind === "web_app" || btnKind === "other_inline") return false;
+      if (callbackData) {
+        return _matchesAttrOrJsonList(p.dataset.callbackData, p.dataset.callbackList, callbackData);
+      }
+      return _matchesAttrOrJsonList(p.dataset.btn, p.dataset.buttonList, btnText);
+    }
 
-      // Dynamically size SVG layer to match graph bounds
+    function resizeSvgWorld() {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const pos of nodePositions.values()) {
         minX = Math.min(minX, pos.x);
@@ -91,13 +71,12 @@
       svgLayer.setAttribute("height", worldH);
       svgLayer.style.width = worldW + "px";
       svgLayer.style.height = worldH + "px";
+    }
 
-      // Group edges by (from_node_id, to_node_id, is_back) to eliminate duplicate fans
+    function collectEdgeBundles() {
       const bundles = new Map();
       for (const edge of rawData.edges) {
-        if (edge.from_node_id === edge.to_node_id) continue;
-        if (UTILITY_TARGETS.has(edge.to_node_id)) continue;
-
+        if (edge.from_node_id === edge.to_node_id || UTILITY_TARGETS.has(edge.to_node_id)) continue;
         const fromPos = nodePositions.get(edge.from_node_id);
         const toPos = nodePositions.get(edge.to_node_id);
         if (!fromPos || !toPos) continue;
@@ -113,13 +92,157 @@
             to_node_id: edge.to_node_id,
             is_back: !!isRet,
             status: edge.status,
-            edges: []
+            edges: [],
           });
         }
         bundles.get(bKey).edges.push(edge);
       }
+      return bundles;
+    }
 
-      for (const bundle of bundles.values()) {
+    function resolveBundleStyle(bundle, btnEl) {
+      if (bundle.status === "dead_end") return { strokeColor: "#ef4444", markerId: "url(#arrow-dead)" };
+      if (bundle.is_back) return { strokeColor: "#64748b", markerId: "url(#arrow-back)" };
+      if (btnEl) {
+        if (btnEl.classList.contains("style-success")) return { strokeColor: "#31b545", markerId: "url(#arrow-green)" };
+        if (btnEl.classList.contains("style-danger")) return { strokeColor: "#df3f40", markerId: "url(#arrow-red)" };
+        if (btnEl.classList.contains("style-primary")) return { strokeColor: "#2ea6ff", markerId: "url(#arrow-blue)" };
+      }
+      return { strokeColor: "#38bdf8", markerId: "url(#arrow-default)" };
+    }
+
+    function measureButtonOffsetInCard(btnEl, fromCard) {
+      let cur = btnEl, offLeft = 0, offTop = 0;
+      while (cur && cur !== fromCard) {
+        offLeft += cur.offsetLeft;
+        offTop += cur.offsetTop;
+        cur = cur.offsetParent;
+      }
+      return { offLeft, offTop, bW: btnEl.offsetWidth || 140, bH: btnEl.offsetHeight || 34 };
+    }
+
+    function computeButtonAnchor(fromCard, fromPos, toPos, btnEl, isReturnBundle) {
+      const toCenterX = toPos.x + CARD_W / 2;
+      const toY = toPos.y;
+      const fromCardBottom = fromPos.y + (fromCard.offsetHeight || CARD_H);
+      let fromX = fromPos.x + CARD_W / 2;
+      let fromY = fromCardBottom;
+      if (!btnEl) return { fromX, fromY, portDirection: "down", btnCenterY: null };
+
+      const { offLeft, offTop, bW, bH } = measureButtonOffsetInCard(btnEl, fromCard);
+      const btnCenterY = offTop + bH / 2;
+      const rowEl = btnEl.closest(".tg-row");
+      const rowButtons = rowEl ? Array.from(rowEl.querySelectorAll(".tg-btn")) : [btnEl];
+      const idxInRow = rowButtons.indexOf(btnEl);
+      const isLeftCol = rowButtons.length > 1 && idxInRow === 0;
+      const isRightCol = rowButtons.length > 1 && idxInRow === rowButtons.length - 1;
+      const fromCardCenterX = fromPos.x + CARD_W / 2;
+      const isDirectlyBelow = toY >= fromCardBottom - 50 && Math.abs(toCenterX - fromCardCenterX) <= CARD_W * 0.85;
+
+      let portDirection = "down";
+      if (isReturnBundle) {
+        portDirection = "return";
+        fromX = fromPos.x + CARD_W;
+        fromY = fromPos.y + btnCenterY;
+      } else if (isDirectlyBelow) {
+        fromX = fromPos.x + (isLeftCol ? CARD_W * 0.35 : (isRightCol ? CARD_W * 0.65 : CARD_W * 0.5));
+      } else if (toCenterX < fromCardCenterX - 30) {
+        portDirection = "left";
+        fromX = fromPos.x;
+        fromY = fromPos.y + btnCenterY;
+      } else if (toCenterX > fromCardCenterX + 30) {
+        portDirection = "right";
+        fromX = fromPos.x + CARD_W;
+        fromY = fromPos.y + btnCenterY;
+      } else {
+        fromX = fromPos.x + offLeft + bW / 2;
+      }
+      return { fromX, fromY, portDirection, btnCenterY };
+    }
+
+    function ensureEdgePort(fromCard, fromPos, btnEl, anchor, strokeColor) {
+      if (!btnEl || anchor.btnCenterY === null) return;
+      const escBtnId = (typeof CSS !== "undefined" && typeof CSS.escape === "function")
+        ? CSS.escape(btnEl.id)
+        : String(btnEl.id).replace(/"/g, '\\"');
+      if (fromCard.querySelector(`.card-edge-port[data-btn-id="${escBtnId}"]`)) return;
+
+      const portEl = document.createElement("div");
+      portEl.className = `card-edge-port port-${anchor.portDirection}`;
+      portEl.dataset.btnId = btnEl.id;
+      portEl.style.color = strokeColor;
+      portEl.style.backgroundColor = strokeColor;
+      if (anchor.portDirection === "down") {
+        portEl.style.left = `${anchor.fromX - fromPos.x}px`;
+      } else {
+        portEl.style.top = `${anchor.btnCenterY}px`;
+      }
+      fromCard.appendChild(portEl);
+    }
+
+    function computeEdgePathGeometry(portDirection, isBack, fromX, fromY, toX, toY, fromCardBottomY) {
+      if (portDirection === "return" || isBack || toY <= fromY) {
+        const loop = Math.max(50, Math.min(120, Math.abs(toX - fromX) * 0.4));
+        return {
+          d: `M ${fromX} ${fromY} C ${fromX + loop} ${fromY}, ${toX - loop} ${toY - 50}, ${toX} ${toY}`,
+          midX: (fromX + toX) / 2 + loop / 2,
+          midY: (fromY + toY) / 2 - 25,
+        };
+      }
+      if (portDirection === "left" || portDirection === "right") {
+        const sign = portDirection === "left" ? -1 : 1;
+        const cdx = Math.min(100, Math.max(35, Math.abs(toX - fromX) * 0.35));
+        const cdy = Math.max(40, (toY - fromY) * 0.4);
+        const wrapsBack = portDirection === "left" ? toX >= fromX : toX <= fromX;
+        const d = wrapsBack && toY >= fromCardBottomY - 20
+          ? `M ${fromX} ${fromY} C ${fromX + sign * cdx} ${fromY}, ${fromX + sign * cdx} ${fromCardBottomY + 20}, ${toX} ${toY}`
+          : `M ${fromX} ${fromY} C ${fromX + sign * cdx} ${fromY}, ${toX} ${toY - cdy}, ${toX} ${toY}`;
+        return { d, midX: (fromX + toX) / 2 + sign * cdx * 0.3, midY: (fromY + toY) / 2 };
+      }
+      const dy = Math.max(35, (toY - fromY) * 0.5);
+      return {
+        d: `M ${fromX} ${fromY} C ${fromX} ${fromY + dy}, ${toX} ${toY - dy}, ${toX} ${toY}`,
+        midX: (fromX + toX) / 2,
+        midY: (fromY + toY) / 2,
+      };
+    }
+
+    function createEdgeLabelPill(bundle, firstEdge, midX, midY, strokeColor) {
+      const pill = document.createElement("div");
+      pill.className = "edge-label-pill";
+      pill.style.left = `${midX}px`;
+      pill.style.top = `${midY}px`;
+      pill.style.borderColor = strokeColor;
+
+      if (bundle.edges.length > 1) {
+        const targetTitle = rawData.nodes[bundle.to_node_id]
+          ? rawData.nodes[bundle.to_node_id].title
+          : bundle.to_node_id.replace(/^cb:/, "");
+        pill.innerHTML = `<span style="color:${strokeColor}; font-weight:700;">×${bundle.edges.length} кнопок</span> <code>${escapeHtml(targetTitle)}</code>`;
+      } else {
+        pill.innerHTML = `<span style="color:${strokeColor}">${escapeHtml(firstEdge.button_text)}</span> <code>${escapeHtml(firstEdge.callback_data)}</code>`;
+      }
+
+      pill.addEventListener("mouseenter", () => highlightEdgeBranch(bundle.from_node_id, firstEdge.button_text, firstEdge.callback_data));
+      pill.addEventListener("mouseleave", () => resetEdgeHighlights());
+      pill.addEventListener("click", () => {
+        pulseEdgeBranch(bundle.from_node_id, bundle.to_node_id, firstEdge.button_text, firstEdge.callback_data);
+        focusOnCard(bundle.to_node_id, 700);
+      });
+      labelsContainer.appendChild(pill);
+    }
+
+    function renderConnectors() {
+      const edgesGroup = document.getElementById("edges-group");
+      if (!edgesGroup) return;
+      edgesGroup.innerHTML = "";
+      labelsContainer.innerHTML = "";
+      renderedEdgePaths.length = 0;
+      removeTempTargetArrow();
+      document.querySelectorAll(".card-edge-port").forEach(p => p.remove());
+      resizeSvgWorld();
+
+      for (const bundle of collectEdgeBundles().values()) {
         const fromCard = nodeElements.get(bundle.from_node_id);
         const toCard = nodeElements.get(bundle.to_node_id);
         const fromPos = nodePositions.get(bundle.from_node_id);
@@ -128,92 +251,9 @@
 
         const firstEdge = bundle.edges[0];
         const btnEl = findButtonElForEdge(fromCard, firstEdge.button_text, firstEdge.callback_data);
-
-        let strokeColor = "#38bdf8";
-        let markerId = "url(#arrow-default)";
-
-        if (bundle.status === "dead_end") {
-          strokeColor = "#ef4444";
-          markerId = "url(#arrow-dead)";
-        } else if (bundle.is_back) {
-          strokeColor = "#64748b";
-          markerId = "url(#arrow-back)";
-        } else if (btnEl) {
-          if (btnEl.classList.contains("style-success")) { strokeColor = "#31b545"; markerId = "url(#arrow-green)"; }
-          else if (btnEl.classList.contains("style-danger")) { strokeColor = "#df3f40"; markerId = "url(#arrow-red)"; }
-          else if (btnEl.classList.contains("style-primary")) { strokeColor = "#2ea6ff"; markerId = "url(#arrow-blue)"; }
-        }
-
-        const toX = toPos.x + CARD_W / 2;
-        const toY = toPos.y;
-        let fromX = fromPos.x + CARD_W / 2;
-        let fromY = fromPos.y + (fromCard.offsetHeight || CARD_H);
-        let portDirection = "down";
-
-        if (btnEl) {
-          let cur = btnEl;
-          let offLeft = 0;
-          let offTop = 0;
-          while (cur && cur !== fromCard) {
-            offLeft += cur.offsetLeft;
-            offTop += cur.offsetTop;
-            cur = cur.offsetParent;
-          }
-          const bW = btnEl.offsetWidth || 140;
-          const bH = btnEl.offsetHeight || 34;
-          const btnCenterY = offTop + bH / 2;
-
-          const rowEl = btnEl.closest(".tg-row");
-          const rowButtons = rowEl ? Array.from(rowEl.querySelectorAll(".tg-btn")) : [btnEl];
-          const btnIdxInRow = rowButtons.indexOf(btnEl);
-          const isLeftCol = (rowButtons.length > 1 && btnIdxInRow === 0);
-          const isRightCol = (rowButtons.length > 1 && btnIdxInRow === rowButtons.length - 1);
-
-          const toCenterX = toPos.x + CARD_W / 2;
-          const fromCardCenterX = fromPos.x + CARD_W / 2;
-          const fromCardBottom = fromPos.y + (fromCard.offsetHeight || CARD_H);
-          const isDirectlyBelow = (toY >= fromCardBottom - 50 && Math.abs(toCenterX - fromCardCenterX) <= CARD_W * 0.85);
-
-          if (bundle.is_back || toY <= fromPos.y) {
-            portDirection = "return";
-            fromX = fromPos.x + CARD_W;
-            fromY = fromPos.y + btnCenterY;
-          } else if (isDirectlyBelow) {
-            portDirection = "down";
-            fromX = fromPos.x + (isLeftCol ? CARD_W * 0.35 : (isRightCol ? CARD_W * 0.65 : CARD_W * 0.5));
-            fromY = fromCardBottom;
-          } else if (toCenterX < fromCardCenterX - 30) {
-            portDirection = "left";
-            fromX = fromPos.x;
-            fromY = fromPos.y + btnCenterY;
-          } else if (toCenterX > fromCardCenterX + 30) {
-            portDirection = "right";
-            fromX = fromPos.x + CARD_W;
-            fromY = fromPos.y + btnCenterY;
-          } else {
-            portDirection = "down";
-            fromX = fromPos.x + offLeft + bW / 2;
-            fromY = fromCardBottom;
-          }
-
-          const escBtnId = (typeof CSS !== "undefined" && typeof CSS.escape === "function")
-            ? CSS.escape(btnEl.id)
-            : String(btnEl.id).replace(/"/g, '\\"');
-          let portEl = fromCard.querySelector(`.card-edge-port[data-btn-id="${escBtnId}"]`);
-          if (!portEl) {
-            portEl = document.createElement("div");
-            portEl.className = `card-edge-port port-${portDirection}`;
-            portEl.dataset.btnId = btnEl.id;
-            portEl.style.color = strokeColor;
-            portEl.style.backgroundColor = strokeColor;
-            if (portDirection === "left" || portDirection === "right" || portDirection === "return") {
-              portEl.style.top = `${btnCenterY}px`;
-            } else if (portDirection === "down") {
-              portEl.style.left = `${fromX - fromPos.x}px`;
-            }
-            fromCard.appendChild(portEl);
-          }
-        }
+        const { strokeColor, markerId } = resolveBundleStyle(bundle, btnEl);
+        const anchor = computeButtonAnchor(fromCard, fromPos, toPos, btnEl, bundle.is_back || toPos.y <= fromPos.y);
+        ensureEdgePort(fromCard, fromPos, btnEl, anchor, strokeColor);
 
         const topPort = toCard.querySelector(".card-top-port");
         if (topPort && !bundle.is_back) {
@@ -221,47 +261,15 @@
           topPort.style.color = strokeColor;
         }
 
-        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-        let d, midX, midY;
         const fromCardBottomY = fromPos.y + (fromCard.offsetHeight || CARD_H);
-
-        if (portDirection === "return" || bundle.is_back || toY <= fromY) {
-          const loop = Math.max(50, Math.min(120, Math.abs(toX - fromX) * 0.4));
-          d = `M ${fromX} ${fromY} C ${fromX + loop} ${fromY}, ${toX - loop} ${toY - 50}, ${toX} ${toY}`;
-          midX = (fromX + toX) / 2 + loop / 2;
-          midY = (fromY + toY) / 2 - 25;
-        } else if (portDirection === "left") {
-          const cdx = Math.min(100, Math.max(35, Math.abs(fromX - toX) * 0.35));
-          const cdy = Math.max(40, (toY - fromY) * 0.4);
-          if (toX >= fromX && toY >= fromCardBottomY - 20) {
-            d = `M ${fromX} ${fromY} C ${fromX - cdx} ${fromY}, ${fromX - cdx} ${fromCardBottomY + 20}, ${toX} ${toY}`;
-          } else {
-            d = `M ${fromX} ${fromY} C ${fromX - cdx} ${fromY}, ${toX} ${toY - cdy}, ${toX} ${toY}`;
-          }
-          midX = (fromX + toX) / 2 - cdx * 0.3;
-          midY = (fromY + toY) / 2;
-        } else if (portDirection === "right") {
-          const cdx = Math.min(100, Math.max(35, Math.abs(toX - fromX) * 0.35));
-          const cdy = Math.max(40, (toY - fromY) * 0.4);
-          if (toX <= fromX && toY >= fromCardBottomY - 20) {
-            d = `M ${fromX} ${fromY} C ${fromX + cdx} ${fromY}, ${fromX + cdx} ${fromCardBottomY + 20}, ${toX} ${toY}`;
-          } else {
-            d = `M ${fromX} ${fromY} C ${fromX + cdx} ${fromY}, ${toX} ${toY - cdy}, ${toX} ${toY}`;
-          }
-          midX = (fromX + toX) / 2 + cdx * 0.3;
-          midY = (fromY + toY) / 2;
-        } else {
-          const dy = Math.max(35, (toY - fromY) * 0.5);
-          d = `M ${fromX} ${fromY} C ${fromX} ${fromY + dy}, ${toX} ${toY - dy}, ${toX} ${toY}`;
-          midX = (fromX + toX) / 2;
-          midY = (fromY + toY) / 2;
-        }
-
-        path.setAttribute("d", d);
+        const geom = computeEdgePathGeometry(
+          anchor.portDirection, bundle.is_back, anchor.fromX, anchor.fromY, toPos.x + CARD_W / 2, toPos.y, fromCardBottomY
+        );
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", geom.d);
         let cls = "flow-edge";
         if (bundle.status === "dead_end") cls += " dead";
         if (bundle.is_back) cls += " back";
-
         path.setAttribute("class", cls);
         path.setAttribute("stroke", strokeColor);
         path.setAttribute("stroke-width", bundle.edges.length > 1 ? "3.6" : "2.6");
@@ -273,44 +281,19 @@
         path.dataset.buttonList = JSON.stringify(bundle.edges.map(e => e.button_text));
         path.dataset.callbackData = firstEdge.callback_data || "";
         path.dataset.callbackList = JSON.stringify(bundle.edges.map(e => e.callback_data || ""));
-
         edgesGroup.appendChild(path);
         renderedEdgePaths.push(path);
 
-        // Edge Floating Label Pill
         if (showLabels && !bundle.is_back) {
-          const pill = document.createElement("div");
-          pill.className = "edge-label-pill";
-          pill.style.left = `${midX}px`;
-          pill.style.top = `${midY}px`;
-          pill.style.borderColor = strokeColor;
-
-          if (bundle.edges.length > 1) {
-            const targetTitle = (rawData.nodes[bundle.to_node_id] ? rawData.nodes[bundle.to_node_id].title : bundle.to_node_id.replace(/^cb:/, ''));
-            pill.innerHTML = `<span style="color:${strokeColor}; font-weight:700;">×${bundle.edges.length} кнопок</span> <code>${escapeHtml(targetTitle)}</code>`;
-          } else {
-            pill.innerHTML = `<span style="color:${strokeColor}">${escapeHtml(firstEdge.button_text)}</span> <code>${escapeHtml(firstEdge.callback_data)}</code>`;
-          }
-
-          pill.addEventListener("mouseenter", () => highlightEdgeBranch(bundle.from_node_id, firstEdge.button_text, firstEdge.callback_data));
-          pill.addEventListener("mouseleave", () => resetEdgeHighlights());
-          pill.addEventListener("click", () => {
-            pulseEdgeBranch(bundle.from_node_id, bundle.to_node_id, firstEdge.button_text, firstEdge.callback_data);
-            focusOnCard(bundle.to_node_id, 700);
-          });
-
-          labelsContainer.appendChild(pill);
+          createEdgeLabelPill(bundle, firstEdge, geom.midX, geom.midY, strokeColor);
         }
       }
     }
 
     function showTempTargetArrow(fromId, btnText, callbackData = null, btnKind = null) {
       removeTempTargetArrow();
-      if (btnKind === "url" || btnKind === "web_app" || btnKind === "other_inline") {
-        return;
-      }
-      const matchingEdges = rawData.edges.filter(e => e.from_node_id === fromId);
-      const edge = matchingEdges.find(e => edgeMatchesButton(e, btnText, callbackData, btnKind));
+      if (btnKind === "url" || btnKind === "web_app" || btnKind === "other_inline") return;
+      const edge = rawData.edges.filter(e => e.from_node_id === fromId).find(e => edgeMatchesButton(e, btnText, callbackData, btnKind));
       if (!edge || !edge.to_node_id) return;
       const fromPos = nodePositions.get(edge.from_node_id);
       const toPos = nodePositions.get(edge.to_node_id);
@@ -318,10 +301,7 @@
 
       const isUtil = UTILITY_TARGETS.has(edge.to_node_id);
       const isRet = isReturnOrCross(edge, fromPos, toPos);
-
-      // Only draw dynamic arrow if the edge is hidden on canvas
-      if (!isUtil && !isRet && !edge.is_back) return;
-      if (isRet && showBackEdges) return; // already visible on canvas
+      if ((!isUtil && !isRet && !edge.is_back) || (isRet && showBackEdges)) return;
 
       const fromCard = nodeElements.get(edge.from_node_id);
       const toCard = nodeElements.get(edge.to_node_id);
@@ -329,56 +309,13 @@
 
       const toX = toPos.x + CARD_W / 2;
       const toY = toPos.y;
-
-      let fromX = fromPos.x + CARD_W / 2;
-      let fromY = fromPos.y + (fromCard.offsetHeight || CARD_H);
       const btnEl = findButtonElForEdge(fromCard, btnText, callbackData);
-      if (btnEl) {
-        let cur = btnEl;
-        let offLeft = 0;
-        let offTop = 0;
-        while (cur && cur !== fromCard) {
-          offLeft += cur.offsetLeft;
-          offTop += cur.offsetTop;
-          cur = cur.offsetParent;
-        }
-        const bH = btnEl.offsetHeight || 34;
-        const btnCenterY = offTop + bH / 2;
-        const rowEl = btnEl.closest(".tg-row");
-        const rowButtons = rowEl ? Array.from(rowEl.querySelectorAll(".tg-btn")) : [btnEl];
-        const btnIdxInRow = rowButtons.indexOf(btnEl);
-        const isLeftCol = (rowButtons.length > 1 && btnIdxInRow === 0);
-        const isRightCol = (rowButtons.length > 1 && btnIdxInRow === rowButtons.length - 1);
-        const toCenterX = toPos.x + CARD_W / 2;
-        const fromCardCenterX = fromPos.x + CARD_W / 2;
-        const fromCardBottom = fromPos.y + (fromCard.offsetHeight || CARD_H);
-        const isDirectlyBelow = (toY >= fromCardBottom - 50 && Math.abs(toCenterX - fromCardCenterX) <= CARD_W * 0.85);
-
-        if (isDirectlyBelow) {
-          fromX = fromPos.x + (isLeftCol ? CARD_W * 0.35 : (isRightCol ? CARD_W * 0.65 : CARD_W * 0.5));
-          fromY = fromCardBottom;
-        } else if (isLeftCol) {
-          fromX = fromPos.x;
-          fromY = fromPos.y + btnCenterY;
-        } else if (isRightCol) {
-          fromX = fromPos.x + CARD_W;
-          fromY = fromPos.y + btnCenterY;
-        } else {
-          fromX = fromPos.x + offLeft + (btnEl.offsetWidth || 140) / 2;
-          fromY = fromCardBottom;
-        }
-      }
+      const { fromX, fromY } = computeButtonAnchor(fromCard, fromPos, toPos, btnEl, false);
+      const d = toY <= fromY
+        ? `M ${fromX} ${fromY} C ${fromX - 80} ${fromY - 50}, ${toX + 80} ${toY + 50}, ${toX} ${toY}`
+        : `M ${fromX} ${fromY} C ${fromX + 40} ${fromY + Math.max(30, (toY - fromY) * 0.5)}, ${toX} ${toY - Math.max(30, (toY - fromY) * 0.5)}, ${toX} ${toY}`;
 
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      let d;
-      if (toY <= fromY) {
-        const loop = 80;
-        d = `M ${fromX} ${fromY} C ${fromX - loop} ${fromY - 50}, ${toX + loop} ${toY + 50}, ${toX} ${toY}`;
-      } else {
-        const dy = Math.max(30, (toY - fromY) * 0.5);
-        d = `M ${fromX} ${fromY} C ${fromX + 40} ${fromY + dy}, ${toX} ${toY - dy}, ${toX} ${toY}`;
-      }
-
       path.setAttribute("d", d);
       path.setAttribute("class", "flow-edge back highlighted edge-pulse");
       path.setAttribute("stroke", isUtil ? "#ef4444" : "#94a3b8");
@@ -414,8 +351,7 @@
 
     function highlightEdgeBranch(fromId, btnText, callbackData = null, btnKind = null) {
       for (const p of renderedEdgePaths) {
-        const match = (p.dataset.from === fromId) && pathMatchesButton(p, btnText, callbackData, btnKind);
-        if (match) {
+        if (p.dataset.from === fromId && pathMatchesButton(p, btnText, callbackData, btnKind)) {
           p.classList.add("highlighted");
           const targetCard = nodeElements.get(p.dataset.to);
           if (targetCard) targetCard.classList.add("highlighted");
@@ -426,9 +362,7 @@
     }
 
     function resetEdgeHighlights() {
-      for (const p of renderedEdgePaths) {
-        p.classList.remove("highlighted", "dimmed");
-      }
+      for (const p of renderedEdgePaths) p.classList.remove("highlighted", "dimmed");
       document.querySelectorAll(".tg-card.highlighted").forEach(c => c.classList.remove("highlighted"));
     }
 

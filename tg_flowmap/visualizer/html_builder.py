@@ -12,6 +12,7 @@ _SCRIPT_TEMPLATES = (
     "viewer_format.js",
     "viewer_core.js",
     "viewer_layout.js",
+    "viewer_layout_decks.js",
     "viewer_cards.js",
     "viewer_edges.js",
     "viewer_controls.js",

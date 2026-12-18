@@ -85,6 +85,43 @@ def format_button_style(b: dict) -> str:
     return ",".join(parts)
 
 
+def _resolve_tree_roots(screens: list[dict], routes: list[dict] | None) -> list[dict]:
+    root_sids = [r["screen_id"] for r in routes if r.get("parent_route") is None] if routes is not None else []
+    if not root_sids:
+        return [s for s in screens if s["depth_min"] == 0]
+    screens_by_id = {s["screen_id"]: s for s in screens}
+    return [screens_by_id[sid] for sid in dict.fromkeys(root_sids) if sid in screens_by_id]
+
+
+def _append_subtree_lines(
+    root_id: str,
+    children: dict[str, list[dict]],
+    expanded: set[str],
+    lines: list[str],
+) -> None:
+    if root_id in expanded:
+        return
+    expanded.add(root_id)
+    pending: list[tuple[dict, str, bool]] = []
+
+    def _push(screen_id: str, prefix: str) -> None:
+        kids = children.get(screen_id, [])
+        for index in range(len(kids) - 1, -1, -1):
+            pending.append((kids[index], prefix, index == len(kids) - 1))
+
+    _push(root_id, "")
+    while pending:
+        transition, prefix, last = pending.pop()
+        target = transition["to_screen"]
+        connector = "└── " if last else "├── "
+        repeat = f" (повтор) → {target}" if target in expanded else ""
+        result = transition["result_type"] or ""
+        lines.append(f"{prefix}{connector}{transition['action']}{repeat}  [{result}]")
+        if target not in expanded:
+            expanded.add(target)
+            _push(target, prefix + ("    " if last else "│   "))
+
+
 def render_tree(screens: list[dict], transitions: list[dict], routes: list[dict] | None = None) -> str:
     """Renders each reachable screen's outgoing transitions once."""
     if not screens:
@@ -94,41 +131,14 @@ def render_tree(screens: list[dict], transitions: list[dict], routes: list[dict]
         if t["from_screen"] and t["to_screen"]:
             children[t["from_screen"]].append(t)
 
-    root_sids = [r["screen_id"] for r in routes if r.get("parent_route") is None] if routes is not None else []
-    if root_sids:
-        screens_by_id = {s["screen_id"]: s for s in screens}
-        roots = [screens_by_id[sid] for sid in dict.fromkeys(root_sids) if sid in screens_by_id]
-    else:
-        roots = [s for s in screens if s["depth_min"] == 0]
-
     lines: list[str] = []
     expanded: set[str] = set()
-    pending: list[tuple[dict, str, bool]] = []
-
-    def push_children(screen_id: str, prefix: str) -> None:
-        kids = children.get(screen_id, [])
-        for index in range(len(kids) - 1, -1, -1):
-            pending.append((kids[index], prefix, index == len(kids) - 1))
-
-    for r_i, root in enumerate(roots):
+    for r_i, root in enumerate(_resolve_tree_roots(screens, routes)):
         if r_i > 0:
             lines.append("")
         root_id = root["screen_id"]
         lines.append(f"Root {r_i + 1}: {root_id} (/start)")
-        if root_id in expanded:
-            continue
-        expanded.add(root_id)
-        push_children(root_id, "")
-        while pending:
-            transition, prefix, last = pending.pop()
-            target = transition["to_screen"]
-            connector = "└── " if last else "├── "
-            repeat = f" (повтор) → {target}" if target in expanded else ""
-            result = transition["result_type"] or ""
-            lines.append(f"{prefix}{connector}{transition['action']}{repeat}  [{result}]")
-            if target not in expanded:
-                expanded.add(target)
-                push_children(target, prefix + ("    " if last else "│   "))
+        _append_subtree_lines(root_id, children, expanded, lines)
 
     isolated = [s for s in screens if s["screen_id"] not in expanded]
     if isolated:
@@ -204,15 +214,11 @@ def _format_summary_section(
     return lines
 
 
-def _format_screen_section(
+def _format_screen_header(
     screen: dict,
     text: str,
     route: dict | None,
-    buttons: list[dict],
-    transitions: list[dict],
     premium_emojis: set[str],
-    msg_rows: list[dict],
-    medias: list[dict],
     price_re: Any,
 ) -> list[str]:
     sid = screen["screen_id"]
@@ -227,8 +233,8 @@ def _format_screen_section(
         f"**Полный путь:** {path_str}{stale_note}",
     ]
     prices = find_prices(text, price_re)
-    is_product = bool(prices) and any(w in text.lower() for w in PRICE_WORDS_HINT)
     if prices:
+        is_product = any(w in text.lower() for w in PRICE_WORDS_HINT)
         lines.append(f"**Цена:** {', '.join(prices[:10])}" + ("  _(похоже на карточку товара)_" if is_product else ""))
     if screen["requires_input"]:
         lines.append("**requires_input:** бот запросил ввод текста")
@@ -240,100 +246,106 @@ def _format_screen_section(
     else:
         text_header = "**Текст сообщения (последняя версия, без изменений):**"
         text_body = text or "(пусто)"
-    lines.extend([
-        "",
-        text_header,
-        "",
-        *_md_fenced_block(text_body),
-    ])
-    if buttons:
-        lines.extend([
-            "",
-            "**Кнопки:**",
-            "",
-            "| ряд | поз | метка | тип | callback (hex) | стиль | статус |",
-            "|---|---|---|---|---|---|---|",
-        ])
-        for b in sorted(buttons, key=lambda x: (x["row"], x["col"])):
-            safe_reason = (
-                str(b["blocked_reason"]).replace("|", "\\|").replace("\n", " ")
-                if b["blocked_reason"]
-                else ""
-            )
-            status = "OK" if not b["blocked_reason"] else f"BLOCKED: {safe_reason}"
-            hexv = (b["callback_hex"] or "")[:24]
-            safe_label = str(b["label"] or "").replace("|", "\\|").replace("\n", " ")
-            lines.append(
-                f"| {b['row']} | {b['col']} | {safe_label} | {b['button_type']} "
-                f"| `{hexv}` | {format_button_style(b) or '—'} | {status} |"
-            )
-    if transitions:
-        lines.append("")
-        lines.append(
-            "**Переходы:** "
-            + "; ".join(
-                f"`{t['action']}` → {t['to_screen'] or '(без экрана)'} ({t['action_type']}/{t['result_type']})"
-                for t in transitions
-            )
-        )
-    if len(msg_rows) > 1:
-        has_msg_ids = any(r.get("message_id") is not None for r in msg_rows)
-        if has_msg_ids:
-            grouped: dict[tuple[Any, Any], list[dict]] = defaultdict(list)
-            group_order: list[tuple[Any, Any]] = []
-            for r in msg_rows:
-                key = (r.get("chat_id"), r.get("message_id"))
-                if key not in grouped:
-                    group_order.append(key)
-                grouped[key].append(r)
-            edited_group = next(
-                (grouped[k] for k in reversed(group_order) if len(grouped[k]) >= 2),
-                None,
-            )
-            if edited_group is not None:
-                lines.append("")
-                lines.append(
-                    f"**Версии сообщения** ({len(edited_group)}): "
-                    + ", ".join(f"v{r['version']} ({r['event_type']})" for r in edited_group)
-                )
-                diff_body = (
-                    "- " + (edited_group[-2]["raw_text"] or "").replace("\n", "\n- ")
-                    + "\n+ " + (edited_group[-1]["raw_text"] or "").replace("\n", "\n+ ")
-                )
-                lines.extend([
-                    "",
-                    "До/после последнего изменения:",
-                    "",
-                    *_md_fenced_block(diff_body, "diff"),
-                ])
-            else:
-                lines.append("")
-                lines.append(f"**Наблюдений экрана (разные сообщения):** {len(msg_rows)}")
-        else:
-            lines.append("")
-            lines.append(
-                f"**Версии сообщения** ({len(msg_rows)}): "
-                + ", ".join(f"v{r['version']} ({r['event_type']})" for r in msg_rows)
-            )
-            diff_body = (
-                "- " + (msg_rows[-2]["raw_text"] or "").replace("\n", "\n- ")
-                + "\n+ " + (msg_rows[-1]["raw_text"] or "").replace("\n", "\n+ ")
-            )
-            lines.extend([
-                "",
-                "До/после последнего изменения:",
-                "",
-                *_md_fenced_block(diff_body, "diff"),
-            ])
-    if medias:
-        lines.append("")
-        media_items = [
-            f"[{m['kind']}](media/{Path(m['file_path']).name})" if m["file_path"] else f"[{m['kind']}](не скачано)"
-            for m in medias
-        ]
-        lines.append("**Медиа:** " + "; ".join(media_items))
-    lines.append("")
+    lines.extend(["", text_header, "", *_md_fenced_block(text_body)])
     return lines
+
+
+def _format_screen_buttons(buttons: list[dict]) -> list[str]:
+    if not buttons:
+        return []
+    lines = [
+        "",
+        "**Кнопки:**",
+        "",
+        "| ряд | поз | метка | тип | callback (hex) | стиль | статус |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for b in sorted(buttons, key=lambda x: (x["row"], x["col"])):
+        safe_reason = str(b["blocked_reason"]).replace("|", "\\|").replace("\n", " ") if b["blocked_reason"] else ""
+        status = "OK" if not b["blocked_reason"] else f"BLOCKED: {safe_reason}"
+        hexv = (b["callback_hex"] or "")[:24]
+        safe_label = str(b["label"] or "").replace("|", "\\|").replace("\n", " ")
+        lines.append(
+            f"| {b['row']} | {b['col']} | {safe_label} | {b['button_type']} "
+            f"| `{hexv}` | {format_button_style(b) or '—'} | {status} |"
+        )
+    return lines
+
+
+def _format_version_diff(rows: list[dict]) -> list[str]:
+    diff_body = (
+        "- " + (rows[-2]["raw_text"] or "").replace("\n", "\n- ")
+        + "\n+ " + (rows[-1]["raw_text"] or "").replace("\n", "\n+ ")
+    )
+    return [
+        "",
+        f"**Версии сообщения** ({len(rows)}): " + ", ".join(f"v{r['version']} ({r['event_type']})" for r in rows),
+        "",
+        "До/после последнего изменения:",
+        "",
+        *_md_fenced_block(diff_body, "diff"),
+    ]
+
+
+def _format_message_versions(msg_rows: list[dict]) -> list[str]:
+    if len(msg_rows) <= 1:
+        return []
+    if not any(r.get("message_id") is not None for r in msg_rows):
+        return _format_version_diff(msg_rows)
+    grouped: dict[tuple[Any, Any], list[dict]] = defaultdict(list)
+    group_order: list[tuple[Any, Any]] = []
+    for r in msg_rows:
+        key = (r.get("chat_id"), r.get("message_id"))
+        if key not in grouped:
+            group_order.append(key)
+        grouped[key].append(r)
+    edited_group = next((grouped[k] for k in reversed(group_order) if len(grouped[k]) >= 2), None)
+    if edited_group is not None:
+        return _format_version_diff(edited_group)
+    return ["", f"**Наблюдений экрана (разные сообщения):** {len(msg_rows)}"]
+
+
+def _format_screen_transitions(transitions: list[dict]) -> list[str]:
+    if not transitions:
+        return []
+    return [
+        "",
+        "**Переходы:** " + "; ".join(
+            f"`{t['action']}` → {t['to_screen'] or '(без экрана)'} ({t['action_type']}/{t['result_type']})"
+            for t in transitions
+        ),
+    ]
+
+
+def _format_screen_media(medias: list[dict]) -> list[str]:
+    if not medias:
+        return []
+    media_items = [
+        f"[{m['kind']}](media/{Path(m['file_path']).name})" if m["file_path"] else f"[{m['kind']}](не скачано)"
+        for m in medias
+    ]
+    return ["", "**Медиа:** " + "; ".join(media_items)]
+
+
+def _format_screen_section(
+    screen: dict,
+    text: str,
+    route: dict | None,
+    buttons: list[dict],
+    transitions: list[dict],
+    premium_emojis: set[str],
+    msg_rows: list[dict],
+    medias: list[dict],
+    price_re: Any,
+) -> list[str]:
+    return [
+        *_format_screen_header(screen, text, route, premium_emojis, price_re),
+        *_format_screen_buttons(buttons),
+        *_format_screen_transitions(transitions),
+        *_format_message_versions(msg_rows),
+        *_format_screen_media(medias),
+        "",
+    ]
 
 
 def crawl_coverage_notice(meta: dict | None) -> str:
