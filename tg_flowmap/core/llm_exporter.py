@@ -56,40 +56,30 @@ def _extract_screen_name(s: Any) -> str:
     return _sanitize_inline_text(raw_name) or "screen"
 
 
-def _extract_screen_buttons(s: Any) -> list:
-    if isinstance(s, dict):
-        btns = s.get("buttons")
-        if btns and isinstance(btns, (list, tuple)):
-            return list(btns)
-        kb = s.get("keyboard")
-        if isinstance(kb, dict):
-            rows = kb.get("rows")
-            if not isinstance(rows, (list, tuple)):
-                return []
-            res: list[Any] = []
-            for r in rows:
-                if isinstance(r, (list, tuple)):
-                    res.extend(r)
-            return res
+def _flatten_rows(rows: Any) -> list:
+    if not isinstance(rows, (list, tuple)):
         return []
+    res: list[Any] = []
+    for row in rows:
+        if isinstance(row, (list, tuple)):
+            res.extend(row)
+    return res
 
-    btns = getattr(s, "buttons", None)
+
+def _extract_screen_buttons(s: Any) -> list:
+    is_dict = isinstance(s, dict)
+    btns = s.get("buttons") if is_dict else getattr(s, "buttons", None)
     if btns and isinstance(btns, (list, tuple)):
         return list(btns)
-    kb = getattr(s, "keyboard", None)
+    kb = s.get("keyboard") if is_dict else getattr(s, "keyboard", None)
     if kb is None:
         return []
+    if isinstance(kb, dict):
+        return _flatten_rows(kb.get("rows"))
     all_buttons = getattr(kb, "all_buttons", None)
     if callable(all_buttons):
         return list(all_buttons())
-    rows = getattr(kb, "rows", None)
-    if isinstance(rows, (list, tuple)):
-        res = []
-        for r in rows:
-            if isinstance(r, (list, tuple)):
-                res.extend(r)
-        return res
-    return []
+    return _flatten_rows(getattr(kb, "rows", None))
 
 
 def generate_llm_benchmark_prompt(
