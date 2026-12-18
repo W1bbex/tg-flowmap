@@ -275,6 +275,7 @@ class AstParser:
         kb_ref: Optional[str],
         source_file: Path,
         inline_kb: Optional[Keyboard],
+        is_toast_only: bool = False,
     ) -> None:
         if text_template:
             for match in re.finditer(r'<tg-emoji[^>]*emoji-id=[\'"](\d+)[\'"]', text_template):
@@ -289,7 +290,7 @@ class AstParser:
             node.node_type = "command"
         elif node.keyboard and node.keyboard.rows:
             node.node_type = "message"
-        elif getattr(self.dispatch_parser, "last_is_toast_only", False) or (
+        elif is_toast_only or (
             not text_template and any(k in node_id.lower() for k in ("cancel", "retry", "noop", "close"))
         ):
             node.node_type = "popup"
@@ -314,6 +315,7 @@ class AstParser:
         has_partial_filter: bool = False,
         state_scope: Optional[str] = None,
         handler_id: Optional[str] = None,
+        is_toast_only: bool = False,
     ) -> None:
         node = MessageNode(
             id=node_id, title=title, text_template=text_template, source_file=str(source_file),
@@ -322,7 +324,10 @@ class AstParser:
             callback_aliases=callback_aliases if callback_aliases is not None else [],
             routes=routes, has_partial_filter=has_partial_filter, state_scope=state_scope, handler_id=handler_id,
         )
-        self._classify_node(node, node_id, trigger_type, text_template, kb_ref, source_file, inline_kb)
+        self._classify_node(
+            node, node_id, trigger_type, text_template, kb_ref, source_file, inline_kb,
+            is_toast_only=is_toast_only,
+        )
 
         if node_id not in self.state.nodes:
             self.state.nodes[node_id] = node

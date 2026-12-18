@@ -22,7 +22,7 @@ from tg_flowmap.sast.decorator_filters import (
     extract_callback_decorator_specs_ast,
     extract_command_decorator_patterns_ast,
 )
-from tg_flowmap.sast.dispatch_parser import DispatchParser
+from tg_flowmap.sast.dispatch_parser import DispatchParser, DispatchResult
 from tg_flowmap.sast.parse_state import (
     AstParseState,
     get_callback_fields_for_file,
@@ -268,18 +268,8 @@ class RouteExtractor:
         return ""
 
     def _emit_message_spec(
-        self,
-        *,
-        cmd_spec: Any,
-        func_name: str,
-        text_template: str,
-        kb_ref: Optional[str],
-        inline_kb: Any,
-        source_file: Path,
-        lineno: int,
-        in_debug_guard: bool,
-        state_scope: Optional[str] = None,
-        handler_id: Optional[str] = None,
+        self, *, cmd_spec: Any, func_name: str, dispatch: DispatchResult, source_file: Path,
+        lineno: int, in_debug_guard: bool, state_scope: Optional[str] = None, handler_id: Optional[str] = None,
     ) -> bool:
         pat, msg_kind, route_obj = cmd_spec.pattern, cmd_spec.kind, cmd_spec.route
         has_partial = bool(getattr(cmd_spec, "has_unknown_alternative", False))
@@ -300,10 +290,11 @@ class RouteExtractor:
         else:
             node_id, title, trigger_type, trigger_pattern, aliases, fallback_title = f"txt:{pat}", pat, "text", pat, [pat], f"Handler {func_name}"
         self._add_node(
-            node_id=node_id, title=title, text_template=text_template or fallback_title,
+            node_id=node_id, title=title, text_template=dispatch.text or fallback_title,
             source_file=source_file, lineno=lineno, trigger_type=trigger_type, trigger_pattern=trigger_pattern,
-            kb_ref=kb_ref, inline_kb=inline_kb, aliases=aliases, routes=[route_obj],
+            kb_ref=dispatch.kb_ref, inline_kb=dispatch.inline_kb, aliases=aliases, routes=[route_obj],
             has_partial_filter=has_partial, state_scope=state_scope, handler_id=handler_id,
+            is_toast_only=dispatch.is_toast_only,
         )
         return True
 
@@ -337,25 +328,17 @@ class RouteExtractor:
         return False
 
     def _emit_callback_specs(
-        self,
-        *,
-        specs: list[Any],
-        func_name: str,
-        text_template: str,
-        kb_ref: Optional[str],
-        inline_kb: Any,
-        source_file: Path,
-        lineno: int,
-        state_scope: Optional[str] = None,
-        handler_id: Optional[str] = None,
+        self, *, specs: list[Any], func_name: str, dispatch: DispatchResult,
+        source_file: Path, lineno: int, state_scope: Optional[str] = None, handler_id: Optional[str] = None,
     ) -> None:
         for spec in specs:
             self._add_node(
-                node_id=f"cb:{spec.pattern}", title=spec.pattern, text_template=text_template or f"Handler {func_name}",
+                node_id=f"cb:{spec.pattern}", title=spec.pattern, text_template=dispatch.text or f"Handler {func_name}",
                 source_file=source_file, lineno=lineno, trigger_type="callback", trigger_pattern=spec.pattern,
-                kb_ref=kb_ref, inline_kb=inline_kb, callback_aliases=list(spec.extra_aliases),
+                kb_ref=dispatch.kb_ref, inline_kb=dispatch.inline_kb, callback_aliases=list(spec.extra_aliases),
                 routes=[spec.route, *(legacy_pattern("callback", alias) for alias in spec.extra_aliases)],
                 has_partial_filter=spec.has_unknown_alternative, state_scope=state_scope, handler_id=handler_id,
+                is_toast_only=dispatch.is_toast_only,
             )
 
     def inspect_decorated_handler(
@@ -381,34 +364,32 @@ class RouteExtractor:
                 )
                 if not specs:
                     continue
-                text_template, kb_ref, inline_kb = self.dispatch_parser.find_message_dispatch(func_node.body, filepath)
+                dispatch = self.dispatch_parser.find_message_dispatch(func_node.body, filepath)
                 self._emit_callback_specs(
-                    specs=specs, func_name=func_node.name, text_template=text_template, kb_ref=kb_ref,
-                    inline_kb=inline_kb, source_file=filepath, lineno=func_node.lineno,
-                    state_scope=state_scope, handler_id=handler_id,
+                    specs=specs, func_name=func_node.name, dispatch=dispatch,
+                    source_file=filepath, lineno=func_node.lineno, state_scope=state_scope, handler_id=handler_id,
                 )
             elif dec_kind == "message":
                 cmd_specs = extract_command_decorator_patterns_ast(dec, func_node.name, active_constants)
                 if not cmd_specs:
                     continue
-                text_template, kb_ref, inline_kb = self.dispatch_parser.find_message_dispatch(func_node.body, filepath)
+                dispatch = self.dispatch_parser.find_message_dispatch(func_node.body, filepath)
                 for cmd_spec in cmd_specs:
                     self._emit_message_spec(
-                        cmd_spec=cmd_spec, func_name=func_node.name, text_template=text_template, kb_ref=kb_ref,
-                        inline_kb=inline_kb, source_file=filepath, lineno=func_node.lineno,
-                        in_debug_guard=in_debug_guard, state_scope=state_scope, handler_id=handler_id,
+                        cmd_spec=cmd_spec, func_name=func_node.name, dispatch=dispatch,
+                        source_file=filepath, lineno=func_node.lineno, in_debug_guard=in_debug_guard,
+                        state_scope=state_scope, handler_id=handler_id,
                     )
 
     def _resolve_handler_dispatch(
         self, handler_expr: ast.AST, filepath: Path, default_name: str, owner_class: Optional[str] = None
-    ) -> tuple[str, Path, int, str, Optional[str], Any, bool]:
+    ) -> tuple[str, Path, int, DispatchResult, bool]:
         resolved = resolve_handler_function(self.state, handler_expr, filepath, owner_class=owner_class)
         if resolved is not None:
             fn_node, fn_path = resolved
-            text_template, kb_ref, inline_kb = self.dispatch_parser.find_message_dispatch(fn_node.body, fn_path)
-            return fn_node.name, fn_path, fn_node.lineno, text_template, kb_ref, inline_kb, True
+            return fn_node.name, fn_path, fn_node.lineno, self.dispatch_parser.find_message_dispatch(fn_node.body, fn_path), True
         fallback_name = getattr(handler_expr, "id", None) or getattr(handler_expr, "attr", None) or default_name
-        return str(fallback_name), filepath, getattr(handler_expr, "lineno", 0), "", None, None, False
+        return str(fallback_name), filepath, getattr(handler_expr, "lineno", 0), DispatchResult(), False
 
     def _inspect_programmatic_call(
         self, node: ast.Call, filepath: Path, scope_bindings: dict[str, ast.AST],
@@ -455,7 +436,7 @@ class RouteExtractor:
         if handler_expr is None:
             return False
 
-        fn_name, src_path, src_line, text_template, kb_ref, inline_kb, _ = self._resolve_handler_dispatch(
+        fn_name, src_path, src_line, dispatch, _ = self._resolve_handler_dispatch(
             handler_expr, filepath, "handler", owner_class=owner_class
         )
         lineno = src_line or getattr(node, "lineno", 0)
@@ -470,8 +451,7 @@ class RouteExtractor:
                 allow_fallback=False,
             )
             self._emit_callback_specs(
-                specs=specs, func_name=fn_name, text_template=text_template, kb_ref=kb_ref,
-                inline_kb=inline_kb, source_file=src_path, lineno=lineno,
+                specs=specs, func_name=fn_name, dispatch=dispatch, source_file=src_path, lineno=lineno,
             )
             return bool(specs)
 
@@ -481,8 +461,8 @@ class RouteExtractor:
         emitted = False
         for cmd_spec in cmd_specs:
             if self._emit_message_spec(
-                cmd_spec=cmd_spec, func_name=fn_name, text_template=text_template, kb_ref=kb_ref,
-                inline_kb=inline_kb, source_file=src_path, lineno=lineno, in_debug_guard=in_debug_guard,
+                cmd_spec=cmd_spec, func_name=fn_name, dispatch=dispatch,
+                source_file=src_path, lineno=lineno, in_debug_guard=in_debug_guard,
             ):
                 emitted = True
         return emitted

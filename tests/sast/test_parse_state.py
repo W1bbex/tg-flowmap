@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import ast
 from dataclasses import fields
 from pathlib import Path
 
 import pytest
 
 from tg_flowmap.sast import keyboard_parser
+from tg_flowmap.sast.dispatch_parser import DispatchResult
 from tg_flowmap.sast.keyboard_store import KeyboardStore
 from tg_flowmap.sast.parse_state import AstParseState
 from tg_flowmap.sast.parser import AstParser
@@ -179,3 +181,45 @@ VALUE = 1
     file_a.write_text("VALUE = 2\n", encoding="utf-8")
     parser.parse_file(file_a, reset=True)
     assert parser.keyboard_parser._keyboard_fn_defs == {}
+
+
+def test_dispatch_result_toast_classification_does_not_leak_between_handlers(tmp_path: Path):
+    bot_file = tmp_path / "bot.py"
+    bot_file.write_text(
+        """
+from aiogram import F, Router
+
+router = Router()
+
+@router.callback_query(F.data == "notify")
+async def on_notify(call):
+    await call.answer("Saved!", show_alert=True)
+
+@router.callback_query(F.data == "silent_work")
+async def on_silent_work(call):
+    await do_background_work(call.from_user.id)
+
+@router.callback_query(F.data == "screen")
+async def on_screen(call):
+    await call.message.answer("Screen body")
+""",
+        encoding="utf-8",
+    )
+
+    parser = AstParser()
+    parser.parse_file(bot_file)
+
+    assert not hasattr(parser.dispatch_parser, "last_is_toast_only")
+    assert parser.nodes["cb:notify"].node_type == "popup"
+    assert parser.nodes["cb:notify"].is_alert is True
+    assert parser.nodes["cb:silent_work"].node_type == "callback"
+    assert parser.nodes["cb:silent_work"].is_alert is False
+    assert parser.nodes["cb:screen"].node_type == "callback"
+    assert parser.nodes["cb:screen"].is_alert is False
+
+    tree = ast.parse(bot_file.read_text(encoding="utf-8"), filename=str(bot_file))
+    notify_fn = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "on_notify")
+    result = parser.dispatch_parser.find_message_dispatch(notify_fn.body, bot_file)
+    assert isinstance(result, DispatchResult)
+    assert result.is_toast_only is True
+    assert result.text == "Saved!"

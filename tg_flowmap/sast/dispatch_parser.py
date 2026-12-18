@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -86,6 +87,16 @@ def _body_has_dispatch_call(body: list[ast.stmt]) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class DispatchResult:
+    """Extracted primary response payload and toast classification for a handler body."""
+
+    text: str = ""
+    kb_ref: Optional[str] = None
+    inline_kb: Optional[Keyboard] = None
+    is_toast_only: bool = False
+
+
 class DispatchParser:
     """Извлекает основной текст ответа, уведомления и клавиатуры из тела обработчика."""
 
@@ -93,7 +104,6 @@ class DispatchParser:
         self._state = state
         self.keyboard_parser = keyboard_parser
         self._keyboards = keyboards
-        self.last_is_toast_only: bool = False
         self._resolver = MarkupResolver(state, keyboard_parser, keyboards)
 
     @property
@@ -240,7 +250,7 @@ class DispatchParser:
         filepath: Path,
         state: DispatchBodyState,
         active_constants: dict[str, Any],
-    ) -> Optional[tuple[str, Optional[str], Optional[Keyboard]]]:
+    ) -> Optional[DispatchResult]:
         first_text = next((t for t, _, _, _, _ in dispatches if t), "")
         for h_call in helper_calls:
             resolved_fn = resolve_handler_function(self.state, h_call.func, filepath)
@@ -255,10 +265,10 @@ class DispatchParser:
                     h_call, getattr(h_call.func, "id", ""), None, filepath, state, active_constants
                 )
             if outer_kb_name is not None or outer_inline_kb is not None:
-                return outer_text or first_text, outer_kb_name, outer_inline_kb
-            sub_text, sub_kb_ref, sub_inline_kb = self.find_message_dispatch(fn_node.body, fn_path, _depth=1)
-            if sub_kb_ref is not None or sub_inline_kb is not None:
-                return sub_text or outer_text or first_text, sub_kb_ref, sub_inline_kb
+                return DispatchResult(outer_text or first_text, outer_kb_name, outer_inline_kb)
+            sub = self.find_message_dispatch(fn_node.body, fn_path, _depth=1)
+            if sub.kb_ref is not None or sub.inline_kb is not None:
+                return DispatchResult(sub.text or outer_text or first_text, sub.kb_ref, sub.inline_kb)
         return None
 
     def find_message_dispatch(
@@ -267,10 +277,8 @@ class DispatchParser:
         filepath: Path,
         *,
         _depth: int = 0,
-    ) -> tuple[str, Optional[str], Optional[Keyboard]]:
-        """Извлекает основной текст ответа, ссылку на клавиатуру и inline-клавиатуру из тела обработчика."""
-        if _depth == 0:
-            self.last_is_toast_only = False
+    ) -> DispatchResult:
+        """Извлекает основной текст ответа, ссылку на клавиатуру, inline-клавиатуру и признак toast-only."""
         self.state.current_filepath = filepath
         active_constants = get_constants_for_file(self.state, filepath)
         state = collect_dispatch_body_state(self.keyboard_parser, body, active_constants)
@@ -280,14 +288,13 @@ class DispatchParser:
 
         picked = self._pick_kb_branch(dispatches, filepath)
         if picked is not None:
-            return picked
+            return DispatchResult(picked[0], picked[1], picked[2])
         if _depth == 0 and helper_calls:
             helper_res = self._resolve_helper_dispatch(helper_calls, body, dispatches, filepath, state, active_constants)
             if helper_res is not None:
                 return helper_res
         for call_text, _kb_name, _inline_kb, _is_markup_only, _lineno in dispatches:
             if call_text:
-                return call_text, None, None
-        if _depth == 0:
-            self.last_is_toast_only = bool(fallback_toast is not None and not dispatches)
-        return (fallback_toast or ""), None, None
+                return DispatchResult(call_text, None, None)
+        is_toast_only = bool(_depth == 0 and fallback_toast is not None and not dispatches)
+        return DispatchResult(fallback_toast or "", None, None, is_toast_only=is_toast_only)

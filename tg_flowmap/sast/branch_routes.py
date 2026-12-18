@@ -345,18 +345,19 @@ def inspect_match_route(
         route_pairs = _extract_match_case_pairs(case, active_constants)
         if not route_pairs:
             continue
-        text_template, kb_ref, inline_kb = dispatch_parser.find_message_dispatch(case.body, filepath)
+        dispatch = dispatch_parser.find_message_dispatch(case.body, filepath)
         for route_val, _is_lit in route_pairs:
             spec = _build_match_node_spec(kind, route_val, subject_norm, guards)
             if spec is None:
                 continue
             node_id, title, trigger_type, trigger_pattern, aliases, effective_routes = spec
             add_node_fn(
-                node_id=node_id, title=title, text_template=text_template or f"Экран {route_val}",
+                node_id=node_id, title=title, text_template=dispatch.text or f"Экран {route_val}",
                 source_file=filepath, lineno=getattr(case.pattern, "lineno", 0),
                 trigger_type=trigger_type, trigger_pattern=trigger_pattern,
-                kb_ref=kb_ref, inline_kb=inline_kb, aliases=aliases,
+                kb_ref=dispatch.kb_ref, inline_kb=dispatch.inline_kb, aliases=aliases,
                 routes=effective_routes, state_scope=state_scope, handler_id=handler_id,
+                is_toast_only=dispatch.is_toast_only,
             )
 
 
@@ -396,7 +397,7 @@ def inspect_if_route(
     if not routes:
         return
 
-    text_template, kb_ref, inline_kb = dispatch_parser.find_message_dispatch(if_node.body, filepath)
+    dispatch = dispatch_parser.find_message_dispatch(if_node.body, filepath)
     primary = next(
         (r for r in routes if r.kind == "command"),
         next((r for r in routes if r.value in {"start", "menu", "exit", "quit"}), routes[0]),
@@ -410,9 +411,10 @@ def inspect_if_route(
     title = f"{canonical_key} ({', '.join(display_aliases[:2])})" if display_aliases else canonical_key
 
     add_node_fn(
-        node_id=node_id, title=title, text_template=text_template or f"Экран {canonical_key}",
+        node_id=node_id, title=title, text_template=dispatch.text or f"Экран {canonical_key}",
         source_file=filepath, lineno=if_node.lineno, trigger_type=trigger_type,
-        trigger_pattern=canonical_key, kb_ref=kb_ref, inline_kb=inline_kb, aliases=aliases,
+        trigger_pattern=canonical_key, kb_ref=dispatch.kb_ref, inline_kb=dispatch.inline_kb, aliases=aliases,
         callback_aliases=[r.label for r in routes if r.kind == "callback" and r != primary],
         routes=routes, has_partial_filter=has_unknown_flags, state_scope=state_scope, handler_id=handler_id,
+        is_toast_only=dispatch.is_toast_only,
     )

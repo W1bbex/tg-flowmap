@@ -13,6 +13,7 @@ from tg_flowmap.sast.branch_routes import (
     unwrap_regex_pattern_and_flags,
 )
 from tg_flowmap.sast.decorator_filters import iter_eval_strings
+from tg_flowmap.sast.dispatch_parser import DispatchResult
 from tg_flowmap.sast.parse_state import AstParseState, get_constants_for_file
 
 PTB_NON_NAV_HANDLERS = {
@@ -81,7 +82,7 @@ class PtbRouteParser:
     def __init__(
         self,
         state: AstParseState,
-        resolve_dispatch_fn: Callable[..., tuple[str, Path, int, str, Optional[str], Any, bool]],
+        resolve_dispatch_fn: Callable[..., tuple[str, Path, int, DispatchResult, bool]],
         add_node_fn: Callable[..., None],
     ) -> None:
         self.state = state
@@ -126,9 +127,7 @@ class PtbRouteParser:
         clean: str,
         src_path: Path,
         lineno: int,
-        text_template: str,
-        kb_ref: Optional[str],
-        inline_kb: Any,
+        dispatch: DispatchResult,
         in_debug_guard: bool,
         is_conditional: bool,
     ) -> None:
@@ -138,21 +137,21 @@ class PtbRouteParser:
                 return
             self._add_node(
                 node_id=f"cmd:/{clean}", title=f"/{clean}",
-                text_template=text_template or f"Command /{clean}",
+                text_template=dispatch.text or f"Command /{clean}",
                 source_file=src_path, lineno=lineno, trigger_type="command",
-                trigger_pattern=f"/{clean}", kb_ref=kb_ref, inline_kb=inline_kb,
+                trigger_pattern=f"/{clean}", kb_ref=dispatch.kb_ref, inline_kb=dispatch.inline_kb,
                 aliases=[], routes=[RoutePattern("command", f"/{clean}")],
-                has_partial_filter=is_conditional,
+                has_partial_filter=is_conditional, is_toast_only=dispatch.is_toast_only,
             )
             return
         trig = f"{prefix}{clean}"
         self._add_node(
             node_id=f"txt:{trig}", title=trig,
-            text_template=text_template or f"Command {trig}",
+            text_template=dispatch.text or f"Command {trig}",
             source_file=src_path, lineno=lineno, trigger_type="text",
-            trigger_pattern=trig, kb_ref=kb_ref, inline_kb=inline_kb,
+            trigger_pattern=trig, kb_ref=dispatch.kb_ref, inline_kb=dispatch.inline_kb,
             aliases=[trig], routes=[RoutePattern("text", trig)],
-            has_partial_filter=is_conditional,
+            has_partial_filter=is_conditional, is_toast_only=dispatch.is_toast_only,
         )
 
     def _parse_command_or_prefix_handler(
@@ -183,11 +182,11 @@ class PtbRouteParser:
         if not cmds:
             return 0
         if cb_expr is not None:
-            _, src_path, src_line, text_template, kb_ref, inline_kb, _ = self._resolve_dispatch(
+            _, src_path, src_line, dispatch, _ = self._resolve_dispatch(
                 cb_expr, filepath, "command", owner_class=owner_class
             )
         else:
-            src_path, src_line, text_template, kb_ref, inline_kb = filepath, getattr(call, "lineno", 0), "", None, None
+            src_path, src_line, dispatch = filepath, getattr(call, "lineno", 0), DispatchResult()
         lineno = src_line or getattr(call, "lineno", 0)
         count = 0
         for prefix in prefixes:
@@ -195,7 +194,7 @@ class PtbRouteParser:
                 clean = raw_cmd.lstrip("/")
                 if clean:
                     self._emit_ptb_command(
-                        prefix, clean, src_path, lineno, text_template, kb_ref, inline_kb, in_debug_guard, is_conditional
+                        prefix, clean, src_path, lineno, dispatch, in_debug_guard, is_conditional
                     )
                     count += 1
         return count
@@ -212,27 +211,27 @@ class PtbRouteParser:
         pat_expr = kw_arg(call, "pattern") or (call.args[1] if len(call.args) >= 2 else None)
         if cb_expr is None:
             return 0
-        fn_name, src_path, src_line, text_template, kb_ref, inline_kb, _ = self._resolve_dispatch(
+        fn_name, src_path, src_line, dispatch, _ = self._resolve_dispatch(
             cb_expr, filepath, "callback", owner_class=owner_class
         )
         lineno = src_line or getattr(call, "lineno", 0)
         if pat_expr is None:
             self._add_node(
-                node_id=f"cb:{fn_name}", title=fn_name, text_template=text_template or f"Handler {fn_name}",
+                node_id=f"cb:{fn_name}", title=fn_name, text_template=dispatch.text or f"Handler {fn_name}",
                 source_file=src_path, lineno=lineno, trigger_type="callback", trigger_pattern=fn_name,
-                kb_ref=kb_ref, inline_kb=inline_kb, routes=[RoutePattern("callback", ".*", "regex")],
-                has_partial_filter=True,
+                kb_ref=dispatch.kb_ref, inline_kb=dispatch.inline_kb, routes=[RoutePattern("callback", ".*", "regex")],
+                has_partial_filter=True, is_toast_only=dispatch.is_toast_only,
             )
             return 1
         pat, rflags, flags_ok = unwrap_regex_pattern_and_flags(pat_expr, active_constants)
         if not pat:
             return 0
         self._add_node(
-            node_id=f"cb:re:{pat}", title=f"re:{pat}", text_template=text_template or f"Handler {fn_name}",
+            node_id=f"cb:re:{pat}", title=f"re:{pat}", text_template=dispatch.text or f"Handler {fn_name}",
             source_file=src_path, lineno=lineno, trigger_type="callback", trigger_pattern=f"re:{pat}",
-            kb_ref=kb_ref, inline_kb=inline_kb,
+            kb_ref=dispatch.kb_ref, inline_kb=dispatch.inline_kb,
             routes=[RoutePattern("callback", pat, "regex", regex_flags=rflags, match_from_start=True)],
-            has_partial_filter=is_conditional or (not flags_ok),
+            has_partial_filter=is_conditional or (not flags_ok), is_toast_only=dispatch.is_toast_only,
         )
         return 1
 
@@ -311,7 +310,7 @@ class PtbRouteParser:
         if isinstance(extracted, int):
             return extracted
         filter_kind, patterns, pat_flags, flags_ok = extracted
-        fn_name, src_path, src_line, text_template, kb_ref, inline_kb, _ = self._resolve_dispatch(
+        fn_name, src_path, src_line, dispatch, _ = self._resolve_dispatch(
             cb_expr, filepath, "message", owner_class=owner_class
         )
         lineno = src_line or getattr(call, "lineno", 0)
@@ -323,10 +322,10 @@ class PtbRouteParser:
                 route = RoutePattern("text", pat, "exact")
                 node_id, title, trig_type, trig_pat, aliases = f"txt:{pat}", pat, "text", pat, [pat]
             self._add_node(
-                node_id=node_id, title=title, text_template=text_template or f"Handler {fn_name}",
+                node_id=node_id, title=title, text_template=dispatch.text or f"Handler {fn_name}",
                 source_file=src_path, lineno=lineno, trigger_type=trig_type, trigger_pattern=trig_pat,
-                kb_ref=kb_ref, inline_kb=inline_kb, aliases=aliases, routes=[route],
-                has_partial_filter=is_conditional or (not flags_ok),
+                kb_ref=dispatch.kb_ref, inline_kb=dispatch.inline_kb, aliases=aliases, routes=[route],
+                has_partial_filter=is_conditional or (not flags_ok), is_toast_only=dispatch.is_toast_only,
             )
         return len(patterns)
 
