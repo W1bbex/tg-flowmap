@@ -286,6 +286,3 @@ def resolve_handler_function(
     if isinstance(handler_expr, ast.Attribute):
         return _resolve_attribute_handler(state, handler_expr, file_str, imports, owner_class)
     return None
-
-
-_find_module_files = find_module_files

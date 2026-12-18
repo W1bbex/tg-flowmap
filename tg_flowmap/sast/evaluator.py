@@ -344,7 +344,3 @@ def extract_module_constants(tree: ast.AST) -> Dict[str, Any]:
         elif isinstance(node, ast.ClassDef) and _is_enum_class(node):
             _extract_enum_class_constants(node, constants)
     return constants
-
-
-_ast_to_value = ast_to_value
-_StaticRecord = StaticRecord
