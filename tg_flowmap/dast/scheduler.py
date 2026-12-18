@@ -223,16 +223,16 @@ async def _teardown_scan(
         for (h,) in handlers:
             try:
                 client.remove_event_handler(h)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 — teardown must continue for remaining handlers
+                logger.debug("Ошибка снятия event handler при остановке: %s", exc)
         for w in writers:
             await asyncio.to_thread(w.close)
         if state is not None:
             await asyncio.to_thread(state.close)
         try:
             await client.disconnect()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 — best-effort disconnect during teardown
+            logger.debug("Ошибка disconnect при остановке: %s", exc)
 
 
 async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[str, str]:

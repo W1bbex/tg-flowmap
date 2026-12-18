@@ -77,7 +77,7 @@ class EventRouter:
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()
-            except Exception:  # noqa: BLE001
+            except asyncio.QueueEmpty:
                 break
 
     async def wait_result(self, timeout: float, stabilization: float, *, adaptive: bool | None = None):
