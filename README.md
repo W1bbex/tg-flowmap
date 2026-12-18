@@ -47,6 +47,8 @@ tg-flowmap dast @competitor_bot
 
 Код завершения DAST: `1` при ошибке обхода или отсутствии результата от планировщика, `130` при прерывании пользователем. Статусы `done`, `paused`, `limit_reached` и `skipped` возвращают `0`; это не гарантирует полного обхода интерфейса. При возвращённом статусе ошибки или прерывании CLI формирует отчёт по сохранённому состоянию.
 
+Автоподстановка ответов из `manual_answers.json` по умолчанию выключена и включается явно флагом `allow_manual_answers: true` в конфиге; живые кнопки перед нажатием дополнительно перепроверяются фильтром безопасности.
+
 ### 4. Ультимативное сравнение с конкурентом (AI Benchmark)
 
 ```bash
@@ -54,7 +56,7 @@ tg-flowmap compare path/to/my_bot @competitor_bot
 ```
 > Генерирует сравнительную матрицу `output/comparison.md` и готовый к отправке в ИИ файл **`output/llm_prompt.md`**!
 
-При частичном разборе исходников оба отчёта указывают число пропущенных файлов. Если ни один файл проблемного источника разобрать не удалось, команда завершается с кодом `1`.
+При частичном разборе исходников оба отчёта указывают число пропущенных файлов, а неполные экспорты помечаются предупреждением и в матрице сравнения, и в AI-промпте. Если ни один файл проблемного источника разобрать не удалось, команда завершается с кодом `1`.
 
 ### 💡 Быстрый интерактивный запуск (1-Click / CLI)
 
@@ -132,17 +134,21 @@ tg-flowmap compare path/to/my_bot @competitor_bot
 
 ## 🛠️ Архитектура модулей
 
-- `tg_flowmap/core/`: единая модель графа (`BotMap`), движок сравнения (`comparator.py`) и генератор промптов (`llm_exporter.py`).
-- `tg_flowmap/sast/`: статический двухпроходный AST-парсер, вычисление выражений без `eval()`, двусторонний линтер Bot API.
-- `tg_flowmap/dast/`: Telethon-краулер, навигация по Дейкстре, контекстный фильтр безопасности `safety.py`, SQLite state.
-- `tg_flowmap/visualizer/`: компилятор автономных HTML5/SVG интерактивных карт (иерархическая древовидная раскладка по зонам / tree-zone layout, ClearType DirectWrite).
-- `tg_flowmap/cli.py`: единый CLI-интерфейс с поддержкой команд `sast`, `dast`, `compare`.
+- `tg_flowmap/core/`: единая модель графа (`BotMap`), движок сравнения (`comparator.py`, `comparison_metrics.py`) и генератор промптов (`llm_exporter.py`).
+- `tg_flowmap/sast/`: модульный AST-парсер (`parser.py`, `module_scanner.py`, `route_extractor.py`, `command_parser.py`, `keyboard_parser.py`), вычислитель выражений без `eval()` (`evaluator.py`, `eval_ops.py`, `eval_calls.py`) и набор линтеров (`analyzer.py`, `linter.py`, `missing_back_linter.py`, `coverage_linter.py`).
+- `tg_flowmap/dast/`: Telethon-краулер с выделенными сервисами обхода и восстановления (`crawler.py`, `alt_branch_prober.py`, `frontier_explorer.py`, `recovery.py`, `manual_input.py`), общий live-safety фильтр (`safety.py`, `live_safety.py`) и SQLite-хранилище (`storage/`).
+- `tg_flowmap/visualizer/`: компилятор автономных HTML5/SVG интерактивных карт (`html_builder.py`, модули шаблона `viewer_layout.js`, `viewer_layout_decks.js`, `viewer_edges.js`).
+- `tg_flowmap/cli.py`, `sast_output.py`, `compare_loader.py`: CLI-интерфейс команд `sast`, `dast`, `compare` и выгрузка отчётов.
+
+Инварианты кодовой базы проверяются в CI: каждый Python-модуль в `tg_flowmap/` ограничен `<= 500` LOC, цикломатическая сложность `C901 <= 15`, кросс-модульные приватные импорты запрещены.
 
 ---
 
 ## 🧪 Тестирование
 
 ```bash
+ruff check tg_flowmap run.py tests
+mypy tg_flowmap
 pytest tests -v
 ```
-Автотесты (SAST, DAST, Safety, State, Regression), включая проверку кодов завершения DAST и сохранения отчётов при ошибке или прерывании.
+Автотесты (SAST, DAST, Safety, State, архитектурные границы), включая проверку кодов завершения DAST и сохранения отчётов при ошибке или прерывании.
