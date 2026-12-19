@@ -43,6 +43,7 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 tg_flowmap = [
+    "py.typed",
     "visualizer/templates/*",
     "dast/templates/*",
     "launcher/templates/*",
@@ -50,25 +51,109 @@ tg_flowmap = [
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+testpaths = ["tests"]
 addopts = "-p no:cacheprovider"
+markers = [
+    "windows: tests that require Windows APIs or launchers",
+    "linux: tests that require POSIX/Linux APIs",
+    "integration: slower multi-component tests",
+]
 
 [tool.ruff]
 target-version = "py310"
+line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "C901"]
+select = ["E", "F", "W", "I", "B", "UP", "PIE", "T201", "C901", "PLW0603", "ASYNC"]
 ignore = ["E501"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["C901"]
+"run.py" = ["T201"]
+"tg_flowmap/cli.py" = ["T201", "I001", "UP035"]
+"tg_flowmap/sast_output.py" = ["T201", "I001", "UP035"]
+"tg_flowmap/launcher/actions.py" = ["T201", "I001"]
+"tg_flowmap/launcher/config_wizard.py" = ["T201", "I001"]
+"tg_flowmap/launcher/ui.py" = ["T201", "I001"]
+"tests/**/*.py" = ["T201", "C901", "I001", "B007", "B011", "B905", "ASYNC110", "ASYNC240"]
+# Ratchet: pre-existing legacy debt (shrink-only)
+"tg_flowmap/core/comparator.py" = ["I001", "UP006", "UP035"]
+"tg_flowmap/core/comparison_metrics.py" = ["UP035"]
+"tg_flowmap/core/env.py" = ["UP045"]
+"tg_flowmap/core/export_publisher.py" = ["I001", "UP035"]
+"tg_flowmap/core/llm_exporter.py" = ["UP006", "UP035", "UP045"]
+"tg_flowmap/core/models.py" = ["UP006", "UP035", "UP045"]
+"tg_flowmap/dast/action_runner.py" = ["B023"]
+"tg_flowmap/dast/alt_branch_prober.py" = ["I001"]
+"tg_flowmap/dast/capture.py" = ["I001", "UP045"]
+"tg_flowmap/dast/comparison.py" = ["I001"]
+"tg_flowmap/dast/crawler_context.py" = ["I001"]
+"tg_flowmap/dast/crawler_helpers.py" = ["I001"]
+"tg_flowmap/dast/map_render.py" = ["I001"]
+"tg_flowmap/dast/media.py" = ["I001"]
+"tg_flowmap/dast/navigator.py" = ["I001", "UP045"]
+"tg_flowmap/dast/recovery.py" = ["I001"]
+"tg_flowmap/dast/reports.py" = ["I001"]
+"tg_flowmap/dast/route_planner.py" = ["UP035"]
+"tg_flowmap/dast/safety.py" = ["UP035"]
+"tg_flowmap/dast/scheduler.py" = ["B905", "I001"]
+"tg_flowmap/dast/screen_identity.py" = ["UP035"]
+"tg_flowmap/dast/state.py" = ["I001"]
+"tg_flowmap/dast/storage/actions_repo.py" = ["B905"]
+"tg_flowmap/dast/storage/db.py" = ["I001"]
+"tg_flowmap/dast/timeline_log.py" = ["I001", "UP015"]
+"tg_flowmap/sast/__init__.py" = ["I001"]
+"tg_flowmap/sast/analyzer.py" = ["I001", "UP006", "UP035", "UP045"]
+"tg_flowmap/sast/ast_bindings.py" = ["B905", "UP045"]
+"tg_flowmap/sast/branch_routes.py" = ["B010", "PIE810", "UP006", "UP035", "UP045"]
+"tg_flowmap/sast/builder_utils.py" = ["B905", "UP035"]
+"tg_flowmap/sast/button_parser.py" = ["B905"]
+"tg_flowmap/sast/callback_filters.py" = ["I001", "UP006", "UP035", "UP045"]
+"tg_flowmap/sast/callback_matching.py" = ["UP006", "UP035", "UP045"]
+"tg_flowmap/sast/command_filters.py" = ["PIE810", "UP006", "UP035", "UP045"]
+"tg_flowmap/sast/command_list_parser.py" = ["B905", "I001", "UP035", "UP045"]
+"tg_flowmap/sast/command_parser.py" = ["B009", "UP045"]
+"tg_flowmap/sast/decorator_filters.py" = ["I001"]
+"tg_flowmap/sast/dispatch_parser.py" = ["I001", "UP045"]
+"tg_flowmap/sast/emoji.py" = ["UP006", "UP035", "UP045"]
+"tg_flowmap/sast/eval_calls.py" = ["B905", "UP006", "UP035", "UP045"]
+"tg_flowmap/sast/eval_ops.py" = ["UP006", "UP035", "UP045"]
+"tg_flowmap/sast/eval_types.py" = ["UP006", "UP035", "UP045"]
+"tg_flowmap/sast/evaluator.py" = ["B905", "I001", "UP006", "UP035", "UP045"]
+"tg_flowmap/sast/keyboard_expr_parser.py" = ["B905", "I001"]
+"tg_flowmap/sast/keyboard_helpers.py" = ["B905"]
+"tg_flowmap/sast/keyboard_specializer.py" = ["B905"]
+"tg_flowmap/sast/keyboard_store.py" = ["UP045"]
+"tg_flowmap/sast/linter.py" = ["I001"]
+"tg_flowmap/sast/markup_resolver.py" = ["I001", "UP045"]
+"tg_flowmap/sast/module_scanner.py" = ["I001"]
+"tg_flowmap/sast/parse_state.py" = ["UP006", "UP035", "UP045"]
+"tg_flowmap/sast/parser.py" = ["UP045"]
+"tg_flowmap/sast/ptb_routes.py" = ["UP035", "UP045"]
+"tg_flowmap/sast/route_extractor.py" = ["B905", "I001", "UP006", "UP035", "UP045"]
 
 [tool.mypy]
 python_version = "3.10"
 ignore_missing_imports = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
 check_untyped_defs = true
-warn_unused_ignores = false
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+strict_equality = true
 exclude = ["tg_flowmap/launcher/templates/"]
+
+[tool.coverage.run]
+branch = false
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+]
 

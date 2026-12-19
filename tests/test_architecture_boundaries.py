@@ -118,3 +118,45 @@ def test_dast_observer_does_not_import_alt_branch_prober():
                 if "alt_branch_prober" in alias.name:
                     violations.append(f"observer.py:{node.lineno} imports {alias.name}")
     assert not violations, f"Unexpected observer -> alt_branch_prober imports: {violations}"
+
+
+ROOT_DIR = PKG_DIR.parent
+ENV_READ_ALLOWLIST: frozenset[str] = frozenset({"tg_flowmap/core/env.py"})
+# Ratchet: pre-existing legacy debt (shrink-only)
+LEGACY_ENV_READ_ALLOWLIST: frozenset[str] = frozenset({"tg_flowmap/dast/auth.py"})
+
+
+def test_env_reads_confined_to_config() -> None:
+    """Restrict os.environ/os.getenv reads to dedicated env/config module."""
+    allowed = ENV_READ_ALLOWLIST | LEGACY_ENV_READ_ALLOWLIST
+    violations: list[str] = []
+    for py_file in sorted(PKG_DIR.rglob("*.py")):
+        rel = py_file.relative_to(ROOT_DIR).as_posix()
+        if rel in allowed:
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "os"
+                and node.attr in {"environ", "getenv"}
+            ):
+                violations.append(f"{rel}:{node.lineno} uses os.{node.attr}")
+    assert not violations, f"os.environ/getenv outside config: {violations}"
+
+
+def test_no_unittest_testcase_in_tests() -> None:
+    """Enforce pure pytest tests without unittest.TestCase subclasses."""
+    tests_dir = ROOT_DIR / "tests"
+    violations: list[str] = []
+    for py_file in sorted(tests_dir.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    base_name = base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
+                    if base_name == "TestCase":
+                        rel = py_file.relative_to(ROOT_DIR).as_posix()
+                        violations.append(f"{rel}:{node.lineno} {node.name}")
+    assert not violations, f"Use pure pytest instead of unittest.TestCase: {violations}"
