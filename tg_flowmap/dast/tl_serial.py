@@ -18,18 +18,19 @@ import datetime
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 _MAX_REPR = 500
 
 
-def _unknown_repr(value) -> dict:
+def _unknown_repr(value: Any) -> dict[str, str]:
     return {
         "$unknown": type(value).__name__,
         "repr": repr(value)[:_MAX_REPR],
     }
 
 
-def _clean_container(value, seen: set[int], depth: int, max_depth: int):
+def _clean_container(value: Any, seen: set[int], depth: int, max_depth: int) -> Any:
     val_id = id(value)
     if val_id in seen:
         return {"$cycle": type(value).__name__, "id": val_id}
@@ -48,7 +49,7 @@ def _clean_container(value, seen: set[int], depth: int, max_depth: int):
         seen.discard(val_id)
 
 
-def clean(value, _seen=None, _depth: int = 0, max_depth: int = 30):
+def clean(value: Any, _seen: set[int] | None = None, _depth: int = 0, max_depth: int = 30) -> Any:
     """Рекурсивно превращает значение в JSON-совместимое с защитой от циклов."""
     if isinstance(value, float):
         return value if math.isfinite(value) else None
@@ -69,7 +70,7 @@ def clean(value, _seen=None, _depth: int = 0, max_depth: int = 30):
     return _unknown_repr(value)
 
 
-def safe_dumps(obj, indent: int | None = None) -> str:
+def safe_dumps(obj: Any, indent: int | None = None) -> str:
     """json.dumps, который не падает ни на чём."""
     try:
         return json.dumps(clean(obj), ensure_ascii=False, indent=indent)

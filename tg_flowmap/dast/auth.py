@@ -6,6 +6,7 @@ import logging
 import os
 import stat
 from pathlib import Path
+from typing import Any
 
 from .config import Config
 
@@ -81,7 +82,7 @@ def harden_session_permissions(
             _chmod_if_too_open(candidate, 0o600, "Права session-файла")
 
 
-async def create_client(cfg: Config):
+async def create_client(cfg: Config) -> Any:
     """Создаёт TelegramClient (session-файл в папке проекта)."""
     from telethon import TelegramClient
 
@@ -110,7 +111,7 @@ async def create_client(cfg: Config):
     return TelegramClient(str(cfg.session_path), api_id_num, str(api_hash))
 
 
-async def ensure_authorized(client) -> bool:
+async def ensure_authorized(client: Any) -> bool:
     """Подключается и при первом запуске проводит интерактивный вход
     (телефон → код из Telegram → 2FA-пароль, если задан)."""
     session_filename = getattr(getattr(client, "session", None), "filename", None)

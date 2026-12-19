@@ -25,7 +25,7 @@ def _safe(s: str) -> str:
     return _SAFE.sub("_", str(s))[:48] or "x"
 
 
-def _ext_for(msg, doc) -> str:
+def _ext_for(msg: Any, doc: Any) -> str:
     mime = (getattr(doc, "mime_type", None) or "") if doc is not None else ""
     if "/" in mime:
         sub = mime.split("/")[-1].split("+")[0].split(";")[0][:8]
@@ -37,7 +37,7 @@ def _ext_for(msg, doc) -> str:
     return ".bin"
 
 
-def media_file_name(msg, kind: str, tg_id: str | None = None, doc: object = None, index: int | None = None) -> str:
+def media_file_name(msg: Any, kind: str, tg_id: str | None = None, doc: object = None, index: int | None = None) -> str:
     mid = getattr(msg, "id", 0)
     ext = _ext_for(msg, doc)
     idx_part = f"_{index}" if index is not None else ""
@@ -62,7 +62,7 @@ def _extract_photo_size(photo: Any) -> int | None:
     return p_size if type(p_size) is int else None
 
 
-def _extract_media_size(msg) -> int | None:
+def _extract_media_size(msg: Any) -> int | None:
     """Извлекает известный размер медиа в байтах (document, photo sizes, video/audio/voice)."""
     doc = getattr(msg, "document", None)
     doc_size = getattr(doc, "size", None) if doc is not None else None
@@ -112,8 +112,8 @@ async def _pause_for_flood_wait(exc: Exception, flood_gate: Any | None) -> None:
 
 
 async def download_media(
-    client,
-    msg,
+    client: Any,
+    msg: Any,
     media_dir: Path,
     max_size_bytes: int | None = None,
     index: int | None = None,

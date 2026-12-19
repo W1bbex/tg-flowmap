@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -27,6 +28,13 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def require_lastrowid(cur: sqlite3.Cursor) -> int:
+    rowid = cur.lastrowid
+    if rowid is None:
+        raise RuntimeError("SQLite INSERT cursor returned no lastrowid")
+    return rowid
 
 
 def _scrub_path_json(raw_json: str) -> str | None:
@@ -125,7 +133,7 @@ class Database:
         with self.lock:
             return self.conn.execute(sql, params).fetchone()
 
-    def _tx_callbacks(self, depth: int):
+    def _tx_callbacks(self, depth: int) -> tuple[Callable[[], None], Callable[[], None]]:
         if depth == 0:
             self.conn.execute("BEGIN IMMEDIATE")
             return self.conn.commit, self.conn.rollback
@@ -142,14 +150,14 @@ class Database:
         return _commit, _rollback
 
     @staticmethod
-    def _rollback_quietly(rollback_fn) -> None:
+    def _rollback_quietly(rollback_fn: Callable[[], None]) -> None:
         try:
             rollback_fn()
         except sqlite3.Error:
             pass
 
     @contextmanager
-    def transaction(self):
+    def transaction(self) -> Iterator[sqlite3.Connection]:
         """Executes a block inside `BEGIN IMMEDIATE ... COMMIT / ROLLBACK` with savepoint nesting."""
         with self.lock:
             depth = self._tx_depth

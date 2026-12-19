@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 import traceback
-from typing import Callable
+from typing import Any, Callable
 
 from tg_flowmap import __version__
 from tg_flowmap.compare_loader import load_target_data
@@ -156,7 +156,7 @@ def run_analysis(
     return 0
 
 
-def _load_dast_runtime():
+def _load_dast_runtime() -> tuple[Any, Any, Any, Any, Any] | None:
     if importlib.util.find_spec("telethon") is None:
         print(
             "[ERROR] Для DAST режима требуется Telethon.\n"
@@ -177,12 +177,12 @@ def _load_dast_runtime():
 
 
 def _load_dast_config(
-    load_config,
+    load_config: Callable[[Path], Any],
     config_path: Path | None,
     output_dir: Path | None,
     speed_profile: str | None,
     allow_manual_answers: bool,
-):
+) -> Any | None:
     cfg_file = config_path or Path("config.json")
     if not cfg_file.exists():
         print(

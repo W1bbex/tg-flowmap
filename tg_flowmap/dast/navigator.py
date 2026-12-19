@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 import random
 import time
 from typing import Any, Optional
@@ -66,11 +67,11 @@ def _is_callback_timeout_error(err: str) -> bool:
 class EventRouter:
     """Per-bot очередь входящих new/edit событий чата."""
 
-    def __init__(self, *, adaptive: bool = True):
-        self._queue: asyncio.Queue = asyncio.Queue()
+    def __init__(self, *, adaptive: bool = True) -> None:
+        self._queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         self.adaptive = adaptive
 
-    def feed(self, kind: str, message) -> None:
+    def feed(self, kind: str, message: Any) -> None:
         self._queue.put_nowait((kind, message))
 
     def drain(self) -> None:
@@ -80,7 +81,9 @@ class EventRouter:
             except asyncio.QueueEmpty:
                 break
 
-    async def wait_result(self, timeout: float, stabilization: float, *, adaptive: bool | None = None):
+    async def wait_result(
+        self, timeout: float, stabilization: float, *, adaptive: bool | None = None
+    ) -> tuple[tuple[str, Any] | None, list[tuple[str, Any]]]:
         """(primary(kind, message) | None, extras). После первичного события
         ждёт тишины stabilization секунд (или сокращённое окно, если пришло готовое меню)."""
         use_adaptive = self.adaptive if adaptive is None else adaptive
@@ -121,9 +124,9 @@ class EventRouter:
 class Navigator:
     def __init__(
         self,
-        client,
+        client: Any,
         bot: str,
-        chat,
+        chat: Any,
         router: EventRouter,
         cfg: Config,
         state: State,
@@ -131,7 +134,7 @@ class Navigator:
         per_bot_limiter: PerBotLimiter,
         global_limiter: GlobalLimiter,
         flood_gate: FloodGate,
-    ):
+    ) -> None:
         self.client = client
         self.bot = bot
         self.chat = chat
@@ -360,7 +363,7 @@ class Navigator:
                 return cb, f"floodwait:{fw}"
             return cb, f"{type(e).__name__}: {e}"
 
-    async def download_media(self, msg, media_dir, index: int | None = None):
+    async def download_media(self, msg: Any, media_dir: Path, index: int | None = None) -> str | None:
         from .media import download_media
 
         if not self.cfg.download_media:

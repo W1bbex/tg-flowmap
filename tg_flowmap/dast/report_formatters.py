@@ -63,7 +63,7 @@ def escape_html(s: Any) -> str:
     return html.escape(str(s if s is not None else ""), quote=True)
 
 
-def find_prices(text: str, price_re) -> list[str]:
+def find_prices(text: str, price_re: re.Pattern[str] | None) -> list[str]:
     if price_re is None:
         return []
     return [m.group(0) for m in price_re.finditer(text or "")]

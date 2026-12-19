@@ -7,8 +7,9 @@ offsets entities в UTF-16 (как отдаёт Telegram).
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from .html_render import render_html
 from .models import ButtonRef, EntityInfo, MediaInfo, MessageCapture
@@ -37,7 +38,7 @@ _BUTTON_TYPE_MAP = {
 }
 
 
-def _iso(dt) -> Optional[str]:
+def _iso(dt: Any) -> Optional[str]:
     if dt is None:
         return None
     if isinstance(dt, datetime):
@@ -47,7 +48,7 @@ def _iso(dt) -> Optional[str]:
     return str(dt)
 
 
-def build_entity_infos(text: str, entities) -> list[EntityInfo]:
+def build_entity_infos(text: str, entities: Iterable[Any] | None) -> list[EntityInfo]:
     """Все MessageEntity → EntityInfo (type/offset/length/url/language/document_id)."""
     out: list[EntityInfo] = []
     premium_order = 0
@@ -96,7 +97,7 @@ def extract_emojis(text: str) -> list[dict]:
     return out
 
 
-def _doc_kind(doc) -> tuple[str, bool]:
+def _doc_kind(doc: Any) -> tuple[str, bool]:
     """(kind, is_qr_candidate) по mime/attributes документа."""
     mime = (getattr(doc, "mime_type", None) or "").lower()
     attrs = getattr(doc, "attributes", None) or []
@@ -121,7 +122,7 @@ def _doc_kind(doc) -> tuple[str, bool]:
     return kind, is_qr
 
 
-def extract_media(msg) -> list[MediaInfo]:
+def extract_media(msg: Any) -> list[MediaInfo]:
     """Медиа сообщения (duck-typed: достаточно атрибутов Telethon Message)."""
     out: list[MediaInfo] = []
     text = getattr(msg, "message", None) or ""
@@ -156,7 +157,7 @@ def extract_media(msg) -> list[MediaInfo]:
     return out
 
 
-def extract_buttons(reply_markup, message_id: int | None) -> list[ButtonRef]:
+def extract_buttons(reply_markup: Any, message_id: int | None) -> list[ButtonRef]:
     """Кнопки из reply_markup: inline (callback/url/…) и reply-клавиатура.
     Telethon 1.44: KeyboardButtonCallback.style (KeyboardButtonStyle:
     bg_primary/bg_success/bg_danger/icon) и requires_password на самой кнопке."""
@@ -197,12 +198,12 @@ def extract_buttons(reply_markup, message_id: int | None) -> list[ButtonRef]:
     return out
 
 
-def is_force_reply(reply_markup) -> bool:
+def is_force_reply(reply_markup: Any) -> bool:
     return type(reply_markup).__name__ in ("ReplyForceReply", "ReplyKeyboardForceReply")
 
 
 def capture_message(
-    msg,
+    msg: Any,
     bot: str,
     event_type: str,
     state: State | None = None,

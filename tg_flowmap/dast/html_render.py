@@ -8,7 +8,9 @@ blockquote, expandable_blockquote, text_url/url, custom_emoji (<tg-emoji>).
 from __future__ import annotations
 
 import html
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from .utf16 import char_index_for_utf16
 
@@ -86,7 +88,7 @@ def _close_tag(span: _Span) -> str:
     return ""
 
 
-def _to_spans(text: str, entities) -> list[_Span]:
+def _to_spans(text: str, entities: Iterable[Any] | None) -> list[_Span]:
     spans: list[_Span] = []
     for e in entities or []:
         off, ln = int(getattr(e, "offset", 0)), int(getattr(e, "length", 0))
@@ -134,7 +136,7 @@ def _build(text: str, spans: list[_Span], lo: int, hi: int) -> str:
     return "".join(out)
 
 
-def render_html(text: str, entities) -> str:
+def render_html(text: str, entities: Iterable[Any] | None) -> str:
     """text — сырой текст, entities — список TL MessageEntity."""
     if not text:
         return ""

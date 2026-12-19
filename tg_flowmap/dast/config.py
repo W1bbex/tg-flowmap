@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from typing import Any
 
 from tg_flowmap.core.fs_utils import atomic_write_text
 
@@ -258,7 +259,7 @@ def _compile_pat(p: str) -> re.Pattern:
         return re.compile(re.escape(p), re.IGNORECASE)
 
 
-def _clean_bots(bots) -> list[str]:
+def _clean_bots(bots: Any) -> list[str]:
     """Валидация списка ботов: только list[str]; пустые и дубликаты удаляются,
     порядок сохраняется (обратная совместимость config.json)."""
     if bots is None:

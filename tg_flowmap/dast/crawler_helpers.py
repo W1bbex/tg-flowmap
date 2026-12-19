@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import logging
+from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 
-async def run_db_shielded(fn, *args):
+async def run_db_shielded(fn: Callable[..., _T], *args: Any) -> _T:
     """Выполняет синхронный вызов БД в потоке так, чтобы повторная отмена не теряла запись."""
     fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
     try:

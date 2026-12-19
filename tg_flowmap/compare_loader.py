@@ -13,6 +13,7 @@ from tg_flowmap.core.comparison_metrics import (
     extract_sast_screens,
 )
 from tg_flowmap.core.fs_utils import safe_bot_slug
+from tg_flowmap.core.models import BotMap
 from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.sast.parser import AstParser, build_bot_map
 
@@ -35,7 +36,7 @@ def _looks_like_source_path(target: str) -> bool:
     )
 
 
-def _build_sast_bot_map(parser: AstParser, path: Path):
+def _build_sast_bot_map(parser: AstParser, path: Path) -> BotMap:
     return build_bot_map(
         parser,
         path,

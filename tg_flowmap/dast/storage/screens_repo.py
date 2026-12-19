@@ -5,7 +5,7 @@ import sqlite3
 from collections import defaultdict
 
 from tg_flowmap.dast.models import MessageCapture
-from tg_flowmap.dast.storage.db import Database, utcnow
+from tg_flowmap.dast.storage.db import Database, require_lastrowid, utcnow
 
 
 def upsert_emoji_in_tx(
@@ -145,7 +145,7 @@ class ScreensRepository:
                 "text_norm, requires_input, created_at) VALUES(?,?,?,?,?,?,?)",
                 (bot, screen_id, fingerprint, depth, text_norm, int(requires_input), utcnow()),
             )
-            return cur.lastrowid, True
+            return require_lastrowid(cur), True
 
     def get_screen_by_fp(self, bot: str, fingerprint: str) -> sqlite3.Row | None:
         return self._db.query_one(
@@ -209,7 +209,7 @@ class ScreensRepository:
                             json.dumps(cap.emojis, ensure_ascii=False),
                         ),
                     )
-                    rowid = cur.lastrowid
+                    rowid = require_lastrowid(cur)
                     for e in cap.entities:
                         conn.execute(
                             "INSERT INTO entities(message_rowid, type, offset, length, "

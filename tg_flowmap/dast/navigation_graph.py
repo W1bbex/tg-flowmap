@@ -14,6 +14,10 @@ import itertools
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .state import State
 
 
 def _utcnow() -> str:
@@ -55,7 +59,7 @@ class EdgeInfo:
 class NavigationGraph:
     """Управляет структурой графа экранов и переходов для одного бота."""
 
-    def __init__(self, bot: str, state=None):
+    def __init__(self, bot: str, state: State | None = None) -> None:
         self.bot = bot
         self.state = state
         self.nodes: set[str] = set()

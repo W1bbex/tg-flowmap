@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 import sqlite3
 from pathlib import Path
 
@@ -41,7 +42,7 @@ class State:
     def _query_one(self, sql: str, params: tuple = ()) -> sqlite3.Row | None:
         return self._db.query_one(sql, params)
 
-    def transaction(self):
+    def transaction(self) -> AbstractContextManager[sqlite3.Connection]:
         return self._db.transaction()
 
     # ------------------------------------------------------------------ bots & screens

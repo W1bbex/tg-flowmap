@@ -11,13 +11,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .live_safety import check_live_button_safety
 from .models import ButtonRef, NavigatorProtocol, PressOutcome, ScreenRef
 from .navigation_graph import NavigationGraph
 from .screen_identity import extract_field, match_button_instance
+
+if TYPE_CHECKING:
+    from .safety import SafetyFilter
 
 
 @dataclass
@@ -32,7 +36,9 @@ class StepExecutionResult:
 
 
 class NavigationExecutor:
-    def __init__(self, bot: str, navigator: NavigatorProtocol, graph: NavigationGraph, safety):
+    def __init__(
+        self, bot: str, navigator: NavigatorProtocol, graph: NavigationGraph, safety: SafetyFilter
+    ) -> None:
         self.bot = bot
         self.navigator = navigator
         self.graph = graph
@@ -43,7 +49,7 @@ class NavigationExecutor:
         action: dict | Any,
         current_msg: object,
         current_instances: list[dict | Any],
-        observe_callback,
+        observe_callback: Callable[[PressOutcome], Awaitable[tuple[object | None, ScreenRef | None, int | None]]],
     ) -> StepExecutionResult:
         """Находит актуальный button instance для действия и выполняет нажатие."""
         if current_msg is None:

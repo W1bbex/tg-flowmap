@@ -5,7 +5,7 @@ import sqlite3
 
 from tg_flowmap.dast.models import ButtonRef, CallbackResult
 from tg_flowmap.dast.screen_identity import normalize_text, stable_action_id
-from tg_flowmap.dast.storage.db import Database, utcnow
+from tg_flowmap.dast.storage.db import Database, require_lastrowid, utcnow
 from tg_flowmap.dast.storage.screens_repo import upsert_emoji_in_tx
 from tg_flowmap.dast.tl_serial import clean
 
@@ -164,8 +164,9 @@ class ActionsRepository:
                         *_style_params(b),
                     ),
                 )
-                b.db_id = cur.lastrowid
-                ids.append(b.db_id)
+                row_id = require_lastrowid(cur)
+                b.db_id = row_id
+                ids.append(row_id)
         return ids
 
     def buttons_for_screen(self, bot: str, screen_id: str) -> list[ButtonRef]:
@@ -220,8 +221,9 @@ class ActionsRepository:
                         ts,
                     ),
                 )
-                b.db_id = cur.lastrowid
-                ids.append(b.db_id)
+                row_id = require_lastrowid(cur)
+                b.db_id = row_id
+                ids.append(row_id)
 
                 if b.custom_emoji_id:
                     upsert_emoji_in_tx(

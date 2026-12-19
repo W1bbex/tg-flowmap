@@ -12,6 +12,8 @@ from .crawler_helpers import AbortScan
 from .fingerprint import entry_context_of, match_button_instance
 from .live_safety import check_live_button_safety
 from .manual_input import ManualInputService
+from .models import ButtonRef, ScreenRef
+from .navigation_graph import EdgeInfo
 from .observer import ScreenObserver
 
 logger = logging.getLogger(__name__)
@@ -76,7 +78,7 @@ class RecoveryService:
                     return ctx.executor.to_button_ref(m_inst, ctx.current_msg.id)
         return None
 
-    def _find_local_return_path(self, target_screen_id: str):
+    def _find_local_return_path(self, target_screen_id: str) -> list[EdgeInfo] | None:
         ctx = self.ctx
         if ctx.current_screen_id is None:
             return None
@@ -127,7 +129,7 @@ class RecoveryService:
         # 3) Полный replay: /start + путь
         return await self.replay_path(target_screen_id, path, route_id)
 
-    def _prepare_back_button(self):
+    def _prepare_back_button(self) -> tuple[ButtonRef | None, ButtonRef | None]:
         ctx = self.ctx
         if ctx.current_screen_id is None:
             return None, None
@@ -174,9 +176,9 @@ class RecoveryService:
         self,
         prev_screen_id: str | None,
         prev_msg_rowid: int | None,
-        back_btn,
-        btn_to_press,
-        ref,
+        back_btn: ButtonRef,
+        btn_to_press: ButtonRef,
+        ref: ScreenRef,
         to_rowid: int | None,
         outcome: Any,
         target_screen_id: str,
@@ -284,7 +286,7 @@ class RecoveryService:
             raise AbortScan("max_restarts_per_bot reached")
         return restarts
 
-    async def _restart_for_replay(self, action_id: str):
+    async def _restart_for_replay(self, action_id: str) -> tuple[object, ScreenRef, int] | None:
         ctx = self.ctx
         await ctx.ensure_action_budget_async()
         outcome = await ctx.navigator.send_start()
@@ -369,7 +371,7 @@ class RecoveryService:
                 await self._finish_interrupted_replay(action_id, exc)
             raise
 
-    def _prepare_replay_step_button(self, step: dict):
+    def _prepare_replay_step_button(self, step: dict) -> tuple[Any | None, str | None]:
         ctx = self.ctx
         cur_instances = (
             ctx.state.button_instances_for_message(ctx.current_msg_rowid)

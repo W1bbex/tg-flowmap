@@ -7,9 +7,17 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable
+from typing import Any, Iterable, Protocol, TypeVar
 
 from .config import Config
+
+
+class _BackButtonProtocol(Protocol):
+    label: str
+    blocked_reason: str | None
+
+
+_BtnT = TypeVar("_BtnT", bound=_BackButtonProtocol)
 
 WALLET_REGEXES = [
     re.compile(r"0x[0-9a-fA-F]{40}"),
@@ -422,7 +430,7 @@ class SafetyFilter:
                     return True
         return False
 
-    def find_back_button(self, buttons: Iterable):
+    def find_back_button(self, buttons: Iterable[_BtnT]) -> _BtnT | None:
         """Первая pressable кнопка возврата (blocked_reason is None)."""
         for b in buttons:
             if self.is_back(b.label) and not b.blocked_reason:

@@ -17,7 +17,7 @@ from .fingerprint import (
     screen_fingerprint,
     screen_id_of,
 )
-from .models import ScreenRef
+from .models import ButtonRef, MessageCapture, PressOutcome, ScreenRef
 
 
 def _build_route_path_steps(
@@ -54,10 +54,10 @@ class ScreenObserver:
 
     def capture_and_fp(
         self,
-        msg,
+        msg: Any,
         event_type: str,
         context_key: str | None = None,
-    ):
+    ) -> tuple[MessageCapture, list[ButtonRef], str]:
         ctx = self.ctx
         capture = capture_message(msg, ctx.bot, event_type, ctx.state)
         buttons = extract_buttons(getattr(msg, "reply_markup", None), capture.message_id)
@@ -230,7 +230,7 @@ class ScreenObserver:
 
     async def observe(
         self,
-        msg,
+        msg: Any,
         event_type: str,
         depth: int,
         parent_route_id: str | None,
@@ -269,18 +269,27 @@ class ScreenObserver:
                 primary_media.file_path = await ctx.navigator.download_media(msg, ctx.media_dir)
 
         ctx.last_observed_route_id = None
-        persist_ctx = {
-            "capture": capture, "buttons": buttons, "pressable": pressable,
-            "screen_id": screen_id, "fp": fp, "base_fp": base_fp,
-            "depth": depth, "created": created, "became_eligible": became_eligible,
-            "prev_depth": prev_depth, "create_route": create_route,
-            "parent_route_id": parent_route_id, "parent_path": parent_path,
-            "entry_action": entry_action, "entry_button_fp": entry_button_fp,
-            "entry_extra": entry_extra, "context_key": context_key,
-            "requires_input": requires_input,
-        }
         msg_rowid, eff_req_input = await asyncio.to_thread(
-            lambda: self._persist_message_and_route(**persist_ctx)
+            lambda: self._persist_message_and_route(
+                capture=capture,
+                buttons=buttons,
+                pressable=pressable,
+                screen_id=screen_id,
+                fp=fp,
+                base_fp=base_fp,
+                depth=depth,
+                created=created,
+                became_eligible=became_eligible,
+                prev_depth=prev_depth,
+                create_route=create_route,
+                parent_route_id=parent_route_id,
+                parent_path=parent_path,
+                entry_action=entry_action,
+                entry_button_fp=entry_button_fp,
+                entry_extra=entry_extra,
+                context_key=context_key,
+                requires_input=requires_input,
+            )
         )
 
         if ctx.current_msg is not None and getattr(msg, "id", None) == getattr(ctx.current_msg, "id", None):
@@ -304,7 +313,7 @@ class ScreenObserver:
 
     async def observe_outcome_messages(
         self,
-        outcome,
+        outcome: PressOutcome,
         depth: int,
         entry_prefix: str | None = None,
         context_key: str | None = None,
@@ -338,12 +347,12 @@ class ScreenObserver:
         nav_msg, nav_ref, _created, nav_rowid = observed[nav_idx]
         return nav_msg, nav_ref, nav_rowid
 
-    async def process_start_outcome(self, outcome) -> tuple[object, ScreenRef, int] | None:
+    async def process_start_outcome(self, outcome: PressOutcome) -> tuple[object, ScreenRef, int] | None:
         """Единая обработка ответа на /start (primary + extras)."""
         return await self.observe_outcome_messages(outcome, depth=0, entry_prefix="/start")
 
     async def observe_outcome_for_step(
-        self, outcome, depth: int = 0, context_key: str | None = None
+        self, outcome: PressOutcome, depth: int = 0, context_key: str | None = None
     ) -> tuple[object | None, ScreenRef | None, int | None]:
         """Обработка multi-message ответа при переходе по графу."""
         res = await self.observe_outcome_messages(outcome, depth=depth, context_key=context_key)

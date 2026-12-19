@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .tl_serial import clean
+
+if TYPE_CHECKING:
+    from .state import State
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +104,7 @@ class ActionLogger:
     """pending до действия → финальный статус после. SQLite-строка обновляется,
     в JSONL каждое событие добавляется НОВОЙ строкой с тем же action_id."""
 
-    def __init__(self, state, writer: TimelineWriter):
+    def __init__(self, state: State, writer: TimelineWriter) -> None:
         self.state = state
         self.writer = writer
 

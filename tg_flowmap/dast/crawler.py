@@ -28,7 +28,7 @@ from .navigation_executor import NavigationExecutor
 from .navigation_graph import NavigationGraph
 from .observer import ScreenObserver
 from .recovery import RecoveryService
-from .route_planner import RoutePlanner
+from .route_planner import NavigationPlan, RoutePlanner
 from .safety import SafetyFilter
 from .state import State
 from .timeline_log import ActionLogger
@@ -346,8 +346,10 @@ class BotCrawler:
             await asyncio.to_thread(ctx.state.requeue_frontier, legacy_item["id"])
             raise
 
-    def _record_local_return_success(self, plan) -> None:
+    def _record_local_return_success(self, plan: NavigationPlan) -> None:
         ctx = self.context
+        if plan.target_screen_id is None:
+            return
         ctx.planner.clear_replan_failures(plan.target_screen_id)
         ctx.metrics.successful_local_returns += 1
         ctx.metrics.avoided_replays += 1
@@ -385,8 +387,10 @@ class BotCrawler:
         ctx.state.errors_add(ctx.bot, err_type, err_msg)
         return exhausted
 
-    async def _handle_graph_step(self, plan, failed_targets: set[str]) -> None:
+    async def _handle_graph_step(self, plan: NavigationPlan, failed_targets: set[str]) -> None:
         ctx = self.context
+        if plan.target_screen_id is None or plan.target_action_id is None:
+            return
         if plan.plan_type == "direct":
             await self.action_runner.execute_direct_action(plan.target_screen_id, plan.target_action_id)
             return

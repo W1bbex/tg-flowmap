@@ -43,7 +43,7 @@ class GlobalLimiter:
 class FloodGate:
     """Глобальный гейт паузы: все задачи ждут await wait_open() перед действием."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._event = asyncio.Event()
         self._event.set()
         self._deadline = 0.0

@@ -9,7 +9,7 @@ from .config import DEFAULT_BACK_WORDS
 from .crawler_context import CrawlerContext
 from .fingerprint import entry_context_of, route_fingerprint, route_id_of
 from .frontier_explorer import FrontierExplorer
-from .models import ButtonRef
+from .models import ButtonRef, PressOutcome
 from .observer import ScreenObserver
 from .recovery import RecoveryService
 
@@ -344,5 +344,5 @@ class ActionRunner:
     async def explore(self, item: dict) -> bool:
         return await self._frontier_explorer.explore(item)
 
-    async def record_press(self, b: ButtonRef, item: dict, outcome, depth: int) -> None:
+    async def record_press(self, b: ButtonRef, item: dict[str, Any], outcome: PressOutcome, depth: int) -> None:
         await self._frontier_explorer.record_press(b, item, outcome, depth)

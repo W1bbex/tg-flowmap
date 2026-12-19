@@ -13,8 +13,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import logging
+from pathlib import Path
 import random
+from typing import Any
 
 from tg_flowmap.core.fs_utils import safe_bot_slug
 
@@ -32,28 +35,30 @@ from .timeline_log import ActionLogger, TimelineWriter
 logger = logging.getLogger(__name__)
 
 
-def bot_output_dir(cfg: Config, bot: str):
+def bot_output_dir(cfg: Config, bot: str) -> Path:
     return cfg.output_dir / safe_bot_slug(bot)
 
 
-def _feed_incoming(router: EventRouter, kind: str, message) -> None:
+def _feed_incoming(router: EventRouter, kind: str, message: Any) -> None:
     if getattr(message, "out", False):
         return
     router.feed(kind, message)
 
 
-def _make_event_handler(router: EventRouter, kind: str):
-    async def handler(event) -> None:
+def _make_event_handler(router: EventRouter, kind: str) -> Callable[[Any], Awaitable[None]]:
+    async def handler(event: Any) -> None:
         _feed_incoming(router, kind, event.message)
 
     return handler
 
 
-def _is_bot_entity(entity) -> bool:
+def _is_bot_entity(entity: Any) -> bool:
     return getattr(entity, "id", None) is not None and getattr(entity, "bot", None) is True
 
 
-async def _resolve_entity(client, bot: str, global_limiter: GlobalLimiter, flood_gate: FloodGate):
+async def _resolve_entity(
+    client: Any, bot: str, global_limiter: GlobalLimiter, flood_gate: FloodGate
+) -> Any:
     while True:
         await flood_gate.wait_open()
         gen_before = getattr(flood_gate, "generation", 0)
@@ -109,8 +114,8 @@ async def _progress_monitor(state: State, bots: list[str], interval: float) -> N
 
 
 async def _setup_bot_runner(
-    client,
-    events,
+    client: Any,
+    events: Any,
     cfg: Config,
     state: State,
     safety: SafetyFilter,
@@ -197,7 +202,9 @@ async def _setup_bot_runner(
     return asyncio.create_task(_runner(), name=f"crawl:{username}"), None
 
 
-async def _close_scan_resources(client, handlers: list, writers: list[TimelineWriter], state: State | None) -> None:
+async def _close_scan_resources(
+    client: Any, handlers: list[Any], writers: list[TimelineWriter], state: State | None
+) -> None:
     for (h,) in handlers:
         try:
             client.remove_event_handler(h)
@@ -214,11 +221,11 @@ async def _close_scan_resources(client, handlers: list, writers: list[TimelineWr
 
 
 async def _teardown_scan(
-    client,
-    progress_task: asyncio.Task | None,
-    tasks: list[asyncio.Task],
+    client: Any,
+    progress_task: asyncio.Task[Any] | None,
+    tasks: list[asyncio.Task[Any]],
     crawlers: dict[str, BotCrawler],
-    handlers: list,
+    handlers: list[Any],
     writers: list[TimelineWriter],
     state: State | None,
 ) -> None:
