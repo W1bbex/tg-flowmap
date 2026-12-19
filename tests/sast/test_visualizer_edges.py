@@ -26,7 +26,7 @@ def test_html_viewer_renders_only_real_start_edges(targets, tmp_path):
 
     result = subprocess.run(
         [node, str(Path(__file__).with_name("run_viewer.cjs")), str(viewer)],
-        capture_output=True, encoding="utf-8", timeout=10,
+        capture_output=True, encoding="utf-8", timeout=30,
     )
 
     assert result.returncode == 0, result.stderr

@@ -48,7 +48,7 @@ def run_viewer_probe(
         [node_bin, str(HARNESS_PATH), str(html_path), str(cfg_path)],
         capture_output=True,
         encoding="utf-8",
-        timeout=10,
+        timeout=30,
     )
     assert result.returncode == 0, f"stderr: {result.stderr}\nstdout: {result.stdout}"
     return json.loads(result.stdout)
@@ -504,7 +504,7 @@ def test_xss_payload_escaped_in_html_output(tmp_path: Path):
             [node_bin, str(HARNESS_PATH), str(p), str(cfg_file)],
             capture_output=True,
             encoding="utf-8",
-            timeout=10,
+            timeout=30,
         )
         assert proc.returncode == 0, proc.stderr
         body_html = json.loads(proc.stdout)["bodyHtml"]

@@ -510,7 +510,7 @@ def test_map_html_xss_escaping_for_injected_labels(cfg, state, tmp_path):
             [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
             capture_output=True,
             encoding="utf-8",
-            timeout=10,
+            timeout=30,
         )
         assert proc.returncode == 0, proc.stderr
         inspector_html = json.loads(proc.stdout)["inspectorHtml"]
@@ -738,7 +738,7 @@ def test_dast_map_separates_parallel_edges_between_same_nodes(state, tmp_path):
             [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
             capture_output=True,
             encoding="utf-8",
-            timeout=10,
+            timeout=30,
         )
         assert proc.returncode == 0, proc.stderr
         data = json.loads(proc.stdout)

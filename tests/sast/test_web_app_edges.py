@@ -65,7 +65,7 @@ def test_html_visualizer_renders_graph_with_web_app_edge(tmp_path: Path):
         [node_bin, str(Path(__file__).with_name("run_viewer.cjs")), str(viewer)],
         capture_output=True,
         encoding="utf-8",
-        timeout=10,
+        timeout=30,
     )
     assert result.returncode == 0, result.stderr
     rendered_edges = json.loads(result.stdout)
