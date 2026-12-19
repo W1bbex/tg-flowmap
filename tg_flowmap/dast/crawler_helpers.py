@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 async def run_db_shielded(fn, *args):
@@ -11,8 +14,8 @@ async def run_db_shielded(fn, *args):
     except asyncio.CancelledError:
         try:
             await fut
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 — keep CancelledError dominant while surfacing DB failure
+            logger.warning("Ошибка фоновой операции БД при отмене: %s", exc)
         raise
 
 
