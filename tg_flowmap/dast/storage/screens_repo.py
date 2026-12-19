@@ -39,6 +39,98 @@ def upsert_emoji_in_tx(
         )
 
 
+def _insert_message_row(conn: sqlite3.Connection, cap: MessageCapture, screen_id: str | None) -> int:
+    cur = conn.execute(
+        "INSERT INTO messages(bot, chat_id, message_id, version, "
+        "event_type, captured_at, screen_id, raw_text, html, date, "
+        "edit_date, reply_to_msg_id, has_force_reply, emojis_json) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            cap.bot,
+            cap.chat_id,
+            cap.message_id,
+            cap.version,
+            cap.event_type,
+            cap.captured_at,
+            screen_id,
+            cap.raw_text,
+            cap.html,
+            cap.date,
+            cap.edit_date,
+            cap.reply_to_msg_id,
+            int(cap.has_force_reply),
+            json.dumps(cap.emojis, ensure_ascii=False),
+        ),
+    )
+    return require_lastrowid(cur)
+
+
+def _insert_message_details_in_tx(conn: sqlite3.Connection, rowid: int, cap: MessageCapture) -> None:
+    for e in cap.entities:
+        conn.execute(
+            "INSERT INTO entities(message_rowid, type, offset, length, "
+            "url, language, document_id, is_premium, utf16_offset, "
+            "order_index, symbol, collapsed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                rowid,
+                e.type,
+                e.offset,
+                e.length,
+                e.url,
+                e.language,
+                str(e.document_id) if e.document_id is not None else None,
+                int(e.is_premium),
+                e.offset,
+                e.order_index,
+                e.symbol,
+                int(getattr(e, "collapsed", False)),
+            ),
+        )
+    media_ref = None
+    for m in cap.media:
+        mcur = conn.execute(
+            "INSERT INTO media(bot, message_rowid, kind, tg_id, size, "
+            "file_path, caption, has_caption_entities) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                cap.bot,
+                rowid,
+                m.kind,
+                m.tg_id,
+                m.size,
+                m.file_path,
+                m.caption,
+                int(m.has_caption_entities),
+            ),
+        )
+        media_ref = media_ref or mcur.lastrowid
+    if media_ref is not None:
+        conn.execute("UPDATE messages SET media_ref=? WHERE id=?", (media_ref, rowid))
+    emoji_context = "caption" if cap.media else "text"
+    for e in cap.entities:
+        if e.is_premium and e.document_id is not None:
+            upsert_emoji_in_tx(
+                conn=conn,
+                bot=cap.bot,
+                document_id=str(e.document_id),
+                message_id=cap.message_id,
+                symbol=e.symbol,
+                message_rowid=rowid,
+                utf16_offset=e.offset,
+                order_index=e.order_index,
+                context=emoji_context,
+            )
+
+
+def _is_message_version_conflict(exc: sqlite3.IntegrityError) -> bool:
+    # Python 3.10 provides the constraint details without an extended error name.
+    error_name = getattr(exc, "sqlite_errorname", "SQLITE_CONSTRAINT_UNIQUE")
+    return (
+        error_name == "SQLITE_CONSTRAINT_UNIQUE"
+        and str(exc) == "UNIQUE constraint failed: messages.bot, messages.chat_id, "
+        "messages.message_id, messages.version"
+    )
+
+
 class ScreensRepository:
     """Repository for bots, screens, messages, entities, media, and emoji occurrences."""
 
@@ -187,94 +279,12 @@ class ScreensRepository:
                             (cap.bot, cap.chat_id, cap.message_id),
                         ).fetchone()
                         cap.version = row["v"]
-                    cur = conn.execute(
-                        "INSERT INTO messages(bot, chat_id, message_id, version, "
-                        "event_type, captured_at, screen_id, raw_text, html, date, "
-                        "edit_date, reply_to_msg_id, has_force_reply, emojis_json) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (
-                            cap.bot,
-                            cap.chat_id,
-                            cap.message_id,
-                            cap.version,
-                            cap.event_type,
-                            cap.captured_at,
-                            screen_id,
-                            cap.raw_text,
-                            cap.html,
-                            cap.date,
-                            cap.edit_date,
-                            cap.reply_to_msg_id,
-                            int(cap.has_force_reply),
-                            json.dumps(cap.emojis, ensure_ascii=False),
-                        ),
-                    )
-                    rowid = require_lastrowid(cur)
-                    for e in cap.entities:
-                        conn.execute(
-                            "INSERT INTO entities(message_rowid, type, offset, length, "
-                            "url, language, document_id, is_premium, utf16_offset, "
-                            "order_index, symbol, collapsed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (
-                                rowid,
-                                e.type,
-                                e.offset,
-                                e.length,
-                                e.url,
-                                e.language,
-                                str(e.document_id) if e.document_id is not None else None,
-                                int(e.is_premium),
-                                e.offset,
-                                e.order_index,
-                                e.symbol,
-                                int(getattr(e, "collapsed", False)),
-                            ),
-                        )
-                    media_ref = None
-                    for m in cap.media:
-                        mcur = conn.execute(
-                            "INSERT INTO media(bot, message_rowid, kind, tg_id, size, "
-                            "file_path, caption, has_caption_entities) VALUES(?,?,?,?,?,?,?,?)",
-                            (
-                                cap.bot,
-                                rowid,
-                                m.kind,
-                                m.tg_id,
-                                m.size,
-                                m.file_path,
-                                m.caption,
-                                int(m.has_caption_entities),
-                            ),
-                        )
-                        media_ref = media_ref or mcur.lastrowid
-                    if media_ref is not None:
-                        conn.execute("UPDATE messages SET media_ref=? WHERE id=?", (media_ref, rowid))
-                    emoji_context = "caption" if cap.media else "text"
-                    for e in cap.entities:
-                        if e.is_premium and e.document_id is not None:
-                            upsert_emoji_in_tx(
-                                conn=conn,
-                                bot=cap.bot,
-                                document_id=str(e.document_id),
-                                message_id=cap.message_id,
-                                symbol=e.symbol,
-                                message_rowid=rowid,
-                                utf16_offset=e.offset,
-                                order_index=e.order_index,
-                                context=emoji_context,
-                            )
+                    rowid = _insert_message_row(conn, cap, screen_id)
+                    _insert_message_details_in_tx(conn, rowid, cap)
                 return rowid
             except sqlite3.IntegrityError as exc:
-                # Python 3.10 provides the constraint details without an extended error name.
-                error_name = getattr(exc, "sqlite_errorname", "SQLITE_CONSTRAINT_UNIQUE")
-                version_conflict = (
-                    error_name == "SQLITE_CONSTRAINT_UNIQUE"
-                    and str(exc) == "UNIQUE constraint failed: messages.bot, messages.chat_id, "
-                    "messages.message_id, messages.version"
-                )
-                if attempt == 2 or not version_conflict:
+                if attempt == 2 or not _is_message_version_conflict(exc):
                     raise
-                continue
         raise RuntimeError("unreachable")
 
     def latest_message_text(self, bot: str, screen_id: str) -> str:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any
 
 
 def _sanitize_inline_text(value: str) -> str:
@@ -82,14 +82,26 @@ def _extract_screen_buttons(s: Any) -> list:
     return _flatten_rows(getattr(kb, "rows", None))
 
 
+def _format_screens_section(bot_name: str, screens_raw: list[Any]) -> list[str]:
+    screens = _coerce_screens_list(screens_raw)
+    block = [
+        f"- [{_extract_screen_name(s)}]: кнопки -> [{_format_screen_buttons(_extract_screen_buttons(s))}]"
+        for s in screens[:30]
+    ]
+    if len(screens) > 30:
+        block.append(f"... и ещё {len(screens) - 30} экранов")
+    fence = _safe_markdown_fence(block)
+    return [f"### 🗺️ Структура экранов: {bot_name}", f"{fence}text", *block, fence, ""]
+
+
 def generate_llm_benchmark_prompt(
     bot_a_name: str,
-    bot_a_metrics: Dict[str, Any],
+    bot_a_metrics: dict[str, Any],
     bot_b_name: str,
-    bot_b_metrics: Dict[str, Any],
-    bot_a_screens: Optional[list] = None,
-    bot_b_screens: Optional[list] = None,
-    source_warnings: Optional[list[str]] = None,
+    bot_b_metrics: dict[str, Any],
+    bot_a_screens: list | None = None,
+    bot_b_screens: list | None = None,
+    source_warnings: list[str] | None = None,
 ) -> str:
     """
     Generates a prompt-ready markdown string tailored for LLMs (Claude, ChatGPT, Gemini)
@@ -97,17 +109,6 @@ def generate_llm_benchmark_prompt(
     """
     def _fmt(val: Any) -> str:
         return "не измерено" if val is None else str(val)
-
-    a_screens_count = _fmt(bot_a_metrics.get("screens_count", 0))
-    b_screens_count = _fmt(bot_b_metrics.get("screens_count", 0))
-    a_buttons_count = _fmt(bot_a_metrics.get("buttons_count", 0))
-    b_buttons_count = _fmt(bot_b_metrics.get("buttons_count", 0))
-    a_dead_ends = _fmt(bot_a_metrics.get("dead_ends"))
-    b_dead_ends = _fmt(bot_b_metrics.get("dead_ends"))
-    a_missing_back = _fmt(bot_a_metrics.get("missing_back"))
-    b_missing_back = _fmt(bot_b_metrics.get("missing_back"))
-    a_max_depth = _fmt(bot_a_metrics.get("max_depth"))
-    b_max_depth = _fmt(bot_b_metrics.get("max_depth"))
 
     lines = [
         f"# 🤖 Telegram Bot UX Benchmark: {bot_a_name} vs {bot_b_name}",
@@ -122,45 +123,18 @@ def generate_llm_benchmark_prompt(
         "",
         f"| Метрика | {bot_a_name} (Мой бот) | {bot_b_name} (Конкурент / Оппонент) |",
         "|---|---|---|",
-        f"| **Всего экранов** | {a_screens_count} | {b_screens_count} |",
-        f"| **Всего кнопок / действий** | {a_buttons_count} | {b_buttons_count} |",
-        f"| **Макс. глубина навигации** | {a_max_depth} | {b_max_depth} |",
-        f"| **Тупиковые кнопки (Dead-ends)** | {a_dead_ends} | {b_dead_ends} |",
-        f"| **Экраны без кнопки возврата («Назад»)** | {a_missing_back} | {b_missing_back} |",
+        f"| **Всего экранов** | {_fmt(bot_a_metrics.get('screens_count', 0))} | {_fmt(bot_b_metrics.get('screens_count', 0))} |",
+        f"| **Всего кнопок / действий** | {_fmt(bot_a_metrics.get('buttons_count', 0))} | {_fmt(bot_b_metrics.get('buttons_count', 0))} |",
+        f"| **Макс. глубина навигации** | {_fmt(bot_a_metrics.get('max_depth'))} | {_fmt(bot_b_metrics.get('max_depth'))} |",
+        f"| **Тупиковые кнопки (Dead-ends)** | {_fmt(bot_a_metrics.get('dead_ends'))} | {_fmt(bot_b_metrics.get('dead_ends'))} |",
+        f"| **Экраны без кнопки возврата («Назад»)** | {_fmt(bot_a_metrics.get('missing_back'))} | {_fmt(bot_b_metrics.get('missing_back'))} |",
         "",
     ]
 
     if bot_a_screens:
-        screens_a = _coerce_screens_list(bot_a_screens)
-        block_a = []
-        for s in screens_a[:30]:
-            name = _extract_screen_name(s)
-            btns = _format_screen_buttons(_extract_screen_buttons(s))
-            block_a.append(f"- [{name}]: кнопки -> [{btns}]")
-        if len(screens_a) > 30:
-            block_a.append(f"... и ещё {len(screens_a) - 30} экранов")
-        fence_a = _safe_markdown_fence(block_a)
-        lines.append(f"### 🗺️ Структура экранов: {bot_a_name}")
-        lines.append(f"{fence_a}text")
-        lines.extend(block_a)
-        lines.append(fence_a)
-        lines.append("")
-
+        lines.extend(_format_screens_section(bot_a_name, bot_a_screens))
     if bot_b_screens:
-        screens_b = _coerce_screens_list(bot_b_screens)
-        block_b = []
-        for s in screens_b[:30]:
-            name = _extract_screen_name(s)
-            btns = _format_screen_buttons(_extract_screen_buttons(s))
-            block_b.append(f"- [{name}]: кнопки -> [{btns}]")
-        if len(screens_b) > 30:
-            block_b.append(f"... и ещё {len(screens_b) - 30} экранов")
-        fence_b = _safe_markdown_fence(block_b)
-        lines.append(f"### 🗺️ Структура экранов: {bot_b_name}")
-        lines.append(f"{fence_b}text")
-        lines.extend(block_b)
-        lines.append(fence_b)
-        lines.append("")
+        lines.extend(_format_screens_section(bot_b_name, bot_b_screens))
 
     lines.extend([
         "---",

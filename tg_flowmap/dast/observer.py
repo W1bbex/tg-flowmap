@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from .capture import capture_message, extract_buttons
@@ -228,6 +229,13 @@ class ScreenObserver:
         eff_req_input = bool(screen_row["requires_input"]) if screen_row else requires_input
         return msg_rowid, eff_req_input
 
+    async def _download_primary_media(self, msg: Any, capture: MessageCapture) -> None:
+        ctx = self.ctx
+        if capture.media and ctx.navigator is not None and ctx.media_dir is not None:
+            primary_media = next((m for m in capture.media if m.kind != "web_preview"), None)
+            if primary_media is not None:
+                primary_media.file_path = await ctx.navigator.download_media(msg, ctx.media_dir)
+
     async def observe(
         self,
         msg: Any,
@@ -262,51 +270,29 @@ class ScreenObserver:
         if created and context_key and fp == base_fp and base_fp not in ctx.primary_entry_context:
             ctx.primary_entry_context[base_fp] = context_key
         ctx.graph.add_node(screen_id)
-
-        if capture.media and ctx.navigator is not None and ctx.media_dir is not None:
-            primary_media = next((m for m in capture.media if m.kind != "web_preview"), None)
-            if primary_media is not None:
-                primary_media.file_path = await ctx.navigator.download_media(msg, ctx.media_dir)
+        await self._download_primary_media(msg, capture)
 
         ctx.last_observed_route_id = None
         msg_rowid, eff_req_input = await asyncio.to_thread(
-            lambda: self._persist_message_and_route(
-                capture=capture,
-                buttons=buttons,
-                pressable=pressable,
-                screen_id=screen_id,
-                fp=fp,
-                base_fp=base_fp,
-                depth=depth,
-                created=created,
-                became_eligible=became_eligible,
-                prev_depth=prev_depth,
-                create_route=create_route,
-                parent_route_id=parent_route_id,
-                parent_path=parent_path,
-                entry_action=entry_action,
-                entry_button_fp=entry_button_fp,
-                entry_extra=entry_extra,
-                context_key=context_key,
-                requires_input=requires_input,
+            partial(
+                self._persist_message_and_route,
+                capture=capture, buttons=buttons, pressable=pressable,
+                screen_id=screen_id, fp=fp, base_fp=base_fp, depth=depth,
+                created=created, became_eligible=became_eligible, prev_depth=prev_depth,
+                create_route=create_route, parent_route_id=parent_route_id,
+                parent_path=parent_path, entry_action=entry_action,
+                entry_button_fp=entry_button_fp, entry_extra=entry_extra,
+                context_key=context_key, requires_input=requires_input,
             )
         )
 
         if ctx.current_msg is not None and getattr(msg, "id", None) == getattr(ctx.current_msg, "id", None):
             ctx.set_position(
-                screen_id,
-                msg,
-                msg_rowid,
+                screen_id, msg, msg_rowid,
                 route_id=ctx.last_observed_route_id or ctx.current_route_id,
             )
-
         return (
-            ScreenRef(
-                screen_id=screen_id,
-                fingerprint=fp,
-                depth=depth,
-                requires_input=eff_req_input,
-            ),
+            ScreenRef(screen_id=screen_id, fingerprint=fp, depth=depth, requires_input=eff_req_input),
             created,
             msg_rowid,
         )

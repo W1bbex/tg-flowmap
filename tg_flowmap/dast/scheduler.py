@@ -13,10 +13,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import logging
-from pathlib import Path
 import random
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from tg_flowmap.core.fs_utils import safe_bot_slug
@@ -113,6 +113,46 @@ async def _progress_monitor(state: State, bots: list[str], interval: float) -> N
             logger.info(" | ".join(lines))
 
 
+async def _resolve_and_register_bot(
+    client: Any,
+    state: State,
+    global_limiter: GlobalLimiter,
+    flood_gate: FloodGate,
+    username: str,
+) -> tuple[Any | None, str | None]:
+    try:
+        entity = await _resolve_entity(client, username, global_limiter, flood_gate)
+        if not _is_bot_entity(entity):
+            msg = "target is not a Telegram bot"
+            logger.error(
+                "Цель %s не является ботом (id=%r, bot=%r)",
+                username,
+                getattr(entity, "id", None),
+                getattr(entity, "bot", None),
+            )
+            await asyncio.to_thread(state.register_bot, username)
+            await asyncio.to_thread(state.set_bot_status, username, "error", msg)
+            return None, f"error: {msg}"
+        existing = await asyncio.to_thread(state.bot_info, username)
+        existing_chat_id = existing.get("chat_id") if existing else None
+        if existing_chat_id is not None and getattr(entity, "id", None) is not None and int(existing_chat_id) != int(entity.id):
+            msg = f"bot chat_id mismatch ({existing_chat_id} != {entity.id})"
+            logger.error(
+                "Отказ обхода %s: изменился chat_id (%s -> %s), чтобы не смешать данные разных ботов.",
+                username,
+                existing_chat_id,
+                entity.id,
+            )
+            return None, f"error: {msg}"
+        await asyncio.to_thread(state.register_bot, username, entity.id)
+        return entity, None
+    except Exception as e:  # noqa: BLE001
+        logger.error("Ошибка разрешения бота %s: %s", username, e, exc_info=True)
+        await asyncio.to_thread(state.register_bot, username)
+        await asyncio.to_thread(state.set_bot_status, username, "error", f"resolve failed: {e}")
+        return None, f"error: resolve failed: {e}"
+
+
 async def _setup_bot_runner(
     client: Any,
     events: Any,
@@ -134,26 +174,9 @@ async def _setup_bot_runner(
     bot_dir.mkdir(parents=True, exist_ok=True)
     (bot_dir / "media").mkdir(exist_ok=True)
 
-    try:
-        entity = await _resolve_entity(client, username, global_limiter, flood_gate)
-        if not _is_bot_entity(entity):
-            msg = "target is not a Telegram bot"
-            logger.error("Цель %s не является ботом (id=%r, bot=%r)", username, getattr(entity, "id", None), getattr(entity, "bot", None))
-            await asyncio.to_thread(state.register_bot, username)
-            await asyncio.to_thread(state.set_bot_status, username, "error", msg)
-            return None, f"error: {msg}"
-        existing = await asyncio.to_thread(state.bot_info, username)
-        existing_chat_id = existing.get("chat_id") if existing else None
-        if existing_chat_id is not None and getattr(entity, "id", None) is not None and int(existing_chat_id) != int(entity.id):
-            msg = f"bot chat_id mismatch ({existing_chat_id} != {entity.id})"
-            logger.error("Отказ обхода %s: изменился chat_id (%s -> %s), чтобы не смешать данные разных ботов.", username, existing_chat_id, entity.id)
-            return None, f"error: {msg}"
-        await asyncio.to_thread(state.register_bot, username, entity.id)
-    except Exception as e:  # noqa: BLE001
-        logger.error("Ошибка разрешения бота %s: %s", username, e, exc_info=True)
-        await asyncio.to_thread(state.register_bot, username)
-        await asyncio.to_thread(state.set_bot_status, username, "error", f"resolve failed: {e}")
-        return None, f"error: resolve failed: {e}"
+    entity, err = await _resolve_and_register_bot(client, state, global_limiter, flood_gate, username)
+    if err is not None:
+        return None, err
 
     router = EventRouter()
     writer = TimelineWriter(bot_dir / "timeline.jsonl")
@@ -264,7 +287,7 @@ async def _collect_task_statuses(
     if not tasks:
         return statuses
     results = await asyncio.gather(*tasks, return_exceptions=True)
-    for bot, res in zip(scheduled_bots, results):
+    for bot, res in zip(scheduled_bots, results, strict=True):
         if isinstance(res, BaseException):
             statuses[bot] = f"error: {res}"
             await asyncio.to_thread(state.set_bot_status, bot, "error", str(res))
