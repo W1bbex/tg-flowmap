@@ -122,17 +122,14 @@ def test_dast_observer_does_not_import_alt_branch_prober():
 
 ROOT_DIR = PKG_DIR.parent
 ENV_READ_ALLOWLIST: frozenset[str] = frozenset({"tg_flowmap/core/env.py"})
-# Ratchet: pre-existing legacy debt (shrink-only)
-LEGACY_ENV_READ_ALLOWLIST: frozenset[str] = frozenset({"tg_flowmap/dast/auth.py"})
 
 
 def test_env_reads_confined_to_config() -> None:
     """Restrict os.environ/os.getenv reads to dedicated env/config module."""
-    allowed = ENV_READ_ALLOWLIST | LEGACY_ENV_READ_ALLOWLIST
     violations: list[str] = []
     for py_file in sorted(PKG_DIR.rglob("*.py")):
         rel = py_file.relative_to(ROOT_DIR).as_posix()
-        if rel in allowed:
+        if rel in ENV_READ_ALLOWLIST:
             continue
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):

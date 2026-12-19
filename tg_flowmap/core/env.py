@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +34,7 @@ def _candidate_env_paths(target_path: Path) -> list[Path]:
     return candidates
 
 
-def _read_token_from_env_file(env_path: Path) -> Optional[str]:
+def _read_token_from_env_file(env_path: Path) -> str | None:
     try:
         lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except Exception as exc:
@@ -52,7 +51,7 @@ def _read_token_from_env_file(env_path: Path) -> Optional[str]:
     return None
 
 
-def load_env_token(target_path: Path) -> Optional[str]:
+def load_env_token(target_path: Path) -> str | None:
     """Ищет `TELEGRAM_BOT_TOKEN` или `BOT_TOKEN` в окружении и `.env`-файлах."""
     for var in _TOKEN_VARS:
         val = os.environ.get(var)
@@ -65,3 +64,10 @@ def load_env_token(target_path: Path) -> Optional[str]:
             if token is not None:
                 return token
     return None
+
+
+def get_telegram_api_env() -> tuple[str | None, str | None]:
+    """Reads Telegram API credentials (`TELEGRAM_API_ID`/`API_ID`, `TELEGRAM_API_HASH`/`API_HASH`)."""
+    api_id = os.getenv("TELEGRAM_API_ID") or os.getenv("API_ID")
+    api_hash = os.getenv("TELEGRAM_API_HASH") or os.getenv("API_HASH")
+    return api_id, api_hash

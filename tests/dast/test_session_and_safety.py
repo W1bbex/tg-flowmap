@@ -8,12 +8,13 @@
 """
 
 import json
+
 import pytest
 
 from tg_flowmap.compare_loader import load_target_data as _load_target_data
 from tg_flowmap.dast.config import Config
 from tg_flowmap.dast.map_render import _render_map_mmd
-from tg_flowmap.dast.safety import SafetyFilter, WALLET_REGEXES
+from tg_flowmap.dast.safety import WALLET_REGEXES, SafetyFilter
 
 
 def test_session_isolation_from_custom_output_dir(tmp_path):
@@ -170,6 +171,7 @@ def test_run_compare_fails_when_source_missing(tmp_path):
 
 def test_auth_put_your_api_id() -> None:
     import asyncio
+
     from tg_flowmap.dast.auth import create_client
 
     async def _run():
@@ -185,6 +187,7 @@ def test_auth_put_your_api_id() -> None:
 
 def test_auth_placeholder_api_hash_rejected(tmp_path):
     import asyncio
+
     from tg_flowmap.dast.auth import create_client
 
     bad_cfg = Config(root=tmp_path, api_id=12345, api_hash="YOUR_TELEGRAM_API_HASH")
@@ -198,6 +201,7 @@ def test_auth_hardens_session_file_and_dedicated_dir_permissions(tmp_path, monke
     import stat
     from pathlib import Path
     from types import SimpleNamespace
+
     import tg_flowmap.dast.auth as auth_mod
 
     sess_dir = tmp_path / "sessions"
@@ -285,6 +289,7 @@ def test_auth_hardens_session_file_and_dedicated_dir_permissions(tmp_path, monke
 
 def test_shared_external_dir_not_chmodded_and_utf8_write_limit(tmp_path, monkeypatch):
     from pathlib import Path
+
     import tg_flowmap.dast.auth as auth_mod
     from tg_flowmap.core.fs_utils import atomic_write_bytes
 
@@ -319,6 +324,7 @@ def test_shared_external_dir_not_chmodded_and_utf8_write_limit(tmp_path, monkeyp
 def test_scheduler_rejects_bot_chat_id_mismatch(tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace
+
     import tg_flowmap.dast.scheduler as sched_mod
     from tg_flowmap.dast.ratelimit import FloodGate, GlobalLimiter
     from tg_flowmap.dast.safety import SafetyFilter
@@ -362,4 +368,85 @@ def test_scheduler_rejects_bot_chat_id_mismatch(tmp_path, monkeypatch):
         assert state.bot_info("@reused_bot")["chat_id"] == 1001
     finally:
         state.close()
+
+
+def test_create_client_uses_env_credentials_and_ensure_authorized_starts(tmp_path, monkeypatch):
+    import asyncio
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    import tg_flowmap.dast.auth as auth_mod
+
+    created_args: list[tuple[str, int, str]] = []
+
+    class FakeTelegramClient:
+        def __init__(self, session_path: str, api_id: int, api_hash: str) -> None:
+            created_args.append((session_path, api_id, api_hash))
+
+    fake_telethon = ModuleType("telethon")
+    fake_telethon.TelegramClient = FakeTelegramClient  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "telethon", fake_telethon)
+    monkeypatch.setenv("TELEGRAM_API_ID", "555666")
+    monkeypatch.setenv("TELEGRAM_API_HASH", "fedcba9876543210")
+
+    cfg = Config(root=tmp_path, api_id=0, api_hash="", session_name="env_sess")
+    client = asyncio.run(auth_mod.create_client(cfg))
+    assert isinstance(client, FakeTelegramClient)
+    assert created_args == [(str(cfg.session_path), 555666, "fedcba9876543210")]
+
+    events: list[str] = []
+    auth_state = {"ok": False}
+
+    class FakeAuthClient:
+        def __init__(self, filename: str) -> None:
+            self.session = SimpleNamespace(filename=filename)
+
+        async def connect(self) -> None:
+            events.append("connect")
+
+        async def is_user_authorized(self) -> bool:
+            return auth_state["ok"]
+
+        async def start(self) -> None:
+            events.append("start")
+            auth_state["ok"] = True
+
+    sess_file = tmp_path / "env_sess.session"
+    sess_file.write_bytes(b"s")
+    assert asyncio.run(auth_mod.ensure_authorized(FakeAuthClient(str(sess_file)))) is True
+    assert events == ["connect", "start"]
+
+
+def test_auth_permission_helpers_handle_oserror_and_existing_file(tmp_path, monkeypatch, caplog):
+    import tg_flowmap.dast.auth as auth_mod
+
+    sess_file = tmp_path / "already.session"
+    sess_file.write_bytes(b"x")
+    auth_mod._precreate_session_file(sess_file)
+
+    missing_file = tmp_path / "cannot_stat.session"
+    with caplog.at_level("WARNING", logger="tg_flowmap.dast.auth"):
+        auth_mod._chmod_if_too_open(missing_file, 0o600, "Права session-файла")
+    assert "Не удалось ограничить права" in caplog.text
+
+    def bad_resolve(self):
+        raise OSError("resolve boom")
+
+    monkeypatch.setattr(auth_mod.Path, "resolve", bad_resolve)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="tg_flowmap.dast.auth"):
+        auth_mod._harden_session_dir(tmp_path / "sub", tmp_path, parent_was_missing=True)
+    assert "Не удалось проверить права каталога" in caplog.text
+
+    def bad_open(*_args, **_kwargs):
+        raise OSError("open boom")
+
+    monkeypatch.setattr(auth_mod.os, "open", bad_open)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="tg_flowmap.dast.auth"):
+        auth_mod._precreate_session_file(tmp_path / "new.session")
+    assert "Не удалось создать session-файл" in caplog.text
+
+    assert isinstance(auth_mod._is_posix(), bool)
+
 

@@ -8,6 +8,8 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from tg_flowmap.core.env import get_telegram_api_env
+
 from .config import Config
 
 logger = logging.getLogger(__name__)
@@ -86,8 +88,9 @@ async def create_client(cfg: Config) -> Any:
     """Создаёт TelegramClient (session-файл в папке проекта)."""
     from telethon import TelegramClient
 
-    api_id = cfg.api_id or os.getenv("TELEGRAM_API_ID") or os.getenv("API_ID")
-    api_hash = cfg.api_hash or os.getenv("TELEGRAM_API_HASH") or os.getenv("API_HASH")
+    env_api_id, env_api_hash = get_telegram_api_env()
+    api_id = cfg.api_id or env_api_id
+    api_hash = cfg.api_hash or env_api_hash
 
     placeholder_markers = ("PUT_YOUR", "YOUR_TELEGRAM_API_HASH")
     try:
