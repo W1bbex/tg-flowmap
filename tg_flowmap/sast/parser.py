@@ -112,6 +112,13 @@ class AstParser:
     )
 
     def __init__(self) -> None:
+        self._start_analysis()
+
+    def reset(self) -> None:
+        """Keep earlier keyboard resolvers bound to their original analysis."""
+        self._start_analysis()
+
+    def _start_analysis(self) -> None:
         self.state = AstParseState()
         self.keyboards: KeyboardStore = KeyboardStore(self.state)
         self.keyboard_parser = KeyboardParser(self.state, self.keyboards)
@@ -121,21 +128,6 @@ class AstParser:
         self.dispatch_parser = DispatchParser(self.state, self.keyboard_parser, self.keyboards)
         self.route_extractor = RouteExtractor(self.state, self.dispatch_parser, self._add_node)
         self._has_interactive_bot_signals = False
-
-    def reset(self) -> None:
-        """Resets all parsed state containers while preserving composed service instances."""
-        self.state = AstParseState()
-        self._has_interactive_bot_signals = False
-        self.keyboards = KeyboardStore(self.state, self.keyboard_parser.get_keyboard)
-        self.keyboard_parser.state = self.state
-        self.keyboard_parser.keyboards = self.keyboards
-        self.keyboard_parser.clear_caches()
-        self.consolidator.state = self.state
-        self.command_parser.state = self.state
-        self.command_parser.clear_caches()
-        self.dispatch_parser.state = self.state
-        self.dispatch_parser.keyboards = self.keyboards
-        self.route_extractor.state = self.state
 
     @property
     def has_bot_signals(self) -> bool:

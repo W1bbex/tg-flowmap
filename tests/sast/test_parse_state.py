@@ -61,6 +61,7 @@ def beta_kb():
     )
 
     parser.parse_file(file_a)
+    old_store = parser.keyboards
     snapshot = parser.state
     assert "cmd:/start" in snapshot.nodes
     assert "alpha_kb" in parser.keyboards
@@ -73,6 +74,11 @@ def beta_kb():
 
     parser.parse_file(file_b, reset=True)
     assert parser.state is not snapshot
+    assert "alpha_kb" in old_store.keys()
+    assert "beta_kb" not in list(old_store)
+    assert "beta_kb" not in old_store
+    with pytest.raises(KeyError):
+        old_store["beta_kb"]
     assert "cmd:/start" in snapshot.nodes
     assert "cmd:/start" not in parser.nodes
     assert "alpha_kb" not in parser.keyboards

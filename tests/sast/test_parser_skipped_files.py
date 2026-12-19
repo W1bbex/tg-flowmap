@@ -57,14 +57,14 @@ def test_parse_dir_skips_pass2_for_files_failing_pass1b(tmp_path: Path, monkeypa
     )
 
     parser = AstParser()
-    orig_extract_keyboards = parser.keyboard_parser.extract_keyboards
+    orig_extract_keyboards = type(parser.keyboard_parser).extract_keyboards
 
-    def flaky_extract_keyboards(tree, filepath):
+    def flaky_extract_keyboards(component, tree, filepath):
         if filepath == bad_file:
             raise RuntimeError("boom in pass 1b")
-        return orig_extract_keyboards(tree, filepath)
+        return orig_extract_keyboards(component, tree, filepath)
 
-    monkeypatch.setattr(parser.keyboard_parser, "extract_keyboards", flaky_extract_keyboards)
+    monkeypatch.setattr(type(parser.keyboard_parser), "extract_keyboards", flaky_extract_keyboards)
     parser.parse_dir(tmp_path)
 
     assert "cb:bad_route" not in parser.nodes

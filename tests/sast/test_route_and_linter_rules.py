@@ -198,7 +198,7 @@ def test_parse_dir_missing_path_and_parse_file_phase_isolation(tmp_path: Path, m
 
     sample = tmp_path / "sample.py"
     sample.write_text("x = 1\n", encoding="utf-8")
-    monkeypatch.setattr(parser.route_extractor, "extract_handlers", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(type(parser.route_extractor), "extract_handlers", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
     parser.parse_file(sample)
     assert any(p == sample and "RuntimeError: boom" in msg for p, msg in parser.skipped_files)
     assert sample not in parser.parsed_files
