@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import ast
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 from tg_flowmap.sast.eval_calls import eval_call, eval_dict_comp, eval_list_comp, eval_set_comp
 from tg_flowmap.sast.eval_ops import (
@@ -41,8 +42,8 @@ __all__ = [
 def _resolve_scoped_binding(
     name_id: str,
     val: Any,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     *,
     in_local: bool,
     depth: int,
@@ -73,8 +74,8 @@ def _resolve_scoped_binding(
 
 def _eval_name(
     node: ast.Name,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -106,8 +107,8 @@ def _eval_name(
 
 def _eval_attribute(
     node: ast.Attribute,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -128,14 +129,14 @@ def _eval_attribute(
 
 def _eval_dict(
     node: ast.Dict,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
 ) -> Any:
-    out: Dict[Any, Any] = {}
-    for k, v in zip(node.keys, node.values):
+    out: dict[Any, Any] = {}
+    for k, v in zip(node.keys, node.values, strict=True):
         if k is None:
             unpacked = eval_fn(v, local_vars, global_vars, depth + 1, max_depth)
             if isinstance(unpacked, dict):
@@ -149,8 +150,8 @@ def _eval_dict(
 
 def _eval_list(
     node: ast.List,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -160,8 +161,8 @@ def _eval_list(
 
 def _eval_tuple(
     node: ast.Tuple,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -171,8 +172,8 @@ def _eval_tuple(
 
 def _eval_set(
     node: ast.Set,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -189,8 +190,8 @@ def _eval_set(
 
 def _eval_subscript(
     node: ast.Subscript,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -216,7 +217,7 @@ def _eval_subscript(
     return None
 
 
-NODE_EVALUATORS: Dict[type, Callable[..., Any]] = {
+NODE_EVALUATORS: dict[type, Callable[..., Any]] = {
     ast.Constant: eval_constant,
     ast.UnaryOp: eval_unary_op,
     ast.BinOp: eval_bin_op,
@@ -240,8 +241,8 @@ NODE_EVALUATORS: Dict[type, Callable[..., Any]] = {
 
 def evaluate_ast_node(
     node: ast.AST,
-    local_vars: Optional[Dict[str, Any]] = None,
-    global_vars: Optional[Dict[str, Any]] = None,
+    local_vars: dict[str, Any] | None = None,
+    global_vars: dict[str, Any] | None = None,
     depth: int = 0,
     max_depth: int = 20,
 ) -> Any:
@@ -261,14 +262,14 @@ def evaluate_ast_node(
 
 def ast_to_value(
     node: ast.AST,
-    local_vars: Optional[Dict[str, Any]] = None,
-    global_vars: Optional[Dict[str, Any]] = None,
+    local_vars: dict[str, Any] | None = None,
+    global_vars: dict[str, Any] | None = None,
 ) -> Any:
     """Публичный хелпер для вычисления AST-узла в статическое значение."""
     return evaluate_ast_node(node, local_vars, global_vars)
 
 
-def _extract_assign_constant(node: ast.Assign, constants: Dict[str, Any]) -> None:
+def _extract_assign_constant(node: ast.Assign, constants: dict[str, Any]) -> None:
     val = evaluate_ast_node(node.value, global_vars=constants)
     for target in node.targets:
         if isinstance(target, ast.Name):
@@ -281,7 +282,7 @@ def _extract_assign_constant(node: ast.Assign, constants: Dict[str, Any]) -> Non
             and isinstance(val, (list, tuple))
             and len(target.elts) == len(val)
         ):
-            for elt, item in zip(target.elts, val):
+            for elt, item in zip(target.elts, val, strict=True):
                 assert isinstance(elt, ast.Name)
                 constants[elt.id] = item
 
@@ -295,8 +296,8 @@ def _is_enum_class(node: ast.ClassDef) -> bool:
 
 def _extract_enum_member_value(
     stmt: ast.Assign,
-    enum_fields: Dict[str, Any],
-    constants: Dict[str, Any],
+    enum_fields: dict[str, Any],
+    constants: dict[str, Any],
 ) -> tuple[bool, Any]:
     raw_val = evaluate_ast_node(stmt.value, local_vars=enum_fields, global_vars=constants)
     is_alias_or_member = isinstance(raw_val, StaticEnumMember)
@@ -308,9 +309,9 @@ def _extract_enum_member_value(
     return is_static, member_val
 
 
-def _extract_enum_class_constants(node: ast.ClassDef, constants: Dict[str, Any]) -> None:
-    enum_fields: Dict[str, Any] = {}
-    canonical_by_val: Dict[tuple[type, Any], StaticEnumMember] = {}
+def _extract_enum_class_constants(node: ast.ClassDef, constants: dict[str, Any]) -> None:
+    enum_fields: dict[str, Any] = {}
+    canonical_by_val: dict[tuple[type, Any], StaticEnumMember] = {}
     for stmt in node.body:
         if not isinstance(stmt, ast.Assign):
             continue
@@ -330,9 +331,9 @@ def _extract_enum_class_constants(node: ast.ClassDef, constants: Dict[str, Any])
         constants[node.name] = StaticRecord(enum_fields)
 
 
-def extract_module_constants(tree: ast.AST) -> Dict[str, Any]:
+def extract_module_constants(tree: ast.AST) -> dict[str, Any]:
     """Extracts top-level constants (UPPERCASE or PascalCase) from module AST."""
-    constants: Dict[str, Any] = {}
+    constants: dict[str, Any] = {}
     if not isinstance(tree, ast.Module):
         return constants
     for node in tree.body:

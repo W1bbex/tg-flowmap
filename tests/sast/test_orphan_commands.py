@@ -4,8 +4,8 @@
 
 from pathlib import Path
 
-from tg_flowmap.sast.parser import AstParser
 from tg_flowmap.sast.analyzer import GraphAnalyzer
+from tg_flowmap.sast.parser import AstParser
 
 
 def test_orphan_command_detected_when_missing_from_set_my_commands(tmp_path: Path):

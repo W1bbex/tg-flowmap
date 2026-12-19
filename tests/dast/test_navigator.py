@@ -264,9 +264,9 @@ def test_navigator_press_button_covers_blocked_callback_reply_unsupported_and_er
 
 
 def _make_navigator_with_blocked_button(cfg, state, tmp_path):
-    from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
-    from tg_flowmap.dast.ratelimit import FloodGate
     from tg_flowmap.dast.navigator import Navigator
+    from tg_flowmap.dast.ratelimit import FloodGate
+    from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
 
     writer = TimelineWriter(tmp_path / "nav_guard.jsonl")
     logger = ActionLogger(state, writer)
@@ -416,6 +416,7 @@ def test_press_button_skips_wait_result_on_floodwait_and_rpc_error_but_waits_on_
 
 def test_event_router_adaptive_stabilization_fast_exit_vs_loading_stub():
     import time
+
     from conftest import FakeMessage, inline_markup
 
     async def scenario():

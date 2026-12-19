@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from tg_flowmap.core.comparison_metrics import (
     collect_dast_schema_warnings,
-    count_dast_buttons as count_dast_buttons,
     extract_metrics_from_bot_map,
     extract_metrics_from_dast,
     extract_metrics_from_dast_graph,
@@ -13,13 +12,19 @@ from tg_flowmap.core.comparison_metrics import (
     extract_snapshot_metrics,
     issue_type_of,
 )
+from tg_flowmap.core.comparison_metrics import (
+    count_dast_buttons as count_dast_buttons,
+)
 from tg_flowmap.core.export_publisher import (
     INCOMPLETE_EXPORT_MARKER as INCOMPLETE_EXPORT_MARKER,
+)
+from tg_flowmap.core.export_publisher import (
     export_report_pair,
+)
+from tg_flowmap.core.export_publisher import (
     has_incomplete_export_marker as has_incomplete_export_marker,
 )
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt
-
 
 _CRAWL_COUNT_NOTES = (
     ("frontier_remaining", "осталось в очереди: {value}"),
@@ -94,9 +99,9 @@ class BotComparator:
     def __init__(
         self,
         bot_a_name: str,
-        bot_a_data: Dict[str, Any],
+        bot_a_data: dict[str, Any],
         bot_b_name: str,
-        bot_b_data: Dict[str, Any],
+        bot_b_data: dict[str, Any],
     ):
         if bot_a_name == bot_b_name:
             self.bot_a_name = f"{bot_a_name} [A]"
@@ -119,7 +124,7 @@ class BotComparator:
             return extract_sast_screens(bot_data)
         return None
 
-    def _resolve_metrics(self) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    def _resolve_metrics(self) -> tuple[dict[str, Any], dict[str, Any]]:
         def resolve(data: Any) -> dict[str, Any]:
             return extract_snapshot_metrics(
                 data,
@@ -187,7 +192,7 @@ class BotComparator:
         ]
         return "\n".join(lines)
 
-    def export(self, output_dir: Path) -> Dict[str, Path]:
+    def export(self, output_dir: Path) -> dict[str, Path]:
         """Saves comparison.md and llm_prompt.md into output_dir without extra user flags."""
         metrics_a, metrics_b = self._resolve_metrics()
         comp_text = self.build_comparison_markdown()

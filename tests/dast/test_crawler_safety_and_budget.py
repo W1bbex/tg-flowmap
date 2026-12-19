@@ -1,12 +1,14 @@
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
-from tg_flowmap.dast.crawler import BotCrawler
+
 from tg_flowmap.dast.config import Config
-from tg_flowmap.dast.state import State
+from tg_flowmap.dast.crawler import BotCrawler
 from tg_flowmap.dast.models import ButtonRef
 from tg_flowmap.dast.safety import SafetyFilter
+from tg_flowmap.dast.state import State
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
 
 
@@ -324,6 +326,7 @@ def test_maybe_answer_input_and_mid_screen_reposition_failure(tmp_path: Path):
 def test_action_budget_enforced_before_local_path_and_direct_action(tmp_path: Path):
     """Проверка бюджета до внешнего клика в execute_local_path и execute_direct_action."""
     from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
+
     from tg_flowmap.dast.crawler_helpers import AbortScan
     from tg_flowmap.dast.navigation_graph import EdgeInfo
 
@@ -399,6 +402,7 @@ def test_crawler_keyboard_interrupt_sets_paused(tmp_path: Path):
 def test_dast_hot_coroutines_offload_state_calls_to_thread(tmp_path: Path):
     """Горячие DAST-корутины не вызывают методы State на потоке event loop."""
     import threading
+
     from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
 
     db_file = tmp_path / "thread_offload.db"
@@ -526,6 +530,7 @@ def test_crawler_stops_on_input_screen_with_buttons_and_blocks_price_actions(tmp
 def test_live_safety_uses_raw_text_with_price_and_force_reply_not_text_norm(tmp_path: Path):
     from conftest import FakeMessage, FakeNavigator, make_crawler
     from telethon.tl.types import ReplyKeyboardForceReply
+
     from tg_flowmap.dast.navigator import PressOutcome
 
     state = State(tmp_path / "live_raw.db")

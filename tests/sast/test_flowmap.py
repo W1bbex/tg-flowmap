@@ -12,7 +12,6 @@ from tg_flowmap.sast.analyzer import GraphAnalyzer
 from tg_flowmap.sast.parser import AstParser
 from tg_flowmap.visualizer.html_builder import HtmlVisualizer
 
-
 SAMPLE_BOT_CODE = '''
 def main_menu():
     buttons = [
@@ -403,7 +402,9 @@ def test_build_sast_markdown_report_renders_buttons_and_issues(tmp_path: Path):
 def test_sast_output_stem_prevents_silent_cross_project_overwrite(tmp_path: Path):
     import sys
     from unittest.mock import patch
+
     import pytest
+
     from tg_flowmap.cli import main as cli_main
 
     proj_a = tmp_path / "project_a"
@@ -465,6 +466,7 @@ async def start_cmd(message):
 
 def test_empty_directory_reports_no_sources_in_markdown_json_and_stdout(tmp_path: Path, capsys):
     import json
+
     from tg_flowmap.cli import run_analysis
 
     empty_dir = tmp_path / "reports_only"

@@ -53,9 +53,11 @@ Separator: Any = None
 CUSTOM_STYLE: Any = None
 
 try:
-    from rich.console import Console
     import questionary as _questionary
-    from questionary import Choice as _Choice, Separator as _Separator, Style as _Style
+    from questionary import Choice as _Choice
+    from questionary import Separator as _Separator
+    from questionary import Style as _Style
+    from rich.console import Console
 
     HAS_RICH_UI = True
     console = Console(legacy_windows=False)

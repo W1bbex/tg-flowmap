@@ -2,11 +2,11 @@
 версионность сообщений, emoji documents/occurrences, frontier/persistence,
 изоляция ботов, mark_stale_pending, reset."""
 
+from conftest import FakeMessage
 from telethon.tl.types import MessageEntityCustomEmoji
 
 from tg_flowmap.dast.capture import capture_message
 from tg_flowmap.dast.fingerprint import route_fingerprint, screen_fingerprint, screen_id_of
-from conftest import FakeMessage
 
 BOT = "@bot_a"
 BOT2 = "@bot_b"
@@ -66,7 +66,7 @@ def test_emoji_documents_dedupe_occurrences_grow(state):
     """Один Premium emoji в сотнях сообщений: documents уникальны,
     occurrences — на каждое использование."""
     doc_id = 53123456789
-    for i, offset in enumerate([0, 4, 8]):
+    for i, _offset in enumerate([0, 4, 8]):
         msg = FakeMessage(100 + i, "🥇x" * 1)
         msg.entities = [MessageEntityCustomEmoji(offset=0, length=2, document_id=doc_id)]
         cap = capture_message(msg, BOT, "new", state=state)
@@ -261,6 +261,7 @@ def test_sqlite_isolation_level_none(tmp_path):
 def test_state_exec_rollback_on_error(tmp_path):
     """Ensures failed _exec rolls back implicit transaction and avoids OperationalError."""
     import sqlite3
+
     from tg_flowmap.dast.state import State
 
     state = State(tmp_path / "rollback_test.db")

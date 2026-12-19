@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from tg_flowmap.core.routes import RouteKind, RoutePattern, legacy_route_patterns
 
@@ -9,27 +9,27 @@ from tg_flowmap.core.routes import RouteKind, RoutePattern, legacy_route_pattern
 @dataclass
 class Button:
     text: str
-    callback_data: Optional[str] = None
-    url: Optional[str] = None
-    icon_custom_emoji_id: Optional[str] = None
-    style: Optional[str] = None
-    web_app: Optional[str] = None
-    switch_inline_query: Optional[str] = None
-    switch_inline_query_chosen_chat: Optional[str] = None
-    copy_text: Optional[str] = None
-    login_url: Optional[str] = None
-    callback_game: Optional[str] = None
-    pay: Optional[bool] = None
-    line_number: Optional[int] = None
-    callback_dynamic: Optional[bool] = None
+    callback_data: str | None = None
+    url: str | None = None
+    icon_custom_emoji_id: str | None = None
+    style: str | None = None
+    web_app: str | None = None
+    switch_inline_query: str | None = None
+    switch_inline_query_chosen_chat: str | None = None
+    copy_text: str | None = None
+    login_url: str | None = None
+    callback_game: str | None = None
+    pay: bool | None = None
+    line_number: int | None = None
+    callback_dynamic: bool | None = None
     callback_structured_route: bool = False
     unverified: bool = False
-    request_kind: Optional[str] = None
+    request_kind: str | None = None
     dead_end: bool = False
-    switch_inline_query_current_chat: Optional[str] = None
+    switch_inline_query_current_chat: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
-        res: Dict[str, Any] = {
+    def to_dict(self) -> dict[str, Any]:
+        res: dict[str, Any] = {
             "text": self.text,
             "callback_data": self.callback_data,
             "url": self.url,
@@ -57,15 +57,15 @@ class Button:
 @dataclass
 class Keyboard:
     name: str
-    rows: List[List[Button]] = field(default_factory=list)
+    rows: list[list[Button]] = field(default_factory=list)
     keyboard_type: str = "inline"  # "inline" or "reply"
     source_file: str = ""
-    line_number: Optional[int] = None
+    line_number: int | None = None
 
-    def all_buttons(self) -> List[Button]:
+    def all_buttons(self) -> list[Button]:
         return [btn for row in self.rows for btn in row]
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "rows": [[btn.to_dict() for btn in row] for row in self.rows],
@@ -81,22 +81,22 @@ class MessageNode:
     id: str
     title: str
     text_template: str = ""
-    keyboard: Optional[Keyboard] = None
+    keyboard: Keyboard | None = None
     source_file: str = ""
-    line_number: Optional[int] = None
+    line_number: int | None = None
     trigger_type: str = "callback"  # "command", "callback", "entry"
     trigger_pattern: str = ""
-    aliases: List[str] = field(default_factory=list)
+    aliases: list[str] = field(default_factory=list)
     node_type: str = "message"  # "command", "message", "callback", "popup"
     is_alert: bool = False
-    popup_text: Optional[str] = None
-    callback_aliases: Optional[List[str]] = None
-    routes: Optional[List[RoutePattern]] = None
+    popup_text: str | None = None
+    callback_aliases: list[str] | None = None
+    routes: list[RoutePattern] | None = None
     has_partial_filter: bool = False
-    state_scope: Optional[str] = None
-    handler_id: Optional[str] = None
+    state_scope: str | None = None
+    handler_id: str | None = None
 
-    def route_patterns(self, kind: RouteKind) -> List[RoutePattern]:
+    def route_patterns(self, kind: RouteKind) -> list[RoutePattern]:
         if self.routes is not None:
             return [route for route in self.routes if route.kind == kind]
         return legacy_route_patterns(
@@ -108,7 +108,7 @@ class MessageNode:
             callback_aliases=self.callback_aliases,
         )
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "title": self.title,
@@ -137,7 +137,7 @@ class Edge:
     is_back: bool = False
     status: str = "ok"  # "ok", "dead_end", "dynamic", "unresolved"
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "from_node_id": self.from_node_id,
             "to_node_id": self.to_node_id,
@@ -155,9 +155,9 @@ class Issue:
     message: str
     node_id: str = ""
     source_file: str = ""
-    line_number: Optional[int] = None
+    line_number: int | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "severity": self.severity,
             "issue_type": self.issue_type,
@@ -170,13 +170,13 @@ class Issue:
 
 @dataclass
 class BotMap:
-    nodes: Dict[str, MessageNode] = field(default_factory=dict)
-    edges: List[Edge] = field(default_factory=list)
-    issues: List[Issue] = field(default_factory=list)
-    stats: Dict[str, Any] = field(default_factory=dict)
-    custom_emojis: Dict[str, str] = field(default_factory=dict)
+    nodes: dict[str, MessageNode] = field(default_factory=dict)
+    edges: list[Edge] = field(default_factory=list)
+    issues: list[Issue] = field(default_factory=list)
+    stats: dict[str, Any] = field(default_factory=dict)
+    custom_emojis: dict[str, str] = field(default_factory=dict)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "nodes": {k: v.to_dict() for k, v in self.nodes.items()},
             "edges": [e.to_dict() for e in self.edges],

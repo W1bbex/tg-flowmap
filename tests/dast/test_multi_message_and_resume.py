@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from conftest import FakeMessage, FakeNavigator, LimiterStub, inline_markup, make_crawler
+
 from tg_flowmap.dast.crawler import BotCrawler
 from tg_flowmap.dast.models import PressOutcome
 from tg_flowmap.dast.navigator import EventRouter, Navigator

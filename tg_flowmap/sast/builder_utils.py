@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.evaluator import ast_to_value
@@ -424,7 +425,7 @@ def _apply_tuple_target_binding(
     bind_kwargs: dict[str, Any],
 ) -> None:
     if isinstance(unwrapped_val, (ast.Tuple, ast.List)) and len(t_seq.elts) == len(unwrapped_val.elts):
-        for elt_t, elt_v in zip(t_seq.elts, unwrapped_val.elts):
+        for elt_t, elt_v in zip(t_seq.elts, unwrapped_val.elts, strict=True):
             if elt_name := extract_receiver_name(elt_t):
                 _bind_assigned_target([elt_name], elt_v, **bind_kwargs)
     elif isinstance(unwrapped_val, ast.Call) and tuple_call_bindings is not None:

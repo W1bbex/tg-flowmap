@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any
 
 from tg_flowmap.sast.ast_bindings import (
     MAX_STATIC_LOOP_ITERS,
@@ -21,7 +22,7 @@ from tg_flowmap.sast.evaluator import ast_to_value
 from tg_flowmap.sast.parse_state import AstParseState, get_command_helper_for_file, get_constants_for_file
 
 
-def clean_command_value(val: Any) -> Optional[str]:
+def clean_command_value(val: Any) -> str | None:
     if not isinstance(val, str):
         return None
     cleaned = val.strip()
@@ -54,13 +55,13 @@ class CommandListParser:
     def _resolve_bound_exprs(
         self,
         exprs: list[ast.AST],
-        tree: Optional[ast.AST],
+        tree: ast.AST | None,
         visited_names: set[str],
         active_constants: dict[str, Any],
         scope_bindings: BindingsMap,
         module_bindings: BindingsMap,
         definite: bool,
-        current_filepath: Optional[Path],
+        current_filepath: Path | None,
     ) -> None:
         if not exprs or len(exprs) > 1:
             self.state.ambiguous_menu_commands = True
@@ -79,8 +80,8 @@ class CommandListParser:
     def _lookup_command_helper(
         self,
         call_node: ast.Call,
-        current_filepath: Optional[Path],
-    ) -> Optional[tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+        current_filepath: Path | None,
+    ) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None:
         filepath = current_filepath or self.state.current_filepath
         qual_name = extract_receiver_name(call_node.func)
         bare_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "") or ""
@@ -104,12 +105,12 @@ class CommandListParser:
         self,
         elt: ast.Name,
         consts: dict[str, Any],
-        scope_bindings: Optional[BindingsMap],
-        module_bindings: Optional[BindingsMap],
-        visited_names: Optional[set[str]],
+        scope_bindings: BindingsMap | None,
+        module_bindings: BindingsMap | None,
+        visited_names: set[str] | None,
         local_vars: dict[str, Any],
         eval_consts: dict[str, Any],
-    ) -> Optional[str]:
+    ) -> str | None:
         visited = set(visited_names or ())
         if elt.id not in visited:
             visited.add(elt.id)
@@ -130,11 +131,11 @@ class CommandListParser:
     def extract_single_bot_command(
         self,
         elt: ast.AST,
-        active_constants: Optional[dict[str, Any]] = None,
-        scope_bindings: Optional[BindingsMap] = None,
-        module_bindings: Optional[BindingsMap] = None,
-        visited_names: Optional[set[str]] = None,
-    ) -> Optional[str]:
+        active_constants: dict[str, Any] | None = None,
+        scope_bindings: BindingsMap | None = None,
+        module_bindings: BindingsMap | None = None,
+        visited_names: set[str] | None = None,
+    ) -> str | None:
         """Извлекает имя команды из BotCommand-вызова, словаря, кортежа, имени или константы."""
         consts = active_constants if active_constants is not None else get_constants_for_file(self.state)
         local_vars, eval_consts = build_eval_locals(scope_bindings, module_bindings, consts)
@@ -148,7 +149,7 @@ class CommandListParser:
                     return clean_command_value(ast_to_value(kw.value, local_vars, eval_consts))
             return clean_command_value(ast_to_value(elt.args[0], local_vars, eval_consts)) if elt.args else None
         if isinstance(elt, ast.Dict):
-            for k, v in zip(elt.keys, elt.values):
+            for k, v in zip(elt.keys, elt.values, strict=True):
                 if isinstance(k, ast.Constant) and k.value in ("command", "cmd"):
                     return clean_command_value(ast_to_value(v, local_vars, eval_consts))
         if isinstance(elt, (ast.Tuple, ast.List)) and elt.elts:
@@ -160,14 +161,14 @@ class CommandListParser:
     def _parse_sequence(
         self,
         node: ast.List | ast.Tuple,
-        tree: Optional[ast.AST],
-        visited_names: Optional[set[str]],
+        tree: ast.AST | None,
+        visited_names: set[str] | None,
         consts: dict[str, Any],
-        scope_bindings: Optional[BindingsMap],
-        module_bindings: Optional[BindingsMap],
+        scope_bindings: BindingsMap | None,
+        module_bindings: BindingsMap | None,
         definite: bool,
-        visited_helpers: Optional[set[str]],
-        current_filepath: Optional[Path],
+        visited_helpers: set[str] | None,
+        current_filepath: Path | None,
     ) -> None:
         for elt in node.elts:
             if isinstance(elt, ast.Starred):
@@ -189,8 +190,8 @@ class CommandListParser:
         self,
         node: ast.ListComp,
         consts: dict[str, Any],
-        scope_bindings: Optional[BindingsMap],
-        module_bindings: Optional[BindingsMap],
+        scope_bindings: BindingsMap | None,
+        module_bindings: BindingsMap | None,
         definite: bool,
     ) -> bool:
         if len(node.generators) != 1:
@@ -222,21 +223,21 @@ class CommandListParser:
         self,
         dict_node: ast.Dict,
         key_expr: ast.expr,
-        default_expr: Optional[ast.expr],
-        tree: Optional[ast.AST],
-        visited_names: Optional[set[str]],
+        default_expr: ast.expr | None,
+        tree: ast.AST | None,
+        visited_names: set[str] | None,
         consts: dict[str, Any],
-        scope_bindings: Optional[BindingsMap],
-        module_bindings: Optional[BindingsMap],
+        scope_bindings: BindingsMap | None,
+        module_bindings: BindingsMap | None,
         definite: bool,
-        visited_helpers: Optional[set[str]],
-        current_filepath: Optional[Path],
+        visited_helpers: set[str] | None,
+        current_filepath: Path | None,
     ) -> None:
         first = first_exprs(scope_bindings or {})
         lookup_key = ast_to_value(key_expr, first, consts)
         if isinstance(lookup_key, (str, int, bool)) and not (isinstance(lookup_key, str) and lookup_key.startswith("$")):
             matched_vals = [
-                val_expr for k_expr, val_expr in zip(dict_node.keys, dict_node.values)
+                val_expr for k_expr, val_expr in zip(dict_node.keys, dict_node.values, strict=True)
                 if k_expr is not None and ast_to_value(k_expr, first, consts) == lookup_key
             ]
             target_vals = matched_vals if matched_vals else ([default_expr] if default_expr is not None else [])
@@ -266,8 +267,8 @@ class CommandListParser:
         self,
         node: ast.Call,
         definite: bool,
-        visited_helpers: Optional[set[str]],
-        current_filepath: Optional[Path],
+        visited_helpers: set[str] | None,
+        current_filepath: Path | None,
     ) -> bool:
         found_helper = self._lookup_command_helper(node, current_filepath)
         if found_helper is None:
@@ -311,14 +312,14 @@ class CommandListParser:
     def _parse_call(
         self,
         node: ast.Call,
-        tree: Optional[ast.AST],
-        visited_names: Optional[set[str]],
+        tree: ast.AST | None,
+        visited_names: set[str] | None,
         consts: dict[str, Any],
-        scope_bindings: Optional[BindingsMap],
-        module_bindings: Optional[BindingsMap],
+        scope_bindings: BindingsMap | None,
+        module_bindings: BindingsMap | None,
         definite: bool,
-        visited_helpers: Optional[set[str]],
-        current_filepath: Optional[Path],
+        visited_helpers: set[str] | None,
+        current_filepath: Path | None,
     ) -> bool:
         if isinstance(node.func, ast.Attribute) and node.func.attr == "get" and node.args:
             dict_node = resolve_dict_node(
@@ -367,13 +368,13 @@ class CommandListParser:
     def _parse_name(
         self,
         node: ast.Name,
-        tree: Optional[ast.AST],
-        visited_names: Optional[set[str]],
+        tree: ast.AST | None,
+        visited_names: set[str] | None,
         consts: dict[str, Any],
-        scope_bindings: Optional[BindingsMap],
-        module_bindings: Optional[BindingsMap],
+        scope_bindings: BindingsMap | None,
+        module_bindings: BindingsMap | None,
         definite: bool,
-        current_filepath: Optional[Path],
+        current_filepath: Path | None,
     ) -> None:
         visited = set(visited_names or ())
         if node.id in visited:
@@ -401,14 +402,14 @@ class CommandListParser:
     def parse_commands_list(
         self,
         node: ast.AST,
-        tree: Optional[ast.AST] = None,
-        visited_names: Optional[set[str]] = None,
-        active_constants: Optional[dict[str, Any]] = None,
-        scope_bindings: Optional[BindingsMap] = None,
-        module_bindings: Optional[BindingsMap] = None,
+        tree: ast.AST | None = None,
+        visited_names: set[str] | None = None,
+        active_constants: dict[str, Any] | None = None,
+        scope_bindings: BindingsMap | None = None,
+        module_bindings: BindingsMap | None = None,
         definite: bool = True,
-        visited_helpers: Optional[set[str]] = None,
-        current_filepath: Optional[Path] = None,
+        visited_helpers: set[str] | None = None,
+        current_filepath: Path | None = None,
     ) -> None:
         """Разбирает списки, конкатенации, словари, генераторы и хелперы BotCommand."""
         consts = active_constants if active_constants is not None else get_constants_for_file(self.state)

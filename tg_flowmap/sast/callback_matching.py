@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from typing import Any, List, Optional, Tuple
+from typing import Any
 
 from tg_flowmap.core.routes import MatchKind, Normalization, RouteKind, RoutePattern
 from tg_flowmap.sast.evaluator import ast_to_value
@@ -32,7 +32,7 @@ _RE_FLAG_MAP = {
 _NORMALIZE_METHODS = ("lower", "upper", "strip", "lstrip", "rstrip", "casefold", "capitalize")
 
 
-def extract_callback_prefixes(tree: ast.AST, active_constants: Optional[dict[str, Any]] = None) -> dict[str, str]:
+def extract_callback_prefixes(tree: ast.AST, active_constants: dict[str, Any] | None = None) -> dict[str, str]:
     """Собирает отображения `class Name(CallbackData, prefix=...)` из AST."""
     prefixes: dict[str, str] = {}
     consts = active_constants or {}
@@ -123,7 +123,7 @@ def regexp_specs_from_node(expr: ast.AST, active_constants: dict[str, Any]) -> l
     return [(pat, 0, True) for pat in iter_eval_strings(expr, active_constants)]
 
 
-def eval_re_flags(expr: Optional[ast.AST]) -> tuple[int, bool]:
+def eval_re_flags(expr: ast.AST | None) -> tuple[int, bool]:
     if expr is None:
         return 0, True
     if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
@@ -216,7 +216,7 @@ def _unwrap_operand(node: ast.AST) -> ast.AST:
     return node
 
 
-def classify_operand_source(node: ast.AST) -> Optional[str]:
+def classify_operand_source(node: ast.AST) -> str | None:
     """Классифицирует AST-операнд как callback (`'callback'`) или текст/команду (`'command'`)."""
     node = _unwrap_operand(node)
     if isinstance(node, ast.Name):
@@ -285,7 +285,7 @@ def extract_comparison_patterns(compare: ast.Compare, constants: dict[str, Any])
     return routes
 
 
-def extract_compare_routes(compare: ast.Compare, active_constants: dict[str, Any]) -> List[Tuple[str, str]]:
+def extract_compare_routes(compare: ast.Compare, active_constants: dict[str, Any]) -> list[tuple[str, str]]:
     return [
         (route.value, "callback" if route.kind == "callback" else "command")
         for route in extract_comparison_patterns(compare, active_constants)
@@ -306,7 +306,7 @@ def extract_prefix_patterns(call_node: ast.Call, constants: dict[str, Any]) -> l
     return routes
 
 
-def iter_eval_strings(node: ast.AST, active_constants: dict[str, Any]) -> List[str]:
+def iter_eval_strings(node: ast.AST, active_constants: dict[str, Any]) -> list[str]:
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         vals = [ast_to_value(elt, {}, active_constants) for elt in node.elts]
         return [v for v in vals if isinstance(v, str) and v and not v.startswith("$")]

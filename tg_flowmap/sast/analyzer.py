@@ -4,7 +4,6 @@ import re
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
 
 from tg_flowmap.core.models import BotMap, Button, Edge, Issue, Keyboard, MessageNode
 from tg_flowmap.core.routes import RouteKind
@@ -65,21 +64,21 @@ class GraphAnalyzer:
 
     def __init__(
         self,
-        nodes: Dict[str, MessageNode],
+        nodes: dict[str, MessageNode],
         keyboards: Mapping[str, Keyboard],
-        screen_aliases: Optional[Dict[str, str]] = None,
-        hub_return_nodes: Optional[Set[str]] = None,
-        registered_commands: Optional[Set[str]] = None,
+        screen_aliases: dict[str, str] | None = None,
+        hub_return_nodes: set[str] | None = None,
+        registered_commands: set[str] | None = None,
         has_set_my_commands: bool = False,
-        skipped_files: Optional[List[Tuple[Path, str]]] = None,
+        skipped_files: list[tuple[Path, str]] | None = None,
         ambiguous_menu_commands: bool = False,
         no_python_sources: bool = False,
-        target_path: Optional[Path] = None,
-        skipped_directories: Optional[List[Tuple[Path, str]]] = None,
-        definite_menu_commands: Optional[Set[str]] = None,
+        target_path: Path | None = None,
+        skipped_directories: list[tuple[Path, str]] | None = None,
+        definite_menu_commands: set[str] | None = None,
         has_bot_signals: bool = False,
-        unparsed_registrations: Optional[List[Tuple[Path, int, str]]] = None,
-        discovered_callbacks: Optional[Set[Tuple[str, bool]]] = None,
+        unparsed_registrations: list[tuple[Path, int, str]] | None = None,
+        discovered_callbacks: set[tuple[str, bool]] | None = None,
     ):
         self.nodes = nodes
         self.keyboards = keyboards
@@ -96,8 +95,8 @@ class GraphAnalyzer:
         self.has_bot_signals = has_bot_signals
         self.unparsed_registrations = unparsed_registrations or []
         self.discovered_callbacks = set(discovered_callbacks or ())
-        self.edges: List[Edge] = []
-        self.issues: List[Issue] = []
+        self.edges: list[Edge] = []
+        self.issues: list[Issue] = []
 
     def _match_reply_targets(self, text_val: str) -> dict[str, bool]:
         if not text_val:
@@ -227,7 +226,7 @@ class GraphAnalyzer:
         self,
         node_id: str,
         node: MessageNode,
-        root_keyboards: Set[KeyboardKey],
+        root_keyboards: set[KeyboardKey],
     ) -> bool:
         if not node.keyboard:
             return False
@@ -287,7 +286,7 @@ class GraphAnalyzer:
         )
 
         root_keyboards = collect_root_keyboard_names(self.nodes)
-        explicit_back_nodes: Set[str] = set()
+        explicit_back_nodes: set[str] = set()
         mapped_nodes = dict(self.nodes)
         for node_id, node in self.nodes.items():
             if node.keyboard is None:
@@ -328,7 +327,7 @@ class GraphAnalyzer:
         dynamic: bool | None = None,
         *,
         structured_static_route: bool = False,
-    ) -> List[Tuple[str, str]]:
+    ) -> list[tuple[str, str]]:
         is_dynamic = callback_is_dynamic(cb, dynamic)
         targets = {
             nid: all(route.match != "exact" for route in matches)
@@ -342,5 +341,5 @@ class GraphAnalyzer:
             return [(f"dynamic:{cb}", "dynamic")]
         return [(f"unresolved:{cb}", "dead_end")]
 
-    def _resolve_target(self, cb: str) -> Tuple[str, str]:
+    def _resolve_target(self, cb: str) -> tuple[str, str]:
         return self._resolve_targets(cb)[0]

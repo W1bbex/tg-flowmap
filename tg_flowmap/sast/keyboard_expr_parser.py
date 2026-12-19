@@ -177,7 +177,7 @@ def parse_single_keyboard_expr(
     rows: list[list[Button]] = []
     kb_type = "inline"
     if isinstance(expr, ast.Dict):
-        for k, v in zip(expr.keys, expr.values):
+        for k, v in zip(expr.keys, expr.values, strict=True):
             if isinstance(k, ast.Constant) and k.value in ("inline_keyboard", "keyboard"):
                 if k.value == "keyboard":
                     kb_type = "reply"

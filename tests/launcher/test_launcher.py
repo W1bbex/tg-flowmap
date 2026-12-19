@@ -110,6 +110,7 @@ def test_run_telegram_config_wizard_quick(tmp_path: Path):
 
 def test_is_telethon_configured_string_api_id_and_corrupt_json(tmp_path: Path, caplog):
     import logging
+
     from tg_flowmap.launcher.config_wizard import get_telethon_status_summary
 
     cfg_file = tmp_path / "config.json"
@@ -448,6 +449,7 @@ def test_execute_sast_scan_and_run_analysis_reject_non_py_file(tmp_path: Path):
 
 def test_run_interrupted_sast_exits_130_without_pause(tmp_path, monkeypatch):
     import pytest
+
     import run
 
     source = tmp_path / "bot.py"
@@ -505,6 +507,7 @@ def test_open_in_browser_checks_return_value(tmp_path: Path, capsys):
 
 def test_configure_speed_profile_and_cli_speed_flag(tmp_path: Path):
     from unittest.mock import MagicMock
+
     from tg_flowmap.cli import _build_arg_parser, run_dast_scan
     from tg_flowmap.launcher import config_wizard
 

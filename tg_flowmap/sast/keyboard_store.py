@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, MutableMapping
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from tg_flowmap.core.models import Keyboard
 
@@ -15,13 +15,13 @@ class KeyboardStore(MutableMapping[str, Keyboard]):
     def __init__(
         self,
         state: AstParseState,
-        resolve_keyboard: Optional[Callable[[str], Optional[Keyboard]]] = None,
+        resolve_keyboard: Callable[[str], Keyboard | None] | None = None,
     ) -> None:
         self._state = state
         self._resolver = resolve_keyboard
         self._data: dict[str, Keyboard] = {}
 
-    def set_resolver(self, resolver: Callable[[str], Optional[Keyboard]]) -> None:
+    def set_resolver(self, resolver: Callable[[str], Keyboard | None]) -> None:
         """Binds the resolver used for dynamic cross-module keyboard lookups."""
         self._resolver = resolver
 
@@ -29,7 +29,7 @@ class KeyboardStore(MutableMapping[str, Keyboard]):
         """Checks whether the key is stored directly without module lookup."""
         return key in self._data
 
-    def get_direct(self, key: str) -> Optional[Keyboard]:
+    def get_direct(self, key: str) -> Keyboard | None:
         """Returns a directly stored keyboard without triggering fallback lookup."""
         return self._data.get(key)
 

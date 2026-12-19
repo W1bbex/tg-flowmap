@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Generic, Optional, TypeVar, overload
+from typing import Any, Generic, TypeVar, overload
 
 from tg_flowmap.core.models import BotMap, Keyboard, MessageNode
 from tg_flowmap.core.routes import RoutePattern
@@ -158,7 +158,7 @@ class AstParser:
         if collect_unparsed_registrations(self.state, tree, filepath):
             self._has_interactive_bot_signals = True
 
-    def get_keyboard(self, kb_ref: str, filepath: Optional[Path] = None) -> Optional[Keyboard]:
+    def get_keyboard(self, kb_ref: str, filepath: Path | None = None) -> Keyboard | None:
         """Resolves a keyboard by reference name, respecting file/module scope."""
         return self.keyboard_parser.get_keyboard(kb_ref, filepath)
 
@@ -261,11 +261,11 @@ class AstParser:
             return
         self.state.parsed_files.add(filepath)
 
-    def _extract_global_constants(self, tree: ast.AST, filepath: Optional[Path] = None) -> None:
+    def _extract_global_constants(self, tree: ast.AST, filepath: Path | None = None) -> None:
         """Collects top-level module constants like CANONICAL_ICONS, EMOJI_BTN_*, etc."""
         extract_global_constants(self.state, tree, filepath)
 
-    def _get_constants_for_file(self, filepath: Optional[Path] = None) -> dict[str, Any]:
+    def _get_constants_for_file(self, filepath: Path | None = None) -> dict[str, Any]:
         return get_constants_for_file(self.state, filepath)
 
     def _classify_node(
@@ -274,9 +274,9 @@ class AstParser:
         node_id: str,
         trigger_type: str,
         text_template: str,
-        kb_ref: Optional[str],
+        kb_ref: str | None,
         source_file: Path,
-        inline_kb: Optional[Keyboard],
+        inline_kb: Keyboard | None,
         is_toast_only: bool = False,
     ) -> None:
         if text_template:
@@ -309,14 +309,14 @@ class AstParser:
         lineno: int,
         trigger_type: str,
         trigger_pattern: str,
-        kb_ref: Optional[str],
-        inline_kb: Optional[Keyboard] = None,
-        aliases: Optional[list[str]] = None,
-        callback_aliases: Optional[list[str]] = None,
-        routes: Optional[list[RoutePattern]] = None,
+        kb_ref: str | None,
+        inline_kb: Keyboard | None = None,
+        aliases: list[str] | None = None,
+        callback_aliases: list[str] | None = None,
+        routes: list[RoutePattern] | None = None,
         has_partial_filter: bool = False,
-        state_scope: Optional[str] = None,
-        handler_id: Optional[str] = None,
+        state_scope: str | None = None,
+        handler_id: str | None = None,
         is_toast_only: bool = False,
     ) -> None:
         node = MessageNode(
@@ -353,9 +353,9 @@ class AstParser:
 
 def build_bot_map(
     parser: AstParser,
-    target_path: Optional[Path] = None,
+    target_path: Path | None = None,
     *,
-    no_python_sources: Optional[bool] = None,
+    no_python_sources: bool | None = None,
 ) -> BotMap:
     """Builds an analyzed BotMap from a populated AstParser using a single shared wiring path."""
     if no_python_sources is None:

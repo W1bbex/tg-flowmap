@@ -1,7 +1,6 @@
 import asyncio
 
 import pytest
-
 from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
 
 

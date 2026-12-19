@@ -1,7 +1,8 @@
 """Pure metric and schema adaptation for comparison snapshots."""
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 
 def _is_dast_nodes_dict(data: dict[str, Any]) -> bool:

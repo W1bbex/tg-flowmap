@@ -78,6 +78,7 @@ def test_navigation_executor_answer_only():
     """Ensures answer_only callback is treated as success without breaking graph step."""
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
+
     from tg_flowmap.dast.models import CallbackResult, PressOutcome
 
     mock_nav = MagicMock()
@@ -157,6 +158,7 @@ def test_dast_config_to_dict_json_serializable(tmp_path: Path) -> None:
 
 def test_setup_logging_is_idempotent(tmp_path: Path):
     import logging
+
     from tg_flowmap.dast.logging_setup import setup_logging
 
     log_dir = tmp_path / "logs"
@@ -185,6 +187,7 @@ def test_setup_logging_is_idempotent(tmp_path: Path):
 def test_telethon_logging_rotation_to_file(tmp_path):
     """Real log records rotate into two backups after reaching the size limit."""
     import logging
+
     from tg_flowmap.dast.logging_setup import setup_logging
 
     log_dir = tmp_path / "logs"
@@ -276,6 +279,7 @@ def test_speed_profiles_defaults_and_json_overrides(tmp_path: Path):
 def test_strict_allowlist_config_roundtrip_and_force_reply_executor_block(tmp_path: Path):
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
+
     from telethon.tl.types import ReplyKeyboardForceReply
 
     default_cfg = Config(root=tmp_path)

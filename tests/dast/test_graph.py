@@ -2,14 +2,15 @@
 
 import asyncio
 
+from conftest import FakeMessage, FakeNavigator, inline_markup
+
+from tg_flowmap.dast.models import CallbackResult
 from tg_flowmap.dast.reports import (
     build_callbacks_json,
     build_graph,
     generate_reports,
     render_tree,
 )
-from tg_flowmap.dast.models import CallbackResult
-from conftest import FakeMessage, FakeNavigator, inline_markup
 
 BOT = "@fake_bot"
 
@@ -51,7 +52,7 @@ def test_render_tree_expands_shared_screen_once():
     screen_ids = ("home", "categories", "brands", "product", "summary")
     screens = [
         {"screen_id": screen_id, "depth_min": depth}
-        for screen_id, depth in zip(screen_ids, (0, 1, 1, 2, 3))
+        for screen_id, depth in zip(screen_ids, (0, 1, 1, 2, 3), strict=True)
     ]
     transitions = [
         {"from_screen": start, "to_screen": end, "action": action, "result_type": "edit"}

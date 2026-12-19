@@ -4,8 +4,8 @@ import pytest
 
 from tg_flowmap.cli import run_compare
 from tg_flowmap.compare_loader import load_target_data
-from tg_flowmap.core.comparison_metrics import extract_snapshot_metrics
 from tg_flowmap.core.comparator import BotComparator
+from tg_flowmap.core.comparison_metrics import extract_snapshot_metrics
 
 
 @pytest.mark.parametrize("scan_directory", [False, True])

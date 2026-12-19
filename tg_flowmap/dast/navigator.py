@@ -9,10 +9,10 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 import random
 import time
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any
 
 from .config import Config
 from .models import ButtonRef, CallbackResult, PressOutcome
@@ -20,7 +20,6 @@ from .ratelimit import FloodGate, GlobalLimiter, PerBotLimiter
 from .state import State
 from .timeline_log import ActionLogger
 from .tl_serial import clean
-
 
 _LOADING_HINTS = (
     "загрузка",
@@ -161,7 +160,7 @@ class Navigator:
             ):
                 break
 
-    def _flood_wait_seconds(self, exc: Exception) -> Optional[int]:
+    def _flood_wait_seconds(self, exc: Exception) -> int | None:
         try:
             seconds = getattr(exc, "seconds", None)
             return int(seconds) if seconds is not None else None

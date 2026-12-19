@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
 from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler, make_crawler_manual
 
 from tg_flowmap.dast.models import PressOutcome
@@ -263,6 +264,7 @@ def test_navigation_graph_get_outgoing_copy_and_confidence_threshold(cfg, state,
 
 def test_recovery_refuses_stale_candidate_and_answer_only_local_path_no_teleport(cfg, state, tmp_path):
     from unittest.mock import AsyncMock, MagicMock
+
     from tg_flowmap.dast.models import PressOutcome
     from tg_flowmap.dast.navigation_graph import EdgeInfo
 
@@ -428,6 +430,7 @@ def test_exhausted_action_marks_crawl_incomplete_while_preserving_retries_and_si
 
 def test_unreachable_stale_route_marks_graph_incomplete_until_active_route_exists(cfg, state, tmp_path):
     from conftest import make_message_capture
+
     from tg_flowmap.core.comparator import BotComparator
     from tg_flowmap.dast.models import ButtonRef
     from tg_flowmap.dast.reports import build_graph, generate_reports
@@ -470,10 +473,11 @@ def test_unreachable_stale_route_marks_graph_incomplete_until_active_route_exist
 
 def test_unified_button_press_and_recovery_start_accounting(cfg, state, tmp_path):
     from conftest import LimiterStub
+
     from tg_flowmap.dast.crawler_helpers import AbortScan
     from tg_flowmap.dast.models import ButtonRef
-    from tg_flowmap.dast.navigator import EventRouter, Navigator
     from tg_flowmap.dast.navigation_graph import EdgeInfo
+    from tg_flowmap.dast.navigator import EventRouter, Navigator
     from tg_flowmap.dast.ratelimit import FloodGate
     from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
 
@@ -532,11 +536,8 @@ def test_unified_button_press_and_recovery_start_accounting(cfg, state, tmp_path
         assert ok_replay is True
 
         # Second replay hits max_restarts_per_bot BEFORE send_start -> recovery_start_count stays 1
-        try:
+        with pytest.raises(AbortScan):
             await crawler.recovery.replay_path(root_sid, root_route["path"], root_route["route_id"])
-            assert False, "Expected AbortScan on max_restarts_per_bot"
-        except AbortScan:
-            pass
 
         m = crawler.context.metrics
         assert m.start_count == 1
@@ -589,6 +590,7 @@ def test_unified_button_press_and_recovery_start_accounting(cfg, state, tmp_path
 
 def test_alt_entry_persistence_max_depth_loading_and_distinct_route_ids(cfg, state):
     from conftest import FakeNavigator
+
     from tg_flowmap.dast.crawler import BotCrawler
     from tg_flowmap.dast.fingerprint import route_fingerprint, screen_fingerprint
     from tg_flowmap.dast.models import PressOutcome
@@ -703,7 +705,9 @@ def test_alt_entry_persistence_max_depth_loading_and_distinct_route_ids(cfg, sta
 
 def test_divergent_contexts_rejects_bool_and_invalid_entries(cfg, state):
     import json
+
     from conftest import FakeNavigator
+
     from tg_flowmap.dast.crawler import BotCrawler
     from tg_flowmap.dast.divergent_contexts import (
         deserialize_alt_route,

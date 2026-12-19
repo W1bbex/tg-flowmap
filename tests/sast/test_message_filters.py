@@ -219,6 +219,7 @@ async def on_ok_prefix(call):
 
 def test_reply_label_matches_secondary_procedural_prefix(tmp_path):
     import json
+
     from tg_flowmap.cli import run_analysis
 
     source = tmp_path / "bot.py"

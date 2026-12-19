@@ -6,7 +6,6 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.sast.emoji import (
     fetch_custom_emojis,
@@ -14,7 +13,6 @@ from tg_flowmap.sast.emoji import (
     load_cached_emoji,
 )
 from tg_flowmap.sast.parser import AstParser
-
 
 EMOJI_TEST_CODE = '''
 from aiogram.types import InlineKeyboardButton
@@ -226,6 +224,7 @@ def test_emoji_tgs_and_webm_support(tmp_path: Path) -> None:
 
 def test_fetch_sticker_batch_redacts_token_on_download_error(tmp_path: Path, caplog):
     import logging
+
     from tg_flowmap.sast.emoji import _fetch_sticker_batch
 
     secret_token = "999888:SecretBotTokenXYZ"

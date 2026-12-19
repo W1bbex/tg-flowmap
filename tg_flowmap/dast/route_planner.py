@@ -10,8 +10,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from .navigation_graph import EdgeInfo, NavigationGraph
 from .screen_identity import extract_field

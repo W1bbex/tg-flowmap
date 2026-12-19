@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any
 
 from tg_flowmap.core.routes import RoutePattern
 from tg_flowmap.sast.branch_routes import (
@@ -37,11 +38,11 @@ _PTB_NON_NAV_FILTER_PARTS = {
 }
 
 
-def kw_arg(call: ast.Call, *names: str) -> Optional[ast.AST]:
+def kw_arg(call: ast.Call, *names: str) -> ast.AST | None:
     return next((kw.value for kw in call.keywords if kw.arg in names), None)
 
 
-def ptb_filter_has_all(expr: Optional[ast.AST]) -> bool:
+def ptb_filter_has_all(expr: ast.AST | None) -> bool:
     if expr is None:
         return False
     for sub in ast.walk(expr):
@@ -52,7 +53,7 @@ def ptb_filter_has_all(expr: Optional[ast.AST]) -> bool:
     return False
 
 
-def is_non_nav_ptb_filter(expr: Optional[ast.AST]) -> bool:
+def is_non_nav_ptb_filter(expr: ast.AST | None) -> bool:
     if expr is None or ptb_filter_has_all(expr):
         return False
     if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Invert):
@@ -93,7 +94,7 @@ class PtbRouteParser:
         self,
         expr: ast.AST,
         scope_bindings: dict[str, ast.AST],
-        visited: Optional[set[str]] = None,
+        visited: set[str] | None = None,
         *,
         conditional: bool = False,
     ) -> tuple[list[tuple[ast.Call, bool]], bool]:
@@ -162,7 +163,7 @@ class PtbRouteParser:
         scope_bindings: dict[str, ast.AST],
         active_constants: dict[str, Any],
         in_debug_guard: bool,
-        owner_class: Optional[str],
+        owner_class: str | None,
         is_conditional: bool,
     ) -> int:
         if ctor == "PrefixHandler":
@@ -204,7 +205,7 @@ class PtbRouteParser:
         call: ast.Call,
         filepath: Path,
         active_constants: dict[str, Any],
-        owner_class: Optional[str],
+        owner_class: str | None,
         is_conditional: bool,
     ) -> int:
         cb_expr = kw_arg(call, "callback") or (call.args[0] if call.args else None)
@@ -241,7 +242,7 @@ class PtbRouteParser:
         filepath: Path,
         scope_bindings: dict[str, ast.AST],
         in_debug_guard: bool,
-        owner_class: Optional[str],
+        owner_class: str | None,
         is_conditional: bool,
     ) -> int:
         total = 0
@@ -294,7 +295,7 @@ class PtbRouteParser:
         filepath: Path,
         scope_bindings: dict[str, ast.AST],
         active_constants: dict[str, Any],
-        owner_class: Optional[str],
+        owner_class: str | None,
         is_conditional: bool,
     ) -> int:
         filters_expr = kw_arg(call, "filters") or (call.args[0] if len(call.args) >= 1 else None)
@@ -335,7 +336,7 @@ class PtbRouteParser:
         filepath: Path,
         scope_bindings: dict[str, ast.AST],
         in_debug_guard: bool,
-        owner_class: Optional[str] = None,
+        owner_class: str | None = None,
         is_conditional: bool = False,
     ) -> int:
         ctor = getattr(call.func, "attr", None) or getattr(call.func, "id", "") or ""
@@ -362,7 +363,7 @@ class PtbRouteParser:
         filepath: Path,
         scope_bindings: dict[str, ast.AST],
         in_debug_guard: bool,
-        owner_class: Optional[str] = None,
+        owner_class: str | None = None,
     ) -> bool:
         assert isinstance(node.func, ast.Attribute)
         target_expr = (

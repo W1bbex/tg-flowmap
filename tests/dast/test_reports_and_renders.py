@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
 from telethon.tl.types import MessageEntityTextUrl
 
-from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
 from tg_flowmap.dast.comparison import build_comparison_md, generate_comparison
 from tg_flowmap.dast.config import Config
 from tg_flowmap.dast.html_render import _safe_href, render_html
@@ -276,6 +276,7 @@ def test_error_log_preserves_single_line_fields(cfg, state):
 
 def test_button_style_roundtrip_telethon_to_report():
     import inspect
+
     import pytest
 
     try:
@@ -314,6 +315,7 @@ def test_button_style_roundtrip_telethon_to_report():
 
 def test_button_style_sqlite_and_graph_roundtrip(cfg, state, tmp_path):
     import inspect
+
     import pytest
 
     try:
@@ -480,7 +482,9 @@ def test_map_html_xss_escaping_for_injected_labels(cfg, state, tmp_path):
     import json
     import shutil
     import subprocess
+
     from conftest import make_message_capture
+
     from tg_flowmap.dast.models import ButtonRef
 
     state.register_bot(BOT)
@@ -574,7 +578,9 @@ def test_callbacks_json_links_each_press_transition_by_action_id(tmp_path: Path)
 
 def test_premium_emojis_json_isolates_documents_per_bot(cfg, state, tmp_path):
     import json
+
     from conftest import make_message_capture
+
     from tg_flowmap.dast.models import EntityInfo
 
     bot_a = "@bot_alpha"
@@ -608,6 +614,7 @@ def test_premium_emojis_json_isolates_documents_per_bot(cfg, state, tmp_path):
 
 def test_build_graph_clips_entities_to_truncated_text(state):
     from conftest import make_message_capture
+
     from tg_flowmap.dast.models import EntityInfo
     from tg_flowmap.dast.reports import build_graph
     from tg_flowmap.dast.utf16 import utf16_length
@@ -649,6 +656,7 @@ def test_build_graph_clips_entities_to_truncated_text(state):
 
 def test_markdown_report_prefers_active_route_and_marks_stale_only_route():
     import re
+
     from tg_flowmap.dast.report_formatters import format_report_markdown
 
     screens = [

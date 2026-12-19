@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from functools import partial
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from tg_flowmap.sast.ast_bindings import (
     MAX_STATIC_LOOP_ITERS,
@@ -63,7 +63,7 @@ class CommandParser:
         self._module_bindings_by_file: dict[str, BindingsMap] = {}
         self._global_module_bindings: BindingsMap = {}
         self._binding_owners: dict[str, set[str]] = {}
-        self._current_filepath: Optional[Path] = None
+        self._current_filepath: Path | None = None
         self._list_parser = CommandListParser(
             state,
             self._module_bindings_by_file,
@@ -153,7 +153,7 @@ class CommandParser:
     def _scan_nested_def(
         self,
         stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-        tree: Optional[ast.AST],
+        tree: ast.AST | None,
         scope_bindings: BindingsMap,
         module_bindings: BindingsMap,
         active_constants: dict[str, Any],
@@ -192,7 +192,7 @@ class CommandParser:
             return True
         if method in ("append", "extend") and len(call.args) == 1 and not call.keywords:
             arg = freeze_expr(call.args[0], scope_bindings)
-            rhs_node: Optional[ast.expr] = (
+            rhs_node: ast.expr | None = (
                 ast.List(elts=[arg], ctx=ast.Load())
                 if method == "append" and isinstance(arg, ast.expr)
                 else (arg if isinstance(arg, ast.expr) else None)
@@ -233,11 +233,11 @@ class CommandParser:
     def _scan_try(
         self,
         stmt: ast.stmt,
-        tree: Optional[ast.AST],
+        tree: ast.AST | None,
         scope_bindings: BindingsMap,
         module_bindings: BindingsMap,
         active_constants: dict[str, Any],
-        return_entries: Optional[list[tuple[ast.expr, BindingsMap]]],
+        return_entries: list[tuple[ast.expr, BindingsMap]] | None,
     ) -> set[str]:
         success = clone_bindings(scope_bindings)
         scan = partial(
@@ -247,10 +247,10 @@ class CommandParser:
             active_constants=active_constants,
             return_entries=return_entries,
         )
-        scan(getattr(stmt, "body"), scope_bindings=success)
-        scan(getattr(stmt, "orelse"), scope_bindings=success)
+        scan(getattr(stmt, "body", []), scope_bindings=success)
+        scan(getattr(stmt, "orelse", []), scope_bindings=success)
         merged = clone_bindings(success)
-        for handler in getattr(stmt, "handlers"):
+        for handler in getattr(stmt, "handlers", []):
             recovered = clone_bindings(scope_bindings)
             merge_bindings(recovered, success)
             if handler.name:
@@ -258,7 +258,7 @@ class CommandParser:
             scan(handler.body, scope_bindings=recovered)
             merge_bindings(merged, recovered)
         scope_bindings.update(merged)
-        return scan(getattr(stmt, "finalbody"), scope_bindings=scope_bindings)
+        return scan(getattr(stmt, "finalbody", []), scope_bindings=scope_bindings)
 
     @staticmethod
     def _is_guarded_loop_jump(stmt: ast.stmt, scope_bindings: BindingsMap, active_constants: dict[str, Any]) -> bool:
@@ -273,11 +273,11 @@ class CommandParser:
     def _run_static_for_iteration(
         self,
         body: list[ast.stmt],
-        tree: Optional[ast.AST],
+        tree: ast.AST | None,
         loop_scope: BindingsMap,
         module_bindings: BindingsMap,
         active_constants: dict[str, Any],
-        return_entries: Optional[list[tuple[ast.expr, BindingsMap]]],
+        return_entries: list[tuple[ast.expr, BindingsMap]] | None,
         definitely_assigned: set[str],
     ) -> bool:
         for sub_stmt in body:
@@ -308,11 +308,11 @@ class CommandParser:
     def _scan_static_for(
         self,
         stmt: ast.For | ast.AsyncFor,
-        tree: Optional[ast.AST],
+        tree: ast.AST | None,
         scope_bindings: BindingsMap,
         module_bindings: BindingsMap,
         active_constants: dict[str, Any],
-        return_entries: Optional[list[tuple[ast.expr, BindingsMap]]],
+        return_entries: list[tuple[ast.expr, BindingsMap]] | None,
         definitely_assigned: set[str],
     ) -> bool:
         items = resolve_static_iterable(
@@ -345,11 +345,11 @@ class CommandParser:
         self,
         stmt: ast.stmt,
         branch_blocks: list[list[ast.stmt]],
-        tree: Optional[ast.AST],
+        tree: ast.AST | None,
         scope_bindings: BindingsMap,
         module_bindings: BindingsMap,
         active_constants: dict[str, Any],
-        return_entries: Optional[list[tuple[ast.expr, BindingsMap]]],
+        return_entries: list[tuple[ast.expr, BindingsMap]] | None,
     ) -> set[str]:
         before = clone_bindings(scope_bindings)
         merged_branches: BindingsMap = {}
@@ -378,11 +378,11 @@ class CommandParser:
     def _scan_control_stmt(
         self,
         stmt: ast.stmt,
-        tree: Optional[ast.AST],
+        tree: ast.AST | None,
         scope_bindings: BindingsMap,
         module_bindings: BindingsMap,
         active_constants: dict[str, Any],
-        return_entries: Optional[list[tuple[ast.expr, BindingsMap]]],
+        return_entries: list[tuple[ast.expr, BindingsMap]] | None,
         definitely_assigned: set[str],
     ) -> bool:
         if self._scan_assign_or_mutation(stmt, scope_bindings, module_bindings, definitely_assigned):
@@ -410,11 +410,11 @@ class CommandParser:
         self,
         stmts: list[ast.stmt],
         *,
-        tree: Optional[ast.AST],
+        tree: ast.AST | None,
         scope_bindings: BindingsMap,
         module_bindings: BindingsMap,
         active_constants: dict[str, Any],
-        return_entries: Optional[list[tuple[ast.expr, BindingsMap]]] = None,
+        return_entries: list[tuple[ast.expr, BindingsMap]] | None = None,
     ) -> set[str]:
         definitely_assigned: set[str] = set()
         for stmt in stmts:
@@ -439,7 +439,7 @@ class CommandParser:
     def _inspect_stmt_calls(
         self,
         stmt: ast.stmt,
-        tree: Optional[ast.AST],
+        tree: ast.AST | None,
         scope_bindings: BindingsMap,
         module_bindings: BindingsMap,
         active_constants: dict[str, Any],
@@ -467,13 +467,13 @@ class CommandParser:
     def parse_commands_list(
         self,
         node: ast.AST,
-        tree: Optional[ast.AST] = None,
-        visited_names: Optional[set[str]] = None,
-        active_constants: Optional[dict[str, Any]] = None,
-        scope_bindings: Optional[BindingsMap] = None,
-        module_bindings: Optional[BindingsMap] = None,
+        tree: ast.AST | None = None,
+        visited_names: set[str] | None = None,
+        active_constants: dict[str, Any] | None = None,
+        scope_bindings: BindingsMap | None = None,
+        module_bindings: BindingsMap | None = None,
         definite: bool = True,
-        visited_helpers: Optional[set[str]] = None,
+        visited_helpers: set[str] | None = None,
     ) -> None:
         """Разбирает списки, конкатенации, словари, генераторы и хелперы `BotCommand`."""
         self._list_parser.parse_commands_list(

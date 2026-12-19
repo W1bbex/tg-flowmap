@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from copy import copy
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import Any
 
 from tg_flowmap.core.routes import RoutePattern, intersect_routes
 from tg_flowmap.sast.decorator_filters import (
@@ -38,7 +39,7 @@ def _binding_elements(value: ast.AST | None) -> list[ast.expr]:
     return [value] if isinstance(value, ast.expr) else []
 
 
-def resolve_scope_expr(expr: Optional[ast.AST], scope_bindings: dict[str, ast.AST]) -> Optional[ast.AST]:
+def resolve_scope_expr(expr: ast.AST | None, scope_bindings: dict[str, ast.AST]) -> ast.AST | None:
     cur = expr
     seen: set[str] = set()
     while isinstance(cur, ast.Name) and cur.id in scope_bindings and cur.id not in seen:
@@ -70,7 +71,7 @@ def merge_branch_bindings(
         for item in dict.fromkeys([*first, *second]):
             if item not in common:
                 item = copy(item)
-                setattr(item, "_tg_conditional", True)
+                item.__dict__["_tg_conditional"] = True
             elements.append(item)
         merged[name] = ast.List(elts=elements, ctx=ast.Load())
     return merged
@@ -128,7 +129,7 @@ def _expr_mentions_state(node: ast.AST) -> bool:
     return False
 
 
-def _state_scope_from_eq(expr: ast.AST, target_op: type[ast.cmpop]) -> Optional[str]:
+def _state_scope_from_eq(expr: ast.AST, target_op: type[ast.cmpop]) -> str | None:
     for sub in ast.walk(expr):
         if not isinstance(sub, ast.Compare) or len(sub.ops) != 1 or len(sub.comparators) != 1:
             continue
@@ -142,7 +143,7 @@ def _state_scope_from_eq(expr: ast.AST, target_op: type[ast.cmpop]) -> Optional[
     return None
 
 
-def _scopes_from_dec_arg(arg: ast.AST) -> Optional[str]:
+def _scopes_from_dec_arg(arg: ast.AST) -> str | None:
     if isinstance(arg, ast.Call) and (getattr(arg.func, "attr", None) or getattr(arg.func, "id", "") or "") == "StateFilter" and arg.args:
         vals = [
             ast.unparse(a) for a in arg.args
@@ -172,7 +173,7 @@ def _scopes_from_decorator(dec: ast.AST) -> list[str]:
     return scopes
 
 
-def extract_fn_state_scope(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> Optional[str]:
+def extract_fn_state_scope(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     scopes = [s for dec in func_node.decorator_list for s in _scopes_from_decorator(dec)]
     if scopes:
         return "|".join(dict.fromkeys(scopes))
@@ -186,7 +187,7 @@ def extract_fn_state_scope(func_node: ast.FunctionDef | ast.AsyncFunctionDef) ->
 
 def unwrap_regex_pattern_and_flags(
     pat_expr: ast.AST, active_constants: dict[str, Any]
-) -> tuple[Optional[str], int, bool]:
+) -> tuple[str | None, int, bool]:
     target = pat_expr
     flags_val = 0
     flags_ok = True
@@ -207,7 +208,7 @@ def unwrap_regex_pattern_and_flags(
 
 def _extract_bool_patterns_strict(
     node: ast.BoolOp, state: AstParseState, filepath: Path | None
-) -> tuple[Optional[list[RoutePattern]], bool]:
+) -> tuple[list[RoutePattern] | None, bool]:
     children = [extract_patterns_strict(state, value, filepath) for value in node.values]
     any_unknown_flags = any(u for _, u in children)
     if isinstance(node.op, ast.Or):
@@ -238,7 +239,7 @@ def _extract_bool_patterns_strict(
 
 def _extract_re_call_patterns(
     node: ast.Call, constants: dict[str, Any]
-) -> Optional[tuple[list[RoutePattern], bool]]:
+) -> tuple[list[RoutePattern], bool] | None:
     if not (
         isinstance(node.func, ast.Attribute)
         and isinstance(node.func.value, ast.Name)
@@ -258,7 +259,7 @@ def _extract_re_call_patterns(
     from_start, full_match = node.func.attr == "match", node.func.attr == "fullmatch"
     if not pat:
         return [], False
-    if re_source != "callback" and (pat.startswith("^/") or pat.startswith("/")):
+    if re_source != "callback" and pat.startswith(("^/", "/")):
         kind = "command"
     elif re_source == "callback":
         kind = "callback"
@@ -269,7 +270,7 @@ def _extract_re_call_patterns(
 
 def extract_patterns_strict(
     state: AstParseState, node: ast.AST, filepath: Path | None
-) -> tuple[Optional[list[RoutePattern]], bool]:
+) -> tuple[list[RoutePattern] | None, bool]:
     if isinstance(node, ast.BoolOp):
         return _extract_bool_patterns_strict(node, state, filepath)
     constants = get_constants_for_file(state, filepath)
@@ -303,7 +304,7 @@ def _extract_match_case_pairs(case: Any, active_constants: dict[str, Any]) -> li
 
 def _build_match_node_spec(
     kind: str, route_val: str, subject_norm: Any, guards: list[RoutePattern]
-) -> Optional[tuple[str, str, str, str, List[str], list[RoutePattern]]]:
+) -> tuple[str, str, str, str, list[str], list[RoutePattern]] | None:
     if kind == "callback":
         cand_route = RoutePattern("callback", route_val, "exact", subject_norm)
         effective_routes = [n for g in guards if (n := intersect_routes(cand_route, g)) is not None] if guards else [cand_route]
@@ -327,8 +328,8 @@ def inspect_match_route(
     filepath: Path,
     guards: list[RoutePattern],
     *,
-    state_scope: Optional[str] = None,
-    handler_id: Optional[str] = None,
+    state_scope: str | None = None,
+    handler_id: str | None = None,
 ) -> None:
     """Извлекает переходы из Python 3.10+ `match ... case`."""
     subject = getattr(match_node, "subject", None)
@@ -379,8 +380,8 @@ def inspect_if_route(
     filepath: Path,
     guards: list[RoutePattern],
     *,
-    state_scope: Optional[str] = None,
-    handler_id: Optional[str] = None,
+    state_scope: str | None = None,
+    handler_id: str | None = None,
 ) -> None:
     """Извлекает переходы из условных веток `if call.data == ...` / `if msg.text == ...`."""
     routes_strict, has_unknown_flags = extract_patterns_strict(state, if_node.test, filepath)

@@ -160,6 +160,7 @@ def factory_kb():
 
 def test_unwind_call_chain_directly():
     import ast
+
     from tg_flowmap.sast.builder_utils import unwind_call_chain
 
     call_expr = ast.parse("InlineKeyboardBuilder().button(text='Go', callback_data='go').adjust(2)").body[0].value

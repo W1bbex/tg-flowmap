@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from tg_flowmap.core.fs_utils import atomic_write_text, safe_bot_slug
+
 from .config import Config
 from .crawl_metadata import build_crawl_metadata
 from .map_render import generate_maps

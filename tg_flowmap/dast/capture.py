@@ -9,12 +9,12 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any
 
 from .html_render import render_html
 from .models import ButtonRef, EntityInfo, MediaInfo, MessageCapture
-from .utf16 import utf16_offset_of_char, utf16_slice
 from .state import State
+from .utf16 import utf16_offset_of_char, utf16_slice
 
 EMOJI_RE = re.compile(
     "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2190-\u21FF\u2B00-\u2BFF"
@@ -38,7 +38,7 @@ _BUTTON_TYPE_MAP = {
 }
 
 
-def _iso(dt: Any) -> Optional[str]:
+def _iso(dt: Any) -> str | None:
     if dt is None:
         return None
     if isinstance(dt, datetime):

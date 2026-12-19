@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import ast
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 from tg_flowmap.sast.eval_types import (
     MAX_COMPREHENSION_ITERS,
@@ -18,8 +19,8 @@ from tg_flowmap.sast.eval_types import (
 
 def _eval_dict_get_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -41,8 +42,8 @@ def _eval_dict_get_call(
 
 def _eval_dict_view_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -62,15 +63,15 @@ def _eval_dict_view_call(
 
 def _eval_dict_ctor_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
 ) -> Any:
     if len(node.args) > 1:
         return None
-    out: Dict[Any, Any] = {}
+    out: dict[Any, Any] = {}
     if node.args:
         arg_val = eval_fn(node.args[0], local_vars, global_vars, depth + 1, max_depth)
         if not isinstance(arg_val, dict):
@@ -89,8 +90,8 @@ def _eval_dict_ctor_call(
 
 def _eval_sequence_ctor_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -110,8 +111,8 @@ def _eval_sequence_ctor_call(
 
 def _eval_range_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -130,8 +131,8 @@ def _eval_range_call(
 
 def _eval_map_str_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -149,8 +150,8 @@ def _eval_map_str_call(
 
 def _eval_len_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -165,8 +166,8 @@ def _eval_len_call(
 
 def _eval_scalar_cast_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -189,12 +190,12 @@ def _eval_scalar_cast_call(
 
 def _eval_record_ctor_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
-) -> Optional[StaticRecord]:
+) -> StaticRecord | None:
     ctor_name = getattr(node.func, "attr", None) or getattr(node.func, "id", "") or ""
     if (
         not ctor_name[:1].isupper()
@@ -204,14 +205,14 @@ def _eval_record_ctor_call(
         or any(kw.arg is None for kw in node.keywords)
     ):
         return None
-    fields: Dict[str, Any] = {}
+    fields: dict[str, Any] = {}
     for kw in node.keywords:
         assert kw.arg is not None
         fields[kw.arg] = eval_fn(kw.value, local_vars, global_vars, depth + 1, max_depth)
     return StaticRecord(fields)
 
 
-_BUILTIN_CALL_EVALUATORS: Dict[str, Callable[..., Any]] = {
+_BUILTIN_CALL_EVALUATORS: dict[str, Callable[..., Any]] = {
     "dict": _eval_dict_ctor_call,
     "list": _eval_sequence_ctor_call,
     "tuple": _eval_sequence_ctor_call,
@@ -228,8 +229,8 @@ _BUILTIN_CALL_EVALUATORS: Dict[str, Callable[..., Any]] = {
 
 def eval_call(
     node: ast.Call,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -246,7 +247,7 @@ def eval_call(
     return _eval_record_ctor_call(node, local_vars, global_vars, depth, max_depth, eval_fn)
 
 
-def _bind_comp_target(target: ast.AST, value: Any, scope: Dict[str, Any]) -> bool:
+def _bind_comp_target(target: ast.AST, value: Any, scope: dict[str, Any]) -> bool:
     if isinstance(target, ast.Name):
         scope[target.id] = value
         return True
@@ -255,14 +256,14 @@ def _bind_comp_target(target: ast.AST, value: Any, scope: Dict[str, Any]) -> boo
         and isinstance(value, (list, tuple))
         and len(target.elts) == len(value)
     ):
-        return all(_bind_comp_target(elt, item, scope) for elt, item in zip(target.elts, value))
+        return all(_bind_comp_target(elt, item, scope) for elt, item in zip(target.elts, value, strict=True))
     return False
 
 
 def _eval_comp_conditions(
     ifs: list[ast.expr],
-    next_locals: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    next_locals: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -277,13 +278,13 @@ def _eval_comp_conditions(
 def _iter_comp_bindings(
     generators: list[ast.comprehension],
     idx: int,
-    cur_locals: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    cur_locals: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     budget: list[int],
     eval_fn: EvalFn,
-) -> list[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     if idx >= len(generators):
         return [cur_locals]
     gen = generators[idx]
@@ -295,7 +296,7 @@ def _iter_comp_bindings(
     items = list(seq.keys()) if isinstance(seq, dict) else list(seq)
     if len(items) > MAX_COMPREHENSION_ITERS:
         return []
-    results: list[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for item in items:
         budget[0] -= 1
         if budget[0] < 0:
@@ -313,12 +314,12 @@ def _iter_comp_bindings(
 
 def _collect_comp_envs(
     generators: list[ast.comprehension],
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
-) -> Optional[list[Dict[str, Any]]]:
+) -> list[dict[str, Any]] | None:
     if not generators or len(generators) > 3:
         return None
     budget = [MAX_COMPREHENSION_ITERS]
@@ -328,8 +329,8 @@ def _collect_comp_envs(
 
 def eval_list_comp(
     node: ast.ListComp,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -342,8 +343,8 @@ def eval_list_comp(
 
 def eval_set_comp(
     node: ast.SetComp,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -363,8 +364,8 @@ def eval_set_comp(
 
 def eval_dict_comp(
     node: ast.DictComp,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,

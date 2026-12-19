@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import logging
 import os
-from pathlib import Path
 import time
-from typing import Iterator
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 
 from tg_flowmap.core.fs_utils import atomic_write_bytes, atomic_write_text
 

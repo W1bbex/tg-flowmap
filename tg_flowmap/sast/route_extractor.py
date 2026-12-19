@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any
 
 from tg_flowmap.core.routes import RoutePattern, intersect_routes, legacy_pattern
 from tg_flowmap.sast.branch_routes import (
@@ -16,6 +17,8 @@ from tg_flowmap.sast.branch_routes import (
     extract_patterns_strict,
     inspect_if_route,
     inspect_match_route,
+)
+from tg_flowmap.sast.branch_routes import (
     merge_branch_bindings as _merge_branch_bindings,
 )
 from tg_flowmap.sast.decorator_filters import (
@@ -71,7 +74,7 @@ def _bind_for_target(target: ast.AST, value: ast.AST, step_bindings: dict[str, a
     if isinstance(target, ast.Name):
         step_bindings[target.id] = value
     elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) and len(target.elts) == len(value.elts):
-        for t_elt, v_elt in zip(target.elts, value.elts):
+        for t_elt, v_elt in zip(target.elts, value.elts, strict=True):
             if isinstance(t_elt, ast.Name):
                 step_bindings[t_elt.id] = v_elt
 
@@ -88,9 +91,9 @@ class _WalkScope:
     filepath: Path
     guards: list[RoutePattern]
     in_debug_guard: bool
-    state_scope: Optional[str] = None
-    handler_id: Optional[str] = None
-    owner_class: Optional[str] = None
+    state_scope: str | None = None
+    handler_id: str | None = None
+    owner_class: str | None = None
 
 
 class RouteExtractor:
@@ -250,7 +253,7 @@ class RouteExtractor:
         for child in ast.iter_child_nodes(node):
             self._walk_ast(child, scope, scope_bindings)
 
-    def _extract_route_conditions(self, test_node: ast.AST, filepath: Optional[Path] = None) -> List[Tuple[str, str]]:
+    def _extract_route_conditions(self, test_node: ast.AST, filepath: Path | None = None) -> list[tuple[str, str]]:
         routes, _ = extract_patterns_strict(self.state, test_node, filepath)
         return [
             (r.value if r.kind == "command" else r.label, "callback" if r.kind == "callback" else "command")
@@ -269,11 +272,11 @@ class RouteExtractor:
 
     def _emit_message_spec(
         self, *, cmd_spec: Any, func_name: str, dispatch: DispatchResult, source_file: Path,
-        lineno: int, in_debug_guard: bool, state_scope: Optional[str] = None, handler_id: Optional[str] = None,
+        lineno: int, in_debug_guard: bool, state_scope: str | None = None, handler_id: str | None = None,
     ) -> bool:
         pat, msg_kind, route_obj = cmd_spec.pattern, cmd_spec.kind, cmd_spec.route
         has_partial = bool(getattr(cmd_spec, "has_unknown_alternative", False))
-        aliases: List[str] = []
+        aliases: list[str] = []
         if msg_kind == "command":
             if pat.startswith("re:"):
                 node_id, title, trigger_type, trigger_pattern, fallback_title = f"cmd:{pat}", pat, "command", pat, f"Command {pat}"
@@ -329,7 +332,7 @@ class RouteExtractor:
 
     def _emit_callback_specs(
         self, *, specs: list[Any], func_name: str, dispatch: DispatchResult,
-        source_file: Path, lineno: int, state_scope: Optional[str] = None, handler_id: Optional[str] = None,
+        source_file: Path, lineno: int, state_scope: str | None = None, handler_id: str | None = None,
     ) -> None:
         for spec in specs:
             self._add_node(
@@ -347,8 +350,8 @@ class RouteExtractor:
         filepath: Path,
         *,
         in_debug_guard: bool = False,
-        state_scope: Optional[str] = None,
-        handler_id: Optional[str] = None,
+        state_scope: str | None = None,
+        handler_id: str | None = None,
     ) -> None:
         """Разбирает aiogram/telebot декораторы `@dp.callback_query(...)` и `@dp.message(...)`."""
         active_constants = get_constants_for_file(self.state, filepath)
@@ -382,7 +385,7 @@ class RouteExtractor:
                     )
 
     def _resolve_handler_dispatch(
-        self, handler_expr: ast.AST, filepath: Path, default_name: str, owner_class: Optional[str] = None
+        self, handler_expr: ast.AST, filepath: Path, default_name: str, owner_class: str | None = None
     ) -> tuple[str, Path, int, DispatchResult, bool]:
         resolved = resolve_handler_function(self.state, handler_expr, filepath, owner_class=owner_class)
         if resolved is not None:
@@ -393,7 +396,7 @@ class RouteExtractor:
 
     def _inspect_programmatic_call(
         self, node: ast.Call, filepath: Path, scope_bindings: dict[str, ast.AST],
-        in_debug_guard: bool, owner_class: Optional[str] = None,
+        in_debug_guard: bool, owner_class: str | None = None,
     ) -> None:
         if not isinstance(node.func, ast.Attribute):
             return
@@ -420,12 +423,12 @@ class RouteExtractor:
         return ""
 
     def _inspect_aiogram_register_call(
-        self, node: ast.Call, filepath: Path, in_debug_guard: bool, owner_class: Optional[str] = None
+        self, node: ast.Call, filepath: Path, in_debug_guard: bool, owner_class: str | None = None
     ) -> bool:
         reg_kind = self._classify_aiogram_register(node)
         if not reg_kind:
             return False
-        handler_expr: Optional[ast.AST] = node.args[0] if node.args else None
+        handler_expr: ast.AST | None = node.args[0] if node.args else None
         filter_args = list(node.args[1:]) if node.args else []
         filter_kws: list[ast.keyword] = []
         for kw in node.keywords:

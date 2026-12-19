@@ -1,5 +1,7 @@
 """Тесты canonical fingerprint (без parent_id) и route_fingerprint."""
 
+import re
+
 from tg_flowmap.dast.config import DEFAULT_VOLATILE_PATTERNS
 from tg_flowmap.dast.fingerprint import (
     buttons_signature,
@@ -9,7 +11,6 @@ from tg_flowmap.dast.fingerprint import (
     screen_fingerprint,
     screen_id_of,
 )
-import re
 
 
 def compiled():
@@ -115,6 +116,8 @@ def test_screen_identity_row_col_none_fallback() -> None:
     """Verifies that explicit None in row/col does not cause TypeError in int()."""
     from tg_flowmap.dast.screen_identity import (
         buttons_signature as identity_buttons_signature,
+    )
+    from tg_flowmap.dast.screen_identity import (
         match_button_instance,
     )
 
@@ -130,6 +133,7 @@ def test_screen_identity_row_col_none_fallback() -> None:
 def test_screen_identity_match_button_with_sqlite_row():
     """Verifies that match_button_instance works properly when passed sqlite3.Row objects."""
     import sqlite3
+
     from tg_flowmap.dast.screen_identity import match_button_instance
 
     con = sqlite3.connect(":memory:")

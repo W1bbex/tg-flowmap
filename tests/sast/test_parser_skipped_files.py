@@ -1,6 +1,7 @@
 from pathlib import Path
-from tg_flowmap.sast.parser import AstParser
+
 from tg_flowmap.sast.analyzer import GraphAnalyzer
+from tg_flowmap.sast.parser import AstParser
 
 
 def test_parser_captures_syntax_error_file(tmp_path: Path):
@@ -112,6 +113,7 @@ def test_parser_reads_utf8_bom_and_pep263_cp1251_in_file_and_dir(tmp_path: Path)
 
 def test_parse_dir_records_unreadable_subdir_from_walk_onerror(tmp_path: Path, monkeypatch):
     import os
+
     from tg_flowmap.cli import run_analysis
     from tg_flowmap.compare_loader import load_target_data
 

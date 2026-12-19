@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, TypeVar
+from typing import Any, TypeVar
 
 from tg_flowmap.core.models import Keyboard, MessageNode
 
@@ -14,73 +14,73 @@ _V = TypeVar("_V")
 class AstParseState:
     """Mutable traversal state collected across an `AstParser` run."""
 
-    module_keyboards: Dict[str, Dict[str, Keyboard]] = field(default_factory=dict)
-    stem_to_files: Dict[str, Set[str]] = field(default_factory=dict)
-    keyboard_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
-    keyboard_param_defaults: Dict[str, List[Tuple[str, Optional[str]]]] = field(default_factory=dict)
-    module_param_defaults: Dict[str, Dict[str, List[Tuple[str, Optional[str]]]]] = field(default_factory=dict)
-    nodes: Dict[str, MessageNode] = field(default_factory=dict)
-    keyboard_aliases: Dict[str, str] = field(default_factory=dict)
-    module_keyboard_aliases: Dict[str, Dict[str, str]] = field(default_factory=dict)
-    screen_aliases: Dict[str, str] = field(default_factory=dict)
-    hub_return_nodes: Set[str] = field(default_factory=set)
-    global_constants: Dict[str, Any] = field(default_factory=dict)
-    module_constants: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    constant_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
-    global_callback_prefixes: Dict[str, str] = field(default_factory=dict)
-    module_callback_prefixes: Dict[str, Dict[str, str]] = field(default_factory=dict)
-    prefix_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
-    global_callback_fields: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
-    module_callback_fields: Dict[str, Dict[str, Tuple[str, ...]]] = field(default_factory=dict)
-    fields_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
-    global_button_helpers: Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = field(default_factory=dict)
-    module_button_helpers: Dict[str, Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(
+    module_keyboards: dict[str, dict[str, Keyboard]] = field(default_factory=dict)
+    stem_to_files: dict[str, set[str]] = field(default_factory=dict)
+    keyboard_source_modules: dict[str, set[str]] = field(default_factory=dict)
+    keyboard_param_defaults: dict[str, list[tuple[str, str | None]]] = field(default_factory=dict)
+    module_param_defaults: dict[str, dict[str, list[tuple[str, str | None]]]] = field(default_factory=dict)
+    nodes: dict[str, MessageNode] = field(default_factory=dict)
+    keyboard_aliases: dict[str, str] = field(default_factory=dict)
+    module_keyboard_aliases: dict[str, dict[str, str]] = field(default_factory=dict)
+    screen_aliases: dict[str, str] = field(default_factory=dict)
+    hub_return_nodes: set[str] = field(default_factory=set)
+    global_constants: dict[str, Any] = field(default_factory=dict)
+    module_constants: dict[str, dict[str, Any]] = field(default_factory=dict)
+    constant_source_modules: dict[str, set[str]] = field(default_factory=dict)
+    global_callback_prefixes: dict[str, str] = field(default_factory=dict)
+    module_callback_prefixes: dict[str, dict[str, str]] = field(default_factory=dict)
+    prefix_source_modules: dict[str, set[str]] = field(default_factory=dict)
+    global_callback_fields: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    module_callback_fields: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
+    fields_source_modules: dict[str, set[str]] = field(default_factory=dict)
+    global_button_helpers: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = field(default_factory=dict)
+    module_button_helpers: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(
         default_factory=dict
     )
-    button_helper_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
-    global_row_helpers: Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = field(default_factory=dict)
-    module_row_helpers: Dict[str, Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(
+    button_helper_source_modules: dict[str, set[str]] = field(default_factory=dict)
+    global_row_helpers: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = field(default_factory=dict)
+    module_row_helpers: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(
         default_factory=dict
     )
-    row_helper_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
-    discovered_callbacks: Set[Tuple[str, bool]] = field(default_factory=set)
-    global_command_helpers: Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = field(default_factory=dict)
-    module_command_helpers: Dict[str, Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(
+    row_helper_source_modules: dict[str, set[str]] = field(default_factory=dict)
+    discovered_callbacks: set[tuple[str, bool]] = field(default_factory=set)
+    global_command_helpers: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = field(default_factory=dict)
+    module_command_helpers: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(
         default_factory=dict
     )
-    command_helper_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
-    module_functions: Dict[str, Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(
+    command_helper_source_modules: dict[str, set[str]] = field(default_factory=dict)
+    module_functions: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(
         default_factory=dict
     )
-    global_functions: Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = field(default_factory=dict)
-    module_class_methods: Dict[str, Dict[tuple[str, str], Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(default_factory=dict)
-    function_source_modules: Dict[str, Set[str]] = field(default_factory=dict)
-    file_imports: Dict[str, Dict[str, str]] = field(default_factory=dict)
-    module_cli_receivers: Dict[str, Set[str]] = field(default_factory=dict)
-    parsed_registration_sites: Set[Tuple[Path, int, int]] = field(default_factory=set)
-    debug_commands: Set[str] = field(default_factory=set)
-    unparsed_registrations: List[Tuple[Path, int, str]] = field(default_factory=list)
-    bootstrap_constant_keys: Set[str] = field(default_factory=set)
-    current_filepath: Optional[Path] = None
-    custom_emoji_ids: Set[str] = field(default_factory=set)
-    definite_menu_commands: Set[str] = field(default_factory=set)
-    registered_menu_commands: Set[str] = field(default_factory=set)
+    global_functions: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]] = field(default_factory=dict)
+    module_class_methods: dict[str, dict[tuple[str, str], tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]] = field(default_factory=dict)
+    function_source_modules: dict[str, set[str]] = field(default_factory=dict)
+    file_imports: dict[str, dict[str, str]] = field(default_factory=dict)
+    module_cli_receivers: dict[str, set[str]] = field(default_factory=dict)
+    parsed_registration_sites: set[tuple[Path, int, int]] = field(default_factory=set)
+    debug_commands: set[str] = field(default_factory=set)
+    unparsed_registrations: list[tuple[Path, int, str]] = field(default_factory=list)
+    bootstrap_constant_keys: set[str] = field(default_factory=set)
+    current_filepath: Path | None = None
+    custom_emoji_ids: set[str] = field(default_factory=set)
+    definite_menu_commands: set[str] = field(default_factory=set)
+    registered_menu_commands: set[str] = field(default_factory=set)
     has_set_my_commands: bool = False
     ambiguous_menu_commands: bool = False
-    skipped_directories: List[Tuple[Path, str]] = field(default_factory=list)
-    skipped_files: List[Tuple[Path, str]] = field(default_factory=list)
-    parsed_files: Set[Path] = field(default_factory=set)
-    file_frameworks: Dict[str, str] = field(default_factory=dict)
+    skipped_directories: list[tuple[Path, str]] = field(default_factory=list)
+    skipped_files: list[tuple[Path, str]] = field(default_factory=list)
+    parsed_files: set[Path] = field(default_factory=set)
+    file_frameworks: dict[str, str] = field(default_factory=dict)
 
 
 def _merge_scoped_dict(
     state: AstParseState,
-    global_map: Dict[str, _V],
-    module_map: Dict[str, Dict[str, _V]],
-    filepath: Optional[Path] = None,
+    global_map: dict[str, _V],
+    module_map: dict[str, dict[str, _V]],
+    filepath: Path | None = None,
     *,
-    skip_none_keys: Optional[Set[str]] = None,
-) -> Dict[str, _V]:
+    skip_none_keys: set[str] | None = None,
+) -> dict[str, _V]:
     target = filepath or state.current_filepath
     res = dict(global_map)
     if target is None:
@@ -103,7 +103,7 @@ def _merge_scoped_dict(
     return res
 
 
-def get_constants_for_file(state: AstParseState, filepath: Optional[Path] = None) -> Dict[str, Any]:
+def get_constants_for_file(state: AstParseState, filepath: Path | None = None) -> dict[str, Any]:
     """Returns constant dictionary scoped to the given file, falling back to unambiguous constants."""
     return _merge_scoped_dict(
         state,
@@ -114,23 +114,23 @@ def get_constants_for_file(state: AstParseState, filepath: Optional[Path] = None
     )
 
 
-def get_callback_prefixes_for_file(state: AstParseState, filepath: Optional[Path] = None) -> Dict[str, str]:
+def get_callback_prefixes_for_file(state: AstParseState, filepath: Path | None = None) -> dict[str, str]:
     """Returns CallbackData class -> prefix mapping scoped to the given file plus unambiguous globals."""
     return _merge_scoped_dict(state, state.global_callback_prefixes, state.module_callback_prefixes, filepath)
 
 
-def get_callback_fields_for_file(state: AstParseState, filepath: Optional[Path] = None) -> Dict[str, Tuple[str, ...]]:
+def get_callback_fields_for_file(state: AstParseState, filepath: Path | None = None) -> dict[str, tuple[str, ...]]:
     """Returns CallbackData class -> field names mapping scoped to the given file plus unambiguous globals."""
     return _merge_scoped_dict(state, state.global_callback_fields, state.module_callback_fields, filepath)
 
 
 def _get_scoped_fn_helper(
     state: AstParseState,
-    module_map: Dict[str, Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]],
-    global_map: Dict[str, Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]],
+    module_map: dict[str, dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]],
+    global_map: dict[str, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]],
     name: str,
-    filepath: Optional[Path] = None,
-) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+    filepath: Path | None = None,
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None:
     target = filepath or state.current_filepath
     if target is not None:
         file_str = str(target)
@@ -154,8 +154,8 @@ def _get_scoped_fn_helper(
 def get_button_helper_for_file(
     state: AstParseState,
     name: str,
-    filepath: Optional[Path] = None,
-) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+    filepath: Path | None = None,
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None:
     """Returns a registered button helper `(fn_node, owner_path)` visible from `filepath`."""
     return _get_scoped_fn_helper(
         state, state.module_button_helpers, state.global_button_helpers, name, filepath
@@ -165,8 +165,8 @@ def get_button_helper_for_file(
 def get_row_helper_for_file(
     state: AstParseState,
     name: str,
-    filepath: Optional[Path] = None,
-) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+    filepath: Path | None = None,
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None:
     """Returns a registered row/button-list helper `(fn_node, owner_path)` visible from `filepath`."""
     return _get_scoped_fn_helper(
         state, state.module_row_helpers, state.global_row_helpers, name, filepath
@@ -176,15 +176,15 @@ def get_row_helper_for_file(
 def get_command_helper_for_file(
     state: AstParseState,
     name: str,
-    filepath: Optional[Path] = None,
-) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+    filepath: Path | None = None,
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None:
     """Returns a registered command helper `(fn_node, owner_path)` visible from `filepath`."""
     return _get_scoped_fn_helper(
         state, state.module_command_helpers, state.global_command_helpers, name, filepath
     )
 
 
-def find_module_files(state: AstParseState, module_dotted: str) -> List[str]:
+def find_module_files(state: AstParseState, module_dotted: str) -> list[str]:
     parts = [p for p in module_dotted.split(".") if p]
     if not parts:
         return []
@@ -208,7 +208,7 @@ def _resolve_named_handler(
     fn_name: str,
     file_str: str,
     imports: dict[str, str],
-) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None:
     local_fn = state.module_functions.get(file_str, {}).get(fn_name)
     if local_fn is not None:
         return local_fn
@@ -227,8 +227,8 @@ def _resolve_self_cls_method(
     state: AstParseState,
     file_str: str,
     attr: str,
-    owner_class: Optional[str],
-) -> tuple[bool, Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]]:
+    owner_class: str | None,
+) -> tuple[bool, tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None]:
     cls_methods = state.module_class_methods.get(file_str, {})
     if owner_class:
         return True, cls_methods.get((owner_class, attr))
@@ -246,14 +246,14 @@ def _lookup_attr_in_module(
     state: AstParseState,
     mod_dotted: str,
     attr: str,
-) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None:
     for mod_file in find_module_files(state, mod_dotted):
         if (hit := state.module_functions.get(mod_file, {}).get(attr)) is not None:
             return hit
     return None
 
 
-def _dotted_attr_chain(expr: ast.AST) -> Optional[str]:
+def _dotted_attr_chain(expr: ast.AST) -> str | None:
     chain: list[str] = []
     cur: ast.AST = expr
     while isinstance(cur, ast.Attribute):
@@ -269,8 +269,8 @@ def _resolve_attribute_handler(
     handler_expr: ast.Attribute,
     file_str: str,
     imports: dict[str, str],
-    owner_class: Optional[str],
-) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+    owner_class: str | None,
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None:
     attr = handler_expr.attr
     if isinstance(handler_expr.value, ast.Name):
         recv = handler_expr.value.id
@@ -291,8 +291,8 @@ def resolve_handler_function(
     state: AstParseState,
     handler_expr: ast.AST,
     filepath: Path,
-    owner_class: Optional[str] = None,
-) -> Optional[Tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path]]:
+    owner_class: str | None = None,
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, Path] | None:
     """Resolves a handler reference expression (`fn`, `alias`, `mod.fn`) to `(FunctionDef, owner_path)`."""
     file_str = str(filepath)
     imports = state.file_imports.get(file_str, {})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import Any
 
 from .config import DEFAULT_BACK_WORDS
@@ -332,9 +333,7 @@ class ActionRunner:
                 act,
                 ctx.current_msg,
                 instances,
-                lambda out: self._observer.observe_outcome_for_step(
-                    out, depth=next_depth, context_key=edge_ctx
-                ),
+                partial(self._observer.observe_outcome_for_step, depth=next_depth, context_key=edge_ctx),
             )
             if not await asyncio.to_thread(self._commit_local_edge_outcome, edge, act, next_depth, res):
                 return False

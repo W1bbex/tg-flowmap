@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from copy import deepcopy
-from typing import Any, Optional
+from typing import Any
 
 from tg_flowmap.sast.evaluator import ast_to_value
 
@@ -87,7 +87,7 @@ class FreezeBindings(ast.NodeTransformer):
         return node
 
 
-def freeze_expr(expr: ast.AST, bindings: BindingsMap) -> Optional[ast.AST]:
+def freeze_expr(expr: ast.AST, bindings: BindingsMap) -> ast.AST | None:
     if not ast_within_limit(expr):
         return None
     candidate = FreezeBindings(bindings).visit(deepcopy(expr))
@@ -98,7 +98,7 @@ def append_binding_expr(
     scope_bindings: BindingsMap,
     module_bindings: BindingsMap,
     name: str,
-    rhs: Optional[ast.expr],
+    rhs: ast.expr | None,
 ) -> None:
     prev_exprs = scope_bindings[name] if name in scope_bindings else module_bindings.get(name)
     if not prev_exprs or len(prev_exprs) > MAX_BINDING_VARIANTS or rhs is None:
@@ -211,8 +211,8 @@ def iter_direct_expr_calls(stmt: ast.stmt) -> list[ast.Call]:
 
 
 def build_eval_locals(
-    scope_bindings: Optional[BindingsMap],
-    module_bindings: Optional[BindingsMap],
+    scope_bindings: BindingsMap | None,
+    module_bindings: BindingsMap | None,
     active_constants: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     local_vars: dict[str, Any] = {}
@@ -229,7 +229,7 @@ def build_eval_locals(
     return local_vars, eval_consts
 
 
-def py_val_to_ast(val: Any) -> Optional[ast.expr]:
+def py_val_to_ast(val: Any) -> ast.expr | None:
     if val is None or isinstance(val, (str, int, float, bool)):
         return ast.Constant(value=val)
     if isinstance(val, (list, tuple)):
@@ -241,7 +241,7 @@ def py_val_to_ast(val: Any) -> Optional[ast.expr]:
             elts.append(item_node)
         return ast.Tuple(elts=elts, ctx=ast.Load()) if isinstance(val, tuple) else ast.List(elts=elts, ctx=ast.Load())
     if isinstance(val, dict):
-        keys: list[Optional[ast.expr]] = []
+        keys: list[ast.expr | None] = []
         vals: list[ast.expr] = []
         for k, v in val.items():
             k_node = py_val_to_ast(k)
@@ -256,11 +256,11 @@ def py_val_to_ast(val: Any) -> Optional[ast.expr]:
 
 def lookup_binding_expr(
     name: str,
-    scope_bindings: Optional[BindingsMap],
-    module_bindings: Optional[BindingsMap],
+    scope_bindings: BindingsMap | None,
+    module_bindings: BindingsMap | None,
     active_constants: dict[str, Any],
-    global_bindings: Optional[BindingsMap] = None,
-) -> Optional[ast.expr]:
+    global_bindings: BindingsMap | None = None,
+) -> ast.expr | None:
     for bmap in (scope_bindings, module_bindings, global_bindings):
         if bmap and name in bmap:
             exprs = bmap[name]
@@ -272,12 +272,12 @@ def lookup_binding_expr(
 
 def resolve_dict_node(
     node: ast.AST,
-    scope_bindings: Optional[BindingsMap],
-    module_bindings: Optional[BindingsMap],
+    scope_bindings: BindingsMap | None,
+    module_bindings: BindingsMap | None,
     active_constants: dict[str, Any],
-    visited: Optional[set[str]] = None,
-    global_bindings: Optional[BindingsMap] = None,
-) -> Optional[ast.Dict]:
+    visited: set[str] | None = None,
+    global_bindings: BindingsMap | None = None,
+) -> ast.Dict | None:
     if isinstance(node, ast.Dict):
         return node
     if isinstance(node, ast.Name):
@@ -291,13 +291,13 @@ def resolve_dict_node(
     return None
 
 
-def _resolve_dict_view_iterable(dict_node: ast.Dict, method: str) -> Optional[list[ast.expr]]:
+def _resolve_dict_view_iterable(dict_node: ast.Dict, method: str) -> list[ast.expr] | None:
     if method == "keys":
         return [k for k in dict_node.keys if k is not None]
     if method == "values":
-        return [v for k, v in zip(dict_node.keys, dict_node.values) if k is not None]
+        return [v for k, v in zip(dict_node.keys, dict_node.values, strict=True) if k is not None]
     pairs: list[ast.expr] = []
-    for k, v in zip(dict_node.keys, dict_node.values):
+    for k, v in zip(dict_node.keys, dict_node.values, strict=True):
         if k is None:
             return None
         pairs.append(ast.Tuple(elts=[k, v], ctx=ast.Load()))
@@ -306,12 +306,12 @@ def _resolve_dict_view_iterable(dict_node: ast.Dict, method: str) -> Optional[li
 
 def resolve_static_iterable(
     iter_expr: ast.AST,
-    scope_bindings: Optional[BindingsMap],
-    module_bindings: Optional[BindingsMap],
+    scope_bindings: BindingsMap | None,
+    module_bindings: BindingsMap | None,
     active_constants: dict[str, Any],
-    visited: Optional[set[str]] = None,
-    global_bindings: Optional[BindingsMap] = None,
-) -> Optional[list[ast.expr]]:
+    visited: set[str] | None = None,
+    global_bindings: BindingsMap | None = None,
+) -> list[ast.expr] | None:
     if isinstance(iter_expr, (ast.List, ast.Tuple, ast.Set)):
         return list(iter_expr.elts)
     if isinstance(iter_expr, ast.Dict):
@@ -350,5 +350,5 @@ def bind_loop_target(target: ast.AST, item: ast.expr, bindings: BindingsMap) -> 
     if isinstance(target, (ast.Tuple, ast.List)) and isinstance(item, (ast.Tuple, ast.List)):
         if len(item.elts) != len(target.elts):
             return False
-        return all(bind_loop_target(sub_tgt, sub_val, bindings) for sub_tgt, sub_val in zip(target.elts, item.elts))
+        return all(bind_loop_target(sub_tgt, sub_val, bindings) for sub_tgt, sub_val in zip(target.elts, item.elts, strict=True))
     return False

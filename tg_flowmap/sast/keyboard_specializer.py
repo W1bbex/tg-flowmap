@@ -194,7 +194,7 @@ def collect_param_defaults(
         def_str = _default_str(arg_name, def_node)
         if arg_name not in ("self", "cls"):
             param_info.append((arg_name, def_str))
-    for kw_arg, kw_def in zip(getattr(fn_args, "kwonlyargs", []), getattr(fn_args, "kw_defaults", [])):
+    for kw_arg, kw_def in zip(getattr(fn_args, "kwonlyargs", []), getattr(fn_args, "kw_defaults", []), strict=True):
         param_info.append((kw_arg.arg, _default_str(kw_arg.arg, kw_def)))
 
     if not param_info:

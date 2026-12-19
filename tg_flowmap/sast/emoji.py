@@ -6,8 +6,9 @@ import logging
 import re
 import ssl
 import urllib.request
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional
+from typing import Any
 
 from tg_flowmap import __version__
 from tg_flowmap.core.fs_utils import atomic_write_bytes
@@ -25,7 +26,7 @@ def _mime_for_ext(ext: str) -> str:
     return f"image/{ext.lstrip('.')}"
 
 
-def get_default_cache_dir() -> Optional[Path]:
+def get_default_cache_dir() -> Path | None:
     """Returns local project cache directory for downloaded emojis,
     falling back to user home cache if project directory is read-only or in site-packages.
     Returns None if neither directory is writable.
@@ -48,7 +49,7 @@ def get_default_cache_dir() -> Optional[Path]:
         return None
 
 
-def load_cached_emoji(emoji_id: str, cache_dir: Path) -> Optional[str]:
+def load_cached_emoji(emoji_id: str, cache_dir: Path) -> str | None:
     """Loads a cached emoji file as a base64 Data URL if it exists."""
     if not emoji_id or not (emoji_id.isascii() and emoji_id.isdigit()):
         return None
@@ -68,7 +69,7 @@ def load_cached_emoji(emoji_id: str, cache_dir: Path) -> Optional[str]:
 def _download_sticker_asset(
     token: str,
     sticker: dict[str, Any],
-    cache_path: Optional[Path],
+    cache_path: Path | None,
     ctx: ssl.SSLContext,
     timeout: float,
 ) -> tuple[str, str] | None:
@@ -115,10 +116,10 @@ def _download_sticker_asset(
 def _fetch_sticker_batch(
     token: str,
     batch: list[str],
-    cache_path: Optional[Path],
+    cache_path: Path | None,
     ctx: ssl.SSLContext,
     timeout: float,
-) -> Dict[str, str]:
+) -> dict[str, str]:
     api_url = f"https://api.telegram.org/bot{token}/getCustomEmojiStickers"
     req_body = json.dumps({"custom_emoji_ids": batch}).encode("utf-8")
     req = urllib.request.Request(
@@ -135,7 +136,7 @@ def _fetch_sticker_batch(
         logger.warning("Telegram API error: %s", desc)
         return {}
 
-    fetched: Dict[str, str] = {}
+    fetched: dict[str, str] = {}
     for sticker in resp_data.get("result", []):
         try:
             res = _download_sticker_asset(token, sticker, cache_path, ctx, timeout)
@@ -152,9 +153,9 @@ def _fetch_sticker_batch(
 def fetch_custom_emojis(
     token: str,
     emoji_ids: Iterable[str],
-    cache_dir: Optional[Path] = None,
+    cache_dir: Path | None = None,
     timeout: float = 8.0,
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """Fetches Telegram Premium custom emojis by IDs using Telegram Bot API.
 
     Caches downloaded assets locally and returns mapping `{emoji_id: data_url}`.
@@ -171,7 +172,7 @@ def fetch_custom_emojis(
             logger.warning("Emoji cache directory %s is not writable: %s", cache_path, exc)
             cache_path = None
 
-    result_map: Dict[str, str] = {}
+    result_map: dict[str, str] = {}
     missing_ids: set[str] = set()
     for eid in emoji_ids:
         eid_str = str(eid).strip()

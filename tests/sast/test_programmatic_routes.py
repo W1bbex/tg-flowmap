@@ -635,6 +635,7 @@ async def setup(bot):
 
 def test_evaluator_enum_dict_types_and_loop_break_handling(tmp_path: Path):
     import ast
+
     from tg_flowmap.sast.command_parser import CommandParser
     from tg_flowmap.sast.evaluator import evaluate_ast_node, extract_module_constants
     from tg_flowmap.sast.parse_state import AstParseState
@@ -742,6 +743,7 @@ def test_ptb_handler_list_branch_values(
 
 def test_ptb_regex_flags_anchors_loop_owner_class_and_conditional_handlers(tmp_path: Path):
     import re
+
     from tg_flowmap.core.models import Button, Keyboard, MessageNode
     from tg_flowmap.core.routes import RoutePattern
     from tg_flowmap.sast.analyzer import GraphAnalyzer

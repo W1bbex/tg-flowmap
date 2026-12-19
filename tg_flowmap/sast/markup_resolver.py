@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, field
 import hashlib
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from tg_flowmap.core.models import Button, Keyboard
 from tg_flowmap.sast.builder_utils import (
@@ -127,12 +127,12 @@ def iter_return_nodes(body: list[ast.stmt]) -> list[ast.Return]:
 
 
 def _build_merged_branch_kb(
-    compatible: list[tuple[str, Optional[str], Optional[Keyboard], Optional[Keyboard], int]],
-    resolved_pairs: list[tuple[str, Optional[str], Optional[Keyboard], Optional[Keyboard], int]],
+    compatible: list[tuple[str, str | None, Keyboard | None, Keyboard | None, int]],
+    resolved_pairs: list[tuple[str, str | None, Keyboard | None, Keyboard | None, int]],
     filepath: Path,
     primary_type: str,
     default_text: str,
-) -> tuple[str, Optional[str], Optional[Keyboard]]:
+) -> tuple[str, str | None, Keyboard | None]:
     merged_rows_raw: list[list[Button]] = []
     best_text = default_text
     best_btn_count = -1
@@ -158,10 +158,10 @@ def _build_merged_branch_kb(
 
 def merge_keyboard_branches(
     keyboard_parser: KeyboardParser,
-    branches: list[tuple[str, Optional[str], Optional[Keyboard], int]],
+    branches: list[tuple[str, str | None, Keyboard | None, int]],
     filepath: Path,
     default_text: str = "",
-) -> tuple[str, Optional[str], Optional[Keyboard]]:
+) -> tuple[str, str | None, Keyboard | None]:
     if not branches:
         return default_text, None, None
     resolved_pairs = [
@@ -215,10 +215,10 @@ class MarkupResolver:
     def _extract_return_target(
         self,
         ret: ast.Return,
-        tuple_idx: Optional[int],
+        tuple_idx: int | None,
         fn_state: DispatchBodyState,
         fn_consts: dict[str, Any],
-    ) -> tuple[Optional[ast.expr], str, Optional[str]]:
+    ) -> tuple[ast.expr | None, str, str | None]:
         if ret.value is None:
             return None, "", None
         ret_val = ret.value.value if isinstance(ret.value, ast.Await) else ret.value
@@ -239,14 +239,14 @@ class MarkupResolver:
     def resolve_render_helper_call(
         self,
         call_val: ast.Call,
-        tuple_idx: Optional[int],
+        tuple_idx: int | None,
         lineno: int,
         filepath: Path,
         outer_state: DispatchBodyState,
         outer_consts: dict[str, Any],
         *,
         _helper_depth: int = 0,
-    ) -> tuple[Optional[str], Optional[str], Optional[Keyboard]]:
+    ) -> tuple[str | None, str | None, Keyboard | None]:
         if _helper_depth >= 3:
             return None, None, None
         resolved_fn = resolve_handler_function(self.state, call_val.func, filepath)
@@ -257,8 +257,8 @@ class MarkupResolver:
         bound_vars = bind_call_arguments(fn_node, call_val, outer_state.local_body_vars, outer_consts)
         fn_state = collect_dispatch_body_state(self.keyboard_parser, fn_node.body, fn_consts, initial_vars=bound_vars)
 
-        branches: list[tuple[str, Optional[str], Optional[Keyboard], int]] = []
-        fallback_text: Optional[str] = None
+        branches: list[tuple[str, str | None, Keyboard | None, int]] = []
+        fallback_text: str | None = None
         for ret in iter_return_nodes(fn_node.body):
             target_expr, text_str, ret_fallback = self._extract_return_target(ret, tuple_idx, fn_state, fn_consts)
             if fallback_text is None and ret_fallback is not None:
@@ -290,7 +290,7 @@ class MarkupResolver:
         state: DispatchBodyState,
         active_constants: dict[str, Any],
         _helper_depth: int,
-    ) -> tuple[Optional[str], Optional[Keyboard]]:
+    ) -> tuple[str | None, Keyboard | None]:
         if any(k in c_func.lower() for k in ("markup", "keyboard")):
             parsed_inline = self.keyboard_parser.parse_keyboard_expr(
                 call_val, scoped_inline_kb_name(inline_prefix, filepath, lineno), filepath, lineno,
@@ -320,13 +320,13 @@ class MarkupResolver:
         *,
         allow_fallback_alias: bool,
         _helper_depth: int = 0,
-    ) -> tuple[Optional[str], Optional[Keyboard]]:
+    ) -> tuple[str | None, Keyboard | None]:
         c_func = getattr(call_val.func, "attr", None) or getattr(call_val.func, "id", "") or ""
         qual_func = extract_receiver_name(call_val.func) or c_func
         lookup_name = str(
             qual_func if (isinstance(qual_func, str) and self._is_known_keyboard(qual_func, filepath)) else c_func
         )
-        inline_kb: Optional[Keyboard] = None
+        inline_kb: Keyboard | None = None
         if c_func == "as_markup":
             inline_kb = resolve_as_markup_call(
                 call_node=call_val, builders=state.builders, builder_adjust=state.builder_adjust,
@@ -352,7 +352,7 @@ class MarkupResolver:
         )
         return cand_kb, cand_inline or inline_kb
 
-    def _build_from_builder_state(self, var_id: str, lineno: int, filepath: Path, state: DispatchBodyState) -> Optional[Keyboard]:
+    def _build_from_builder_state(self, var_id: str, lineno: int, filepath: Path, state: DispatchBodyState) -> Keyboard | None:
         if var_id not in state.builders or not state.builders[var_id]:
             return None
         built = build_keyboard_from_builder(
@@ -371,7 +371,7 @@ class MarkupResolver:
         active_constants: dict[str, Any],
         *,
         _helper_depth: int = 0,
-    ) -> tuple[Optional[str], Optional[Keyboard]]:
+    ) -> tuple[str | None, Keyboard | None]:
         if var_id in state.tuple_call_bindings and var_id not in state.local_body_nodes:
             call_val, idx = state.tuple_call_bindings[var_id]
             h_text, h_kb_name, h_inline = self.resolve_render_helper_call(
@@ -387,8 +387,8 @@ class MarkupResolver:
         if var_id not in state.local_body_nodes:
             return var_id, None
 
-        kb_name: Optional[str] = None
-        inline_kb: Optional[Keyboard] = None
+        kb_name: str | None = None
+        inline_kb: Keyboard | None = None
         for node_val in state.local_body_nodes[var_id]:
             if isinstance(node_val, ast.Call):
                 cand_kb, cand_inline = self.resolve_markup_call_node(
@@ -413,7 +413,7 @@ class MarkupResolver:
         active_constants: dict[str, Any],
         *,
         _helper_depth: int = 0,
-    ) -> tuple[Optional[str], Optional[Keyboard]]:
+    ) -> tuple[str | None, Keyboard | None]:
         if isinstance(markup_node, ast.Await):
             markup_node = markup_node.value
         if isinstance(markup_node, ast.Dict):

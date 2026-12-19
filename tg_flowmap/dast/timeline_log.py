@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any
 import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from .tl_serial import clean
 
@@ -83,7 +83,7 @@ def read_valid_lines(path: Path | str) -> tuple[list[dict], int]:
         return [], 0
     valid: list[dict] = []
     skipped = 0
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+    with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             s = line.strip()
             if not s:

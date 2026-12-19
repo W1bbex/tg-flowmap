@@ -46,7 +46,7 @@ jobs:
 
     - name: Type check with mypy
       run: |
-        mypy tg_flowmap
+        mypy tg_flowmap run.py
 
     - name: Run test suite
       run: |

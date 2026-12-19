@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import json
+import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import json
 from pathlib import Path
-import sqlite3
-import threading
 from typing import Any
 
 from tg_flowmap.dast.schema import MIGRATION_COLUMNS, SCHEMA

@@ -13,10 +13,10 @@ from tg_flowmap.dast.config import SPEED_PROFILES
 from tg_flowmap.launcher import ui
 from tg_flowmap.launcher.ui import (
     CUSTOM_STYLE,
-    Choice,
     HAS_RICH_UI,
     PACKAGE_DATA_DIR,
     SCRIPT_DIR,
+    Choice,
     Separator,
     console,
     get_config_path,

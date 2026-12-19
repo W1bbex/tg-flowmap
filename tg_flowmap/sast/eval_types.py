@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import ast
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 MAX_EVAL_STRING_LENGTH = 4096
 MAX_COMPREHENSION_ITERS = 128
@@ -30,7 +31,7 @@ NON_STRUCT_CTORS = frozenset(
     }
 )
 
-EvalFn = Callable[[ast.AST, Dict[str, Any], Dict[str, Any], int, int], Any]
+EvalFn = Callable[[ast.AST, dict[str, Any], dict[str, Any], int, int], Any]
 
 UNRESOLVED = object()
 
@@ -40,7 +41,7 @@ class StaticRecord:
 
     __slots__ = ("fields",)
 
-    def __init__(self, fields: Dict[str, Any]) -> None:
+    def __init__(self, fields: dict[str, Any]) -> None:
         self.fields = fields
 
 
@@ -74,7 +75,7 @@ def is_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool)
 
 
-def safe_to_str(val: Any, conv: str = "str") -> Optional[str]:
+def safe_to_str(val: Any, conv: str = "str") -> str | None:
     try:
         if conv == "repr":
             return repr(val)

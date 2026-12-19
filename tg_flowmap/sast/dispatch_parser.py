@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from tg_flowmap.core.models import Keyboard
 from tg_flowmap.sast.builder_utils import iter_scope_nodes
@@ -92,8 +92,8 @@ class DispatchResult:
     """Extracted primary response payload and toast classification for a handler body."""
 
     text: str = ""
-    kb_ref: Optional[str] = None
-    inline_kb: Optional[Keyboard] = None
+    kb_ref: str | None = None
+    inline_kb: Keyboard | None = None
     is_toast_only: bool = False
 
 
@@ -130,11 +130,11 @@ class DispatchParser:
         filepath: Path,
         state: DispatchBodyState,
         active_constants: dict[str, Any],
-    ) -> tuple[str, Optional[str], Optional[Keyboard], Optional[str]]:
+    ) -> tuple[str, str | None, Keyboard | None, str | None]:
         call_kw_text = ""
-        call_kb_name: Optional[str] = None
-        call_inline_kb: Optional[Keyboard] = None
-        call_markup_var: Optional[str] = None
+        call_kb_name: str | None = None
+        call_inline_kb: Keyboard | None = None
+        call_markup_var: str | None = None
         call_lineno = getattr(subnode, "lineno", 0)
         for kw in subnode.keywords:
             if kw.arg in ("text", "caption") and not call_kw_text:
@@ -156,7 +156,7 @@ class DispatchParser:
         self,
         subnode: ast.Call,
         func_low: str,
-        call_markup_var: Optional[str],
+        call_markup_var: str | None,
         filepath: Path,
         state: DispatchBodyState,
         active_constants: dict[str, Any],
@@ -183,7 +183,7 @@ class DispatchParser:
         filepath: Path,
         state: DispatchBodyState,
         active_constants: dict[str, Any],
-    ) -> tuple[bool, str, Optional[str], Optional[Keyboard], bool, int]:
+    ) -> tuple[bool, str, str | None, Keyboard | None, bool, int]:
         is_toast = _is_toast_call(subnode, func_low)
         is_markup_only = "reply_markup" in func_low
         call_lineno = getattr(subnode, "lineno", 0)
@@ -202,9 +202,9 @@ class DispatchParser:
         active_constants: dict[str, Any],
         *,
         depth: int,
-    ) -> tuple[list[tuple[str, Optional[str], Optional[Keyboard], bool, int]], Optional[str], list[ast.Call]]:
-        fallback_toast: Optional[str] = None
-        dispatches: list[tuple[str, Optional[str], Optional[Keyboard], bool, int]] = []
+    ) -> tuple[list[tuple[str, str | None, Keyboard | None, bool, int]], str | None, list[ast.Call]]:
+        fallback_toast: str | None = None
+        dispatches: list[tuple[str, str | None, Keyboard | None, bool, int]] = []
         helper_calls: list[ast.Call] = []
         for stmt in body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -228,10 +228,10 @@ class DispatchParser:
         return dispatches, fallback_toast, helper_calls
 
     def _pick_kb_branch(
-        self, dispatches: list[tuple[str, Optional[str], Optional[Keyboard], bool, int]], filepath: Path
-    ) -> Optional[tuple[str, Optional[str], Optional[Keyboard]]]:
+        self, dispatches: list[tuple[str, str | None, Keyboard | None, bool, int]], filepath: Path
+    ) -> tuple[str, str | None, Keyboard | None] | None:
         last_preceding_text = ""
-        kb_branches: list[tuple[str, Optional[str], Optional[Keyboard], int]] = []
+        kb_branches: list[tuple[str, str | None, Keyboard | None, int]] = []
         for call_text, kb_name, inline_kb, is_markup_only, call_lineno in dispatches:
             if kb_name is not None or inline_kb is not None:
                 chosen_text = call_text or (last_preceding_text if is_markup_only else "")
@@ -246,11 +246,11 @@ class DispatchParser:
         self,
         helper_calls: list[ast.Call],
         body: list[ast.stmt],
-        dispatches: list[tuple[str, Optional[str], Optional[Keyboard], bool, int]],
+        dispatches: list[tuple[str, str | None, Keyboard | None, bool, int]],
         filepath: Path,
         state: DispatchBodyState,
         active_constants: dict[str, Any],
-    ) -> Optional[DispatchResult]:
+    ) -> DispatchResult | None:
         first_text = next((t for t, _, _, _, _ in dispatches if t), "")
         for h_call in helper_calls:
             resolved_fn = resolve_handler_function(self.state, h_call.func, filepath)

@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
-import re
 from typing import Any
 
 from .config import Config
 from .crawler_helpers import AbortScan
 from .divergent_contexts import (
     load_divergent_contexts as _load_divergent_contexts,
+)
+from .divergent_contexts import (
     save_divergent_contexts as _save_divergent_contexts,
 )
 from .models import CrawlerMetrics, NavigatorProtocol

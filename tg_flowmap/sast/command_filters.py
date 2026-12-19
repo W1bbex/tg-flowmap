@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any
 
 from tg_flowmap.core.routes import RoutePattern, intersect_routes
 from tg_flowmap.sast.callback_matching import (
@@ -28,8 +29,8 @@ class CommandRouteSpec:
     has_unknown_alternative: bool = False
 
 
-def _dedupe_command_specs(specs: Sequence[CommandRouteSpec]) -> List[CommandRouteSpec]:
-    by_key: dict[Tuple[str, str, RoutePattern], CommandRouteSpec] = {}
+def _dedupe_command_specs(specs: Sequence[CommandRouteSpec]) -> list[CommandRouteSpec]:
+    by_key: dict[tuple[str, str, RoutePattern], CommandRouteSpec] = {}
     for spec in specs:
         key = (spec.pattern, spec.kind, spec.route)
         if spec.pattern:
@@ -39,8 +40,8 @@ def _dedupe_command_specs(specs: Sequence[CommandRouteSpec]) -> List[CommandRout
     return list(by_key.values())
 
 
-def _intersect_command_specs(left: List[CommandRouteSpec], right: List[CommandRouteSpec]) -> List[CommandRouteSpec]:
-    matched: List[CommandRouteSpec] = []
+def _intersect_command_specs(left: list[CommandRouteSpec], right: list[CommandRouteSpec]) -> list[CommandRouteSpec]:
+    matched: list[CommandRouteSpec] = []
     for spec_a in left:
         for spec_b in right:
             has_unknown = spec_a.has_unknown_alternative or spec_b.has_unknown_alternative
@@ -58,8 +59,8 @@ def _intersect_command_specs(left: List[CommandRouteSpec], right: List[CommandRo
     return _dedupe_command_specs(matched)
 
 
-def _extract_commands_kw_specs(keywords: list[ast.keyword], active_constants: dict[str, Any]) -> List[CommandRouteSpec]:
-    specs: List[CommandRouteSpec] = []
+def _extract_commands_kw_specs(keywords: list[ast.keyword], active_constants: dict[str, Any]) -> list[CommandRouteSpec]:
+    specs: list[CommandRouteSpec] = []
     for kw in keywords:
         if kw.arg != "commands":
             continue
@@ -70,8 +71,8 @@ def _extract_commands_kw_specs(keywords: list[ast.keyword], active_constants: di
     return specs
 
 
-def _extract_command_ctor_specs(node: ast.Call, active_constants: dict[str, Any]) -> List[CommandRouteSpec]:
-    specs: List[CommandRouteSpec] = []
+def _extract_command_ctor_specs(node: ast.Call, active_constants: dict[str, Any]) -> list[CommandRouteSpec]:
+    specs: list[CommandRouteSpec] = []
     for arg in node.args:
         eval_arg = arg.value if isinstance(arg, ast.Starred) else arg
         is_compile = (
@@ -95,12 +96,12 @@ def _extract_command_ctor_specs(node: ast.Call, active_constants: dict[str, Any]
     return specs
 
 
-def _extract_command_in_specs(node: ast.Call, active_constants: dict[str, Any]) -> List[CommandRouteSpec]:
+def _extract_command_in_specs(node: ast.Call, active_constants: dict[str, Any]) -> list[CommandRouteSpec]:
     assert isinstance(node.func, ast.Attribute)
     if classify_operand_source(node.func.value) != "command":
         return []
     norm = extract_normalization(node.func.value)
-    specs: List[CommandRouteSpec] = []
+    specs: list[CommandRouteSpec] = []
     for item in iter_eval_strings(node.args[0], active_constants):
         if item.startswith("/"):
             clean = item.lstrip("/")
@@ -113,7 +114,7 @@ def _extract_command_in_specs(node: ast.Call, active_constants: dict[str, Any]) 
 
 def _extract_command_text_method_specs(
     node: ast.Call, call_name: str, active_constants: dict[str, Any]
-) -> Optional[List[CommandRouteSpec]]:
+) -> list[CommandRouteSpec] | None:
     assert isinstance(node.func, ast.Attribute)
     if call_name in ("startswith", "endswith") and (len(node.args) != 1 or node.keywords):
         return None
@@ -121,7 +122,7 @@ def _extract_command_text_method_specs(
     pattern_nodes = list(node.args[:1])
     if not pattern_nodes and call_name == "regexp":
         pattern_nodes = [kw.value for kw in node.keywords if kw.arg == "pattern"]
-    specs: List[CommandRouteSpec] = []
+    specs: list[CommandRouteSpec] = []
     for p_node in pattern_nodes:
         if call_name == "regexp":
             from_start = regexp_mode_from_start(node, active_constants)
@@ -136,7 +137,7 @@ def _extract_command_text_method_specs(
     return specs
 
 
-def _eval_command_call_specs(node: ast.Call, active_constants: dict[str, Any]) -> Optional[List[CommandRouteSpec]]:
+def _eval_command_call_specs(node: ast.Call, active_constants: dict[str, Any]) -> list[CommandRouteSpec] | None:
     call_name = getattr(node.func, "attr", None) or getattr(node.func, "id", "") or ""
     call_low = call_name.lower()
     if call_low == "as_" and isinstance(node.func, ast.Attribute):
@@ -146,7 +147,7 @@ def _eval_command_call_specs(node: ast.Call, active_constants: dict[str, Any]) -
     if call_low == "invert_f":
         return None
 
-    specs: Optional[List[CommandRouteSpec]]
+    specs: list[CommandRouteSpec] | None
     if call_name == "CommandStart":
         specs = [CommandRouteSpec("start", "command", RoutePattern("command", "/start"))]
     elif call_name == "Command":
@@ -167,7 +168,7 @@ def _eval_command_call_specs(node: ast.Call, active_constants: dict[str, Any]) -
     return deduped if deduped else None
 
 
-def _eval_command_filter_specs(expr: ast.AST, active_constants: dict[str, Any]) -> Optional[List[CommandRouteSpec]]:
+def _eval_command_filter_specs(expr: ast.AST, active_constants: dict[str, Any]) -> list[CommandRouteSpec] | None:
     if isinstance(expr, ast.Lambda):
         return _eval_command_filter_specs(expr.body, active_constants)
     if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.Invert, ast.Not)):
@@ -191,8 +192,8 @@ def _eval_command_filter_specs(expr: ast.AST, active_constants: dict[str, Any]) 
 
 def _combine_command_specs(
     nodes: Sequence[ast.AST], is_and: bool, active_constants: dict[str, Any]
-) -> Optional[List[CommandRouteSpec]]:
-    acc: Optional[List[CommandRouteSpec]] = None
+) -> list[CommandRouteSpec] | None:
+    acc: list[CommandRouteSpec] | None = None
     had_unknown = False
     for sub_node in nodes:
         sub = _eval_command_filter_specs(sub_node, active_constants)
@@ -224,9 +225,9 @@ def _decorator_has_command_or_text_filter(dec: ast.AST) -> bool:
     return False
 
 
-def _extract_command_call_decorator(dec: ast.Call, active_constants: dict[str, Any]) -> Optional[List[CommandRouteSpec]]:
-    filter_nodes: List[ast.AST] = list(dec.args)
-    kw_specs: List[CommandRouteSpec] = []
+def _extract_command_call_decorator(dec: ast.Call, active_constants: dict[str, Any]) -> list[CommandRouteSpec] | None:
+    filter_nodes: list[ast.AST] = list(dec.args)
+    kw_specs: list[CommandRouteSpec] = []
     for kw in dec.keywords:
         if kw.arg in ("func", "filter", "filters"):
             filter_nodes.append(kw.value)
@@ -236,7 +237,7 @@ def _extract_command_call_decorator(dec: ast.Call, active_constants: dict[str, A
             pat_node = kw.value.args[0] if isinstance(kw.value, ast.Call) and getattr(kw.value.func, "attr", None) == "compile" and kw.value.args else kw.value
             for pat in iter_eval_strings(pat_node, active_constants):
                 kw_specs.append(CommandRouteSpec(f"re:{pat}", "text_pattern", RoutePattern("text", pat, "regex")))
-    evaluated: Optional[List[CommandRouteSpec]] = _dedupe_command_specs(kw_specs) if kw_specs else None
+    evaluated: list[CommandRouteSpec] | None = _dedupe_command_specs(kw_specs) if kw_specs else None
     if filter_nodes:
         arg_eval = _combine_command_specs(filter_nodes, is_and=True, active_constants=active_constants)
         if arg_eval is not None:
@@ -244,8 +245,8 @@ def _extract_command_call_decorator(dec: ast.Call, active_constants: dict[str, A
     return evaluated
 
 
-def _fallback_command_from_func_name(func_name: str) -> List[CommandRouteSpec]:
-    if func_name.startswith("cmd_") or func_name.startswith("command_"):
+def _fallback_command_from_func_name(func_name: str) -> list[CommandRouteSpec]:
+    if func_name.startswith(("cmd_", "command_")):
         clean = func_name.split("_", 1)[1]
         return _dedupe_command_specs([CommandRouteSpec(clean, "command", RoutePattern("command", f"/{clean}"))])
     if func_name in ("start", "start_handler", "start_command"):
@@ -255,7 +256,7 @@ def _fallback_command_from_func_name(func_name: str) -> List[CommandRouteSpec]:
 
 def extract_command_decorator_patterns_ast(
     dec: ast.AST, func_name: str, active_constants: dict[str, Any]
-) -> List[CommandRouteSpec]:
+) -> list[CommandRouteSpec]:
     """Извлекает спецификации команд/текста с метаданными RoutePattern из AST декоратора."""
     evaluated = (
         _extract_command_call_decorator(dec, active_constants)
@@ -271,7 +272,7 @@ def extract_command_decorator_patterns_ast(
 
 def extract_command_decorator_routes_ast(
     dec: ast.AST, func_name: str, active_constants: dict[str, Any]
-) -> List[Tuple[str, str]]:
+) -> list[tuple[str, str]]:
     """Извлекает пары `(pattern, kind)` из AST декоратора обработчика сообщений."""
     return [
         (spec.pattern, spec.kind)

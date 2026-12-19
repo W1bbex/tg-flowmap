@@ -3,10 +3,11 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
-from pathlib import Path
 import sys
 import traceback
-from typing import Any, Callable
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 from tg_flowmap import __version__
 from tg_flowmap.compare_loader import load_target_data
@@ -17,10 +18,16 @@ from tg_flowmap.launcher.ui import setup_console_utf8
 from tg_flowmap.sast.parser import AstParser, build_bot_map
 from tg_flowmap.sast_output import (
     load_sast_emojis,
-    reserved_sast_output_stem as reserved_sast_output_stem,
-    resolve_sast_output_stem as resolve_sast_output_stem,
-    validate_sast_target as validate_sast_target,
     write_sast_outputs,
+)
+from tg_flowmap.sast_output import (
+    reserved_sast_output_stem as reserved_sast_output_stem,
+)
+from tg_flowmap.sast_output import (
+    resolve_sast_output_stem as resolve_sast_output_stem,
+)
+from tg_flowmap.sast_output import (
+    validate_sast_target as validate_sast_target,
 )
 
 _KNOWN_FIRST_ARGS = frozenset({

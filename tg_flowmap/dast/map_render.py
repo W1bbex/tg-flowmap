@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 import html
 import json
 import math
-from pathlib import Path
 import re
+from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
 from tg_flowmap.core.fs_utils import atomic_write_text
+
 from .crawl_metadata import build_crawl_metadata
 from .report_formatters import crawl_coverage_notice
 from .state import State

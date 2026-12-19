@@ -307,7 +307,7 @@ def parse_button_dict(
     d: dict[str, Any] = {}
     raw_nodes: dict[str, ast.AST] = {}
     structured_cb = False
-    for k, v in zip(elt_node.keys, elt_node.values):
+    for k, v in zip(elt_node.keys, elt_node.values, strict=True):
         if not isinstance(k, ast.Constant):
             continue
         key_name = str(k.value)

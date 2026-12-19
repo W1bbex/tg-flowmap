@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from tg_flowmap.core import comparator, export_publisher
-
 from tg_flowmap.core.comparator import BotComparator
 from tg_flowmap.core.env import load_env_token
 from tg_flowmap.core.llm_exporter import generate_llm_benchmark_prompt

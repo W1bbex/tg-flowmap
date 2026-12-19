@@ -257,6 +257,7 @@ def test_idempotent_migration_adds_exhausted_columns_to_stable_actions(tmp_path)
 
 def test_migration_scrubs_legacy_plaintext_text_steps_in_routes_and_frontier(tmp_path):
     import json
+
     from tg_flowmap.dast.schema import SCHEMA
     from tg_flowmap.dast.state import State
 

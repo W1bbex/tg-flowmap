@@ -245,7 +245,7 @@ def bind_call_locals(
             _bind_single_helper_arg(
                 pname, defaults[idx - default_start], {}, helper_constants, helper_prefixes, helper_fields, helper_locals
             )
-    for kw_arg, kw_def in zip(getattr(fn_args, "kwonlyargs", []), getattr(fn_args, "kw_defaults", [])):
+    for kw_arg, kw_def in zip(getattr(fn_args, "kwonlyargs", []), getattr(fn_args, "kw_defaults", []), strict=True):
         if kw_arg.arg not in helper_locals and kw_def is not None:
             _bind_single_helper_arg(
                 kw_arg.arg, kw_def, {}, helper_constants, helper_prefixes, helper_fields, helper_locals

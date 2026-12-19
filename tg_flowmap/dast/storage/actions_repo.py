@@ -137,7 +137,7 @@ class ActionsRepository:
         ids = []
         ts = utcnow()
         with self._db.transaction() as conn:
-            for b, fp in zip(buttons, button_fps):
+            for b, fp in zip(buttons, button_fps, strict=True):
                 cur = conn.execute(
                     "INSERT INTO buttons(bot, screen_id, message_rowid, message_id, row, "
                     "col, label, button_type, callback_data, callback_b64, callback_hex, "

@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from tg_flowmap.core.fs_utils import atomic_write_text
+
 from .config import Config
 from .report_formatters import (
     NO_STOCK_PHRASES,

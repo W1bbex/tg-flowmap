@@ -13,14 +13,15 @@
 import asyncio
 import time
 
+from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler_manual
+
+from tg_flowmap.dast.crawler import BotCrawler
 from tg_flowmap.dast.fingerprint import screen_fingerprint
 from tg_flowmap.dast.models import CallbackResult, PressOutcome
 from tg_flowmap.dast.navigator import EventRouter
 from tg_flowmap.dast.ratelimit import FloodGate
 from tg_flowmap.dast.safety import SafetyFilter
 from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter
-from tg_flowmap.dast.crawler import BotCrawler
-from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler_manual
 
 BOT = "@fake_bot"
 
@@ -288,6 +289,7 @@ def test_action_limit_resumable_and_finishes_after_resume(cfg, state, tmp_path):
 
 def test_crawler_continue_on_stale_button(tmp_path) -> None:
     from unittest.mock import AsyncMock, MagicMock
+
     from tg_flowmap.dast.config import Config
     from tg_flowmap.dast.state import State
 
@@ -339,7 +341,9 @@ def test_crawler_continue_on_stale_button(tmp_path) -> None:
 def test_crawler_circuit_breaker_resets_only_on_success(tmp_path) -> None:
     """Verifies that bump_action does not reset consecutive_errors and circuit breaker fires."""
     from unittest.mock import MagicMock
+
     import pytest
+
     from tg_flowmap.dast.config import Config
     from tg_flowmap.dast.crawler import AbortScan
     from tg_flowmap.dast.state import State
@@ -451,9 +455,10 @@ def test_dast_services_operate_via_explicit_crawler_context(cfg, state, tmp_path
 
 
 def test_repeat_run_with_exhausted_budget_does_not_mark_old_graph_complete(cfg, state, tmp_path):
+    from conftest import make_crawler as mk
+
     from tg_flowmap.core.comparator import BotComparator
     from tg_flowmap.dast.reports import build_graph
-    from conftest import make_crawler as mk
 
     cfg.max_actions_per_bot = 2
     menu = FakeMessage(1, "Menu", reply_markup=inline_markup([[("Only", b"only")]]))

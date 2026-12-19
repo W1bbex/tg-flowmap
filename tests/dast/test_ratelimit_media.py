@@ -91,7 +91,7 @@ def test_navigator_download_media_uses_limiters_and_pauses_floodgate(tmp_path: P
             async def download_media(self, _msg, file: str):
                 if self.fail_next:
                     raise FloodWaitMediaError(2)
-                Path(file).write_bytes(b"img-bytes")
+                await asyncio.to_thread(Path(file).write_bytes, b"img-bytes")
                 return file
 
         class Doc:
@@ -134,13 +134,13 @@ def test_navigator_download_media_uses_limiters_and_pauses_floodgate(tmp_path: P
             # Photo within max_size_bytes downloads normally
             small_photo_msg = FakeMessage(13, "ok_photo", photo=Photo(13, [PhotoSize(size=512)]))
             saved_photo = await nav.download_media(small_photo_msg, media_dir)
-            assert saved_photo is not None and Path(saved_photo).exists()
+            assert saved_photo is not None and await asyncio.to_thread(Path(saved_photo).exists)
             assert acquire_calls == 1
 
             # Uncached media acquires limiter once and downloads
             ok_msg = FakeMessage(2, "ok", document=Doc(2, size=50))
             saved = await nav.download_media(ok_msg, media_dir)
-            assert saved is not None and Path(saved).exists()
+            assert saved is not None and await asyncio.to_thread(Path(saved).exists)
             assert acquire_calls == 2
 
             # Cached media hits disk without hitting limiter again
@@ -163,8 +163,9 @@ def test_navigator_download_media_uses_limiters_and_pauses_floodgate(tmp_path: P
 
 def test_media_size_guard_skips_download(tmp_path):
     """Oversized documents are skipped without invoking client.download_media."""
-    from tg_flowmap.dast.media import download_media
     from conftest import FakeMessage
+
+    from tg_flowmap.dast.media import download_media
 
     class ExplodingClient:
         async def download_media(self, *a, **k):
@@ -181,14 +182,15 @@ def test_media_size_guard_skips_download(tmp_path):
 
 
 def test_media_single_download_and_web_preview_metadata(tmp_path):
-    from tg_flowmap.dast.media import download_media
     from conftest import FakeMessage
+
+    from tg_flowmap.dast.media import download_media
 
     downloads = []
 
     class OkClient:
         async def download_media(self, msg, file=None):
-            Path(file).write_bytes(b"image data")
+            await asyncio.to_thread(Path(file).write_bytes, b"image data")
             downloads.append(file)
             return file
 
@@ -210,7 +212,7 @@ def test_media_single_download_and_web_preview_metadata(tmp_path):
 
     class BrokenClient:
         async def download_media(self, msg, file=None):
-            Path(file).write_bytes(b"partial-corrupted")
+            await asyncio.to_thread(Path(file).write_bytes, b"partial-corrupted")
             raise RuntimeError("network fail")
 
     msg_broken = FakeMessage(32, "broken", document=Doc())
@@ -220,8 +222,9 @@ def test_media_single_download_and_web_preview_metadata(tmp_path):
 
 
 def test_crawler_observes_single_media_download_and_stores_db(cfg, state, tmp_path):
-    from tg_flowmap.dast.models import PressOutcome
     from conftest import FakeMessage, make_crawler
+
+    from tg_flowmap.dast.models import PressOutcome
 
     download_calls = []
 
@@ -260,8 +263,9 @@ def test_crawler_observes_single_media_download_and_stores_db(cfg, state, tmp_pa
 
 
 def test_media_file_name_scheme():
-    from tg_flowmap.dast.media import media_file_name
     from conftest import FakeMessage
+
+    from tg_flowmap.dast.media import media_file_name
 
     class Doc:
         mime_type = "image/png"
@@ -274,6 +278,7 @@ def test_media_file_name_scheme():
 
 def test_floodgate_race_task_b_does_not_send_during_pause():
     import time
+
     from tg_flowmap.dast.ratelimit import FloodGate
 
     async def scenario():
@@ -305,6 +310,7 @@ def test_floodgate_race_task_b_does_not_send_during_pause():
 
 def test_get_entity_goes_through_limiter_and_gate():
     import time
+
     from tg_flowmap.dast import scheduler
     from tg_flowmap.dast.ratelimit import FloodGate
 

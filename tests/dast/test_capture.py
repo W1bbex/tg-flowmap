@@ -5,8 +5,8 @@ import base64
 from datetime import datetime, timezone
 
 from telethon.tl.types import (
-    MessageEntityBold,
     MessageEntityBlockquote,
+    MessageEntityBold,
     MessageEntityCode,
     MessageEntityCustomEmoji,
     MessageEntityPre,

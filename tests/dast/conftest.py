@@ -3,23 +3,15 @@
 from __future__ import annotations
 
 import sys
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
-
-import weakref
 
 import pytest
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
-
-from tg_flowmap.dast.config import Config  # noqa: E402
-from tg_flowmap.dast.crawler import BotCrawler  # noqa: E402
-from tg_flowmap.dast.models import MessageCapture, PressOutcome  # noqa: E402
-from tg_flowmap.dast.safety import SafetyFilter  # noqa: E402
-from tg_flowmap.dast.state import State  # noqa: E402
-from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter  # noqa: E402
 
 from telethon.tl.types import (  # noqa: E402
     KeyboardButton,
@@ -30,6 +22,13 @@ from telethon.tl.types import (  # noqa: E402
     ReplyInlineMarkup,
     ReplyKeyboardMarkup,
 )
+
+from tg_flowmap.dast.config import Config  # noqa: E402
+from tg_flowmap.dast.crawler import BotCrawler  # noqa: E402
+from tg_flowmap.dast.models import MessageCapture, PressOutcome  # noqa: E402
+from tg_flowmap.dast.safety import SafetyFilter  # noqa: E402
+from tg_flowmap.dast.state import State  # noqa: E402
+from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter  # noqa: E402
 
 CHAT_ID = 777
 

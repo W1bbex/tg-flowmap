@@ -5,7 +5,8 @@ from __future__ import annotations
 import ast
 import operator
 import re
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 from tg_flowmap.sast.eval_types import (
     MAX_EVAL_STRING_LENGTH,
@@ -15,23 +16,23 @@ from tg_flowmap.sast.eval_types import (
     safe_to_str,
 )
 
-_BINARY_NUMERIC_OPS: Dict[type, Callable[[Any, Any], Any]] = {
+_BINARY_NUMERIC_OPS: dict[type, Callable[[Any, Any], Any]] = {
     ast.Mult: operator.mul,
     ast.Add: operator.add,
     ast.Sub: operator.sub,
 }
-_ZERO_GUARDED_NUMERIC_OPS: Dict[type, Callable[[Any, Any], Any]] = {
+_ZERO_GUARDED_NUMERIC_OPS: dict[type, Callable[[Any, Any], Any]] = {
     ast.FloorDiv: operator.floordiv,
     ast.Div: operator.truediv,
     ast.Mod: operator.mod,
 }
-_CONVERSION_MAP: Dict[int, str] = {115: "str", 114: "repr", 97: "ascii"}
+_CONVERSION_MAP: dict[int, str] = {115: "str", 114: "repr", 97: "ascii"}
 
 
 def eval_constant(
     node: ast.Constant,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -41,8 +42,8 @@ def eval_constant(
 
 def eval_unary_op(
     node: ast.UnaryOp,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -59,7 +60,7 @@ def eval_unary_op(
     return val
 
 
-def _eval_str_mult(text: str, count: int) -> Optional[str]:
+def _eval_str_mult(text: str, count: int) -> str | None:
     if count <= 0:
         return ""
     if text and len(text) * count > MAX_EVAL_STRING_LENGTH:
@@ -88,8 +89,8 @@ def _eval_numeric_bin_op(op: ast.operator, left: Any, right: Any) -> Any:
 
 def eval_bin_op(
     node: ast.BinOp,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -109,13 +110,13 @@ def eval_bin_op(
 
 
 def eval_format_spec(
-    spec: Optional[ast.expr],
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    spec: ast.expr | None,
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
-) -> Optional[str]:
+) -> str | None:
     if spec is None:
         return None
     if isinstance(spec, ast.Constant):
@@ -145,12 +146,12 @@ def _format_spec_exceeds_limit(fmt_spec: str, max_len: int) -> bool:
 
 def _format_joined_value(
     part: ast.FormattedValue,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
-) -> Optional[str]:
+) -> str | None:
     val = eval_fn(part.value, local_vars, global_vars, depth + 1, max_depth)
     if is_unresolved(val):
         return "*"
@@ -174,8 +175,8 @@ def _format_joined_value(
 
 def eval_joined_str(
     node: ast.JoinedStr,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -198,8 +199,8 @@ def eval_joined_str(
 
 def eval_if_exp(
     node: ast.IfExp,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -216,8 +217,8 @@ def eval_if_exp(
 
 def eval_compare(
     node: ast.Compare,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,
@@ -243,8 +244,8 @@ def eval_compare(
 
 def eval_bool_op(
     node: ast.BoolOp,
-    local_vars: Dict[str, Any],
-    global_vars: Dict[str, Any],
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
     depth: int,
     max_depth: int,
     eval_fn: EvalFn,

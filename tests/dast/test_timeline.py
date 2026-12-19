@@ -3,8 +3,9 @@ writer-lock (параллельные боты не перемешивают б�
 
 import asyncio
 
-from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter, read_valid_lines
 from conftest import LimiterStub
+
+from tg_flowmap.dast.timeline_log import ActionLogger, TimelineWriter, read_valid_lines
 
 BOT = "@bot_a"
 BOT2 = "@bot_b"
@@ -162,8 +163,7 @@ def test_timeline_writer_cancel_mid_write_does_not_race_with_close(tmp_path):
 
     async def scenario():
         task = asyncio.create_task(writer.write({"action_id": "a1", "bot": BOT, "status": "pending"}))
-        while not entered.is_set():
-            await asyncio.sleep(0.005)
+        assert await asyncio.to_thread(entered.wait, 2.0)
         task.cancel()
         release.set()
         try:

@@ -59,8 +59,7 @@ def test_progress_monitor_runs_off_loop_and_teardown_drains_before_close(tmp_pat
     async def scenario():
         loop_tid = threading.get_ident()
         progress_task = asyncio.create_task(scheduler._progress_monitor(state, ["@drain_bot"], interval=0.01))
-        while not in_thread.is_set():
-            await asyncio.sleep(0.005)
+        assert await asyncio.to_thread(in_thread.wait, 2.0)
         assert call_threads and call_threads[0] != loop_tid
 
         teardown_task = asyncio.create_task(
@@ -91,8 +90,9 @@ def test_run_scan_no_duplicate_crawlers(cfg, state, tmp_path):
 
 
 def test_scheduler_feed_incoming_skips_outgoing():
-    from tg_flowmap.dast.navigator import EventRouter
     from conftest import FakeMessage
+
+    from tg_flowmap.dast.navigator import EventRouter
 
     async def scenario():
         router = EventRouter()
@@ -113,8 +113,10 @@ def test_scheduler_feed_incoming_skips_outgoing():
 
 def test_scheduler_telethon_handler_is_async():
     import inspect
-    from tg_flowmap.dast.navigator import EventRouter
+
     from conftest import FakeMessage
+
+    from tg_flowmap.dast.navigator import EventRouter
 
     async def scenario():
         router = EventRouter()

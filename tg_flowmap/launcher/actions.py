@@ -25,8 +25,8 @@ from tg_flowmap.launcher.config_wizard import (
 )
 from tg_flowmap.launcher.ui import (
     CUSTOM_STYLE,
-    Choice,
     HAS_RICH_UI,
+    Choice,
     Separator,
     clean_input_path,
     console,

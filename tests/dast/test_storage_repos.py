@@ -5,9 +5,9 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from conftest import FakeMessage
 from telethon.tl.types import MessageEntityBold, MessageEntityCustomEmoji
 
-from conftest import FakeMessage
 from tg_flowmap.dast.capture import capture_message
 from tg_flowmap.dast.models import (
     ButtonRef,
