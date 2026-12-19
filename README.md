@@ -1,94 +1,74 @@
-# 🧭 tg-flowmap
+<div align="center">
 
-> **Unified Telegram Bot Analysis & Benchmarking Suite: Static Code AST (SAST) + Dynamic Userbot Crawler (DAST) + AI UX Benchmarking.**
+# tg-flowmap
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python: 3.10+](https://img.shields.io/badge/Python-3.10+-brightgreen.svg)]()
-[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/tg-flowmap.json)](https://github.com/W1bbex/tg-flowmap/actions/workflows/tests.yml)
+**Инструмент статического (AST) и динамического (Telethon) анализа и сравнения Telegram-ботов.**
 
-`tg-flowmap` — комплексный инженерный инструмент для аудита, визуализации и сравнения Telegram-ботов:
-1. **SAST (Static AST)**: статически анализирует исходный код вашего бота (`aiogram`, `pyTelegramBotAPI` / `telebot`, `python-telegram-bot`) **без запуска** и без внешних зависимостей — строит граф известных экранов и переходов, находит тупики, битые коллбеки, забытые команды меню и нарушения спецификации Telegram Bot API. Покрытие зависит от статически вычислимых маршрутов: флаг `incomplete_coverage` честно предупреждает о нераспознанных регистрациях.
-2. **DAST (Telethon Crawler)**: обходит живой интерфейс **доступного в Telegram бота** юзерботом по графу переходов (профили скорости `safe` / `balanced` / `fast`, без лишних `/start`, со стилями кнопок и контекстным фильтром опасных действий). Полнота обхода (`complete`) отражает фактическое отсутствие оставшихся в очереди переходов и исчерпанных маршрутов в пределах заданных лимитов.
-3. **AI UX Benchmarker**: сопоставляет вашего бота с ботом оппонента и формирует готовый промпт для ChatGPT / Claude (*«Сравни моего бота с конкурентом и дай 5 жестких UX-советов по воронке продаж»*).
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Tests](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/W1bbex/459f378489d53b17ac5961f94e7a5184/raw/tg-flowmap.json&style=for-the-badge)](https://github.com/W1bbex/tg-flowmap/actions/workflows/tests.yml)
+[![License](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](./LICENSE)
 
----
+</div>
 
-## ⚡ Быстрый старт (Zero-Boilerplate)
+`tg-flowmap` строит граф экранов и переходов Telegram-бота без запуска исходного кода (SAST), обходит живой интерфейс доступного бота через Telethon (DAST) и формирует сравнительный отчёт с промптом для анализа UX.
 
-Никаких сложных флагов. Все отчёты и данные автоматически сохраняются в `output/`.
+## Возможности
 
-### 1. Установка
+- **SAST (статический AST-анализ).** Разбирает код ботов на `aiogram`, `pyTelegramBotAPI` (`telebot`) и `python-telegram-bot` без запуска и без внешних зависимостей. Помечает неполный разбор флагом `incomplete_coverage`.
+- **Линтинг интерфейса.** Находит незарегистрированные команды (`ORPHAN_COMMAND`), команды без обработчиков (`GHOST_COMMAND`), экраны без возврата (`MISSING_BACK`), тупики (`DEAD_END`) и недостижимые обработчики (`DANGLING_HANDLER`), валидирует `icon_custom_emoji_id`.
+- **DAST (Telethon-краулер).** Обходит живого бота по графу переходов с профилями скорости `safe` / `balanced` / `fast`, фильтром опасных действий и сохранением состояния в SQLite. Флаг `complete` отражает исчерпание очереди в пределах заданных лимитов.
+- **Сравнение и экспорт для ИИ.** Сопоставляет два бота, формирует матрицу `output/comparison.md` и файл `output/llm_prompt.md`. Предупреждает о пропущенных файлах и неполных экспортах.
 
-```bash
-# Базовый легковесный режим (SAST, 0 зависимостей):
-pip install tg-flowmap
+## Архитектура
 
-# Режим краулера (с Telethon для обхода внешних ботов):
-pip install "tg-flowmap[dast]"
+| Слой | Назначение |
+| :--- | :--- |
+| `tg_flowmap/core/` | Модель графа (`BotMap`), метрики сравнения и генератор промптов (`llm_exporter.py`) |
+| `tg_flowmap/sast/` | AST-парсер, безопасный вычислитель выражений без `eval()` и набор линтеров |
+| `tg_flowmap/dast/` | Telethon-краулер, планировщик обхода, фильтр безопасности и SQLite-хранилище |
+| `tg_flowmap/visualizer/` | Генерация автономных HTML5/SVG интерактивных карт |
+| `tg_flowmap/cli.py`, `sast_output.py`, `compare_loader.py` | Команды CLI (`sast`, `dast`, `compare`) и экспорт отчётов |
 
-# Полный комплект (DAST + интерактивный терминальный интерфейс Rich/Questionary):
-pip install "tg-flowmap[full]"
-```
+Инварианты кодовой базы проверяются в CI: размер Python-модулей в `tg_flowmap/` ограничен `<= 500` LOC, цикломатическая сложность `C901 <= 10`, кросс-модульные приватные импорты запрещены.
 
-### 2. Анализ своего бота (SAST)
+## Быстрый старт
 
-```bash
-tg-flowmap sast path/to/my_bot
-```
-> Выводит аудит в консоль и автоматически сохраняет Markdown-отчёт: `output/my_bot_report.md`.  
-> *Хотите интерактивный холст? Просто добавьте флаг `--html`.*
+1. Установка из пакета или исходников:
+   ```bash
+   # Базовый режим (SAST, без внешних зависимостей)
+   pip install tg-flowmap
 
-### 3. Исследование чужого бота (DAST)
+   # С Telethon для DAST-обхода
+   pip install "tg-flowmap[dast]"
 
-```bash
-tg-flowmap dast @competitor_bot
-```
-> Обходит интерфейс конкурента, сохраняет структуру меню, карточки и отчёт в `output/competitor_bot/`.
+   # Полный комплект (DAST + терминальное меню Rich/Questionary)
+   pip install "tg-flowmap[full]"
+   ```
+2. Статический анализ своего бота (SAST):
+   ```bash
+   tg-flowmap sast path/to/my_bot
+   ```
+   Отчёт сохраняется в `output/my_bot_report.md`; флаг `--html` дополнительно строит интерактивную карту.
+3. Обход живого бота (DAST):
+   ```bash
+   tg-flowmap dast @competitor_bot
+   ```
+   Результаты сохраняются в `output/competitor_bot/`. Коды завершения: `1` при ошибке обхода или отсутствии результата, `130` при прерывании пользователем, `0` для `done`, `paused`, `limit_reached` и `skipped`. Автоподстановка из `manual_answers.json` выключена по умолчанию и включается флагом `allow_manual_answers: true`.
+4. Сравнение двух ботов:
+   ```bash
+   tg-flowmap compare path/to/my_bot @competitor_bot
+   ```
+   Сохраняет `output/comparison.md` и `output/llm_prompt.md`. Если ни один файл проблемного источника разобрать не удалось, команда завершается с кодом `1`.
+5. Интерактивный запуск:
+   `python run.py` (Windows / Linux / macOS) или `run.bat` на Windows (поддерживает перетаскивание файла/папки бота). Пункт `[4]` строит карту встроенного примера `examples/sample_bot.py`.
 
-Код завершения DAST: `1` при ошибке обхода или отсутствии результата от планировщика, `130` при прерывании пользователем. Статусы `done`, `paused`, `limit_reached` и `skipped` возвращают `0`; это не гарантирует полного обхода интерфейса. При возвращённом статусе ошибки или прерывании CLI формирует отчёт по сохранённому состоянию.
-
-Автоподстановка ответов из `manual_answers.json` по умолчанию выключена и включается явно флагом `allow_manual_answers: true` в конфиге; живые кнопки перед нажатием дополнительно перепроверяются фильтром безопасности.
-
-### 4. Ультимативное сравнение с конкурентом (AI Benchmark)
-
-```bash
-tg-flowmap compare path/to/my_bot @competitor_bot
-```
-> Генерирует сравнительную матрицу `output/comparison.md` и готовый к отправке в ИИ файл **`output/llm_prompt.md`**!
-
-При частичном разборе исходников оба отчёта указывают число пропущенных файлов, а неполные экспорты помечаются предупреждением и в матрице сравнения, и в AI-промпте. Если ни один файл проблемного источника разобрать не удалось, команда завершается с кодом `1`.
-
-### 💡 Быстрый интерактивный запуск (1-Click / CLI)
-
-Для меню распакуйте исходный архив или клонируйте репозиторий. Установка `tg-flowmap[full]` добавляет зависимости меню и команду `tg-flowmap` для запуска подкоманд из терминала.
-
-Запустите **`python run.py`** (кроссплатформенно: Windows / Linux / macOS) или дважды кликните **`run.bat`** на Windows (или перетащите файл/папку бота прямо на иконку `run.bat`):
-- Откроется удобное меню с выбором режима и встроенным мастером настройки Telegram API (`config.json`).
-- Пункт `[4]` сразу же строит карту для встроенного демо-бота `examples/sample_bot.py` и открывает её в браузере.
-
----
-
-## 🔍 Интеллектуальный линтинг SAST v2
-
-Статический анализатор проверяет десятки потенциальных дефектов архитектуры Telegram-интерфейса:
-
-- ⚠️ **`[ORPHAN_COMMAND]`**: команда есть в коде (`/help`, `/settings`), но не зарегистрирована в системном меню через `set_my_commands` (пользователи о ней не узнают из autocomplete-подсказки).
-- ⚠️ **`[GHOST_COMMAND]`**: пункт зарегистрирован в `set_my_commands`, но в кодовой базе нет обработчика (нажатие приведёт к тишине).
-- ⚠️ **`[MISSING_BACK]`**: на вложенном экране отсутствует кнопка возврата («Назад» / «В меню»).
-- ⚠️ **`[DEAD_END]`**: кнопка или переход ведут в тупик без последующих действий.
-- ⚠️ **`[DANGLING_HANDLER]`**: обработчик существует, но ни одна кнопка или команда на него не ссылается.
-- 🎨 **Telegram Premium Emojis**: автоматическое извлечение и валидация `icon_custom_emoji_id` с локальным кэшированием.
-- 🐍 **Современный синтаксис**: полная поддержка Python 3.10+ `match / case`, aiogram 3 magic-фильтров (`F.data == ...`), Telebot и процедурных билдеров.
-
----
-
-## 📊 Пример терминального вывода (SAST)
+## Пример вывода SAST
 
 ```text
 ============================================================
-  🧭 TG-FLOWMAP — Telegram Bot Analyzer (SAST)
+  TG-FLOWMAP — Telegram Bot Analyzer (SAST)
 ============================================================
-Цель:              C:\Projects\my_shop_bot
+Цель:              my_shop_bot
 Всего экранов:     54
 Всего кнопок:      41
 Всего связей:      35
@@ -99,56 +79,40 @@ tg-flowmap compare path/to/my_bot @competitor_bot
 Без кнопки Назад:  2
 ------------------------------------------------------------
 
-🔍 НАЙДЕННЫЕ ДЕФЕКТЫ И ПРЕДУПРЕЖДЕНИЯ:
-  1. ⚠️ [ORPHAN_COMMAND] Команда '/promo' объявлена в хэндлере, но отсутствует в 'set_my_commands'.
-  2. ⚠️ [MISSING_BACK] В экране 'catalog:filter' нет кнопки возврата (« Назад / В меню »).
-  3. ℹ️ [DANGLING_HANDLER] Обработчик 'admin_dump' определён в коде, но ни одна кнопка на него не ссылается.
+НАЙДЕННЫЕ ДЕФЕКТЫ И ПРЕДУПРЕЖДЕНИЯ:
+  1. [ORPHAN_COMMAND] Команда '/promo' объявлена в хэндлере, но отсутствует в 'set_my_commands'.
+  2. [MISSING_BACK] В экране 'catalog:filter' нет кнопки возврата.
+  3. [DANGLING_HANDLER] Обработчик 'admin_dump' определён в коде, но ни одна кнопка на него не ссылается.
 
-📄 Отчёт сохранён: output/my_shop_bot_report.md
-📦 JSON-структура сохранена: output/my_shop_bot_data.json
+Отчёт сохранён: output/my_shop_bot_report.md
+JSON-структура сохранена: output/my_shop_bot_data.json
 ```
 
----
-
-## 🤖 Пример сгенерированного AI-промпта (`llm_prompt.md`)
+## Пример AI-промпта (`llm_prompt.md`)
 
 ```markdown
 # Telegram Bot UX Benchmark: my_bot vs @competitor_bot
 
-| Метрика | my_bot (Мой бот) | @competitor_bot (Конкурент) |
-|---|---|---|
+| Метрика | my_bot | @competitor_bot |
+| :--- | :---: | :---: |
 | Всего экранов | 14 | 32 |
 | Всего кнопок | 28 | 64 |
 | Тупиковые кнопки | 0 | 0 |
 | Экраны без кнопки «Назад» | 0 | 2 |
 
 [Структура экранов и кнопок обоих ботов...]
-
-### Запрос для нейросети:
-"Ты — ведущий UX/CPO архитектор Telegram-ботов. На основе структуры выше проведи
-глубокий аудит: где мой бот проигрывает конкуренту по скорости оформления заказа
-и какие 5 конкретных правок меню поднимут конверсию?"
 ```
 
----
-
-## 🛠️ Архитектура модулей
-
-- `tg_flowmap/core/`: единая модель графа (`BotMap`), движок сравнения (`comparator.py`, `comparison_metrics.py`) и генератор промптов (`llm_exporter.py`).
-- `tg_flowmap/sast/`: модульный AST-парсер (`parser.py`, `module_scanner.py`, `route_extractor.py`, `command_parser.py`, `keyboard_parser.py`), вычислитель выражений без `eval()` (`evaluator.py`, `eval_ops.py`, `eval_calls.py`) и набор линтеров (`analyzer.py`, `linter.py`, `missing_back_linter.py`, `coverage_linter.py`).
-- `tg_flowmap/dast/`: Telethon-краулер с выделенными сервисами обхода и восстановления (`crawler.py`, `alt_branch_prober.py`, `frontier_explorer.py`, `recovery.py`, `manual_input.py`), общий live-safety фильтр (`safety.py`, `live_safety.py`) и SQLite-хранилище (`storage/`).
-- `tg_flowmap/visualizer/`: компилятор автономных HTML5/SVG интерактивных карт (`html_builder.py`, модули шаблона `viewer_layout.js`, `viewer_layout_decks.js`, `viewer_edges.js`).
-- `tg_flowmap/cli.py`, `sast_output.py`, `compare_loader.py`: CLI-интерфейс команд `sast`, `dast`, `compare` и выгрузка отчётов.
-
-Инварианты кодовой базы проверяются в CI: каждый Python-модуль в `tg_flowmap/` ограничен `<= 500` LOC, цикломатическая сложность `C901 <= 15`, кросс-модульные приватные импорты запрещены.
-
----
-
-## 🧪 Тестирование
+## Разработка и проверка
 
 ```bash
 ruff check tg_flowmap run.py tests
 mypy tg_flowmap
-pytest tests -v
+pytest --cov=tg_flowmap --cov-fail-under=85
 ```
-Автотесты (SAST, DAST, Safety, State, архитектурные границы), включая проверку кодов завершения DAST и сохранения отчётов при ошибке или прерывании.
+
+Тестовый набор покрывает SAST, DAST, фильтр безопасности, хранение состояния, коды завершения DAST и архитектурные границы.
+
+## Лицензия
+
+Проект распространяется под лицензией [MIT](./LICENSE).
