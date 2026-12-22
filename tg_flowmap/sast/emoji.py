@@ -15,6 +15,8 @@ from tg_flowmap.core.fs_utils import atomic_write_bytes
 
 logger = logging.getLogger(__name__)
 
+ALLOWED_EMOJI_EXTS = frozenset({".webp", ".png", ".jpg", ".jpeg", ".gif", ".tgs", ".webm"})
+
 
 def _mime_for_ext(ext: str) -> str:
     if ext == ".svg":
@@ -99,7 +101,8 @@ def _download_sticker_asset(
     with urllib.request.urlopen(dl_req, context=ctx, timeout=timeout) as dl_resp:
         raw_bytes = dl_resp.read()
 
-    ext = Path(file_path_str).suffix.lower() or ".webp"
+    raw_ext = Path(file_path_str).suffix.lower()
+    ext = raw_ext if raw_ext in ALLOWED_EMOJI_EXTS else ".webp"
     if cache_path is not None:
         safe_id = re.sub(r"[^0-9a-zA-Z_-]", "", custom_id) or "emoji"
         target_file = cache_path / f"{safe_id}{ext}"

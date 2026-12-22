@@ -308,3 +308,43 @@ def test_readonly_cache_dir_returns_none_and_run_analysis_still_succeeds(tmp_pat
     assert out_html.is_file()
 
 
+def test_download_sticker_asset_allowlists_extensions(tmp_path: Path):
+    from tg_flowmap.sast.emoji import ALLOWED_EMOJI_EXTS, _download_sticker_asset
+
+    cases = [
+        ("stickers/evil.exe", ".webp", "image/webp"),
+        ("stickers/page.html", ".webp", "image/webp"),
+        ("stickers/vector.svg", ".webp", "image/webp"),
+        ("stickers/noext", ".webp", "image/webp"),
+        ("stickers/ok.PNG", ".png", "image/png"),
+        ("stickers/anim.tgs", ".tgs", "application/x-tgsticker"),
+    ]
+    assert ".svg" not in ALLOWED_EMOJI_EXTS
+    assert ".webp" in ALLOWED_EMOJI_EXTS
+
+    for idx, (file_path, expected_ext, expected_mime) in enumerate(cases, start=1):
+        emoji_id = f"70000{idx}"
+        sticker = {"custom_emoji_id": emoji_id, "file_id": f"file_{idx}"}
+        get_file_resp = {"ok": True, "result": {"file_path": file_path}}
+        payload = f"DATA_{idx}".encode("ascii")
+
+        def _fake_urlopen(req, context=None, timeout=None, _gf=get_file_resp, _pl=payload):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            resp = MagicMock()
+            resp.read.return_value = json.dumps(_gf).encode("utf-8") if "getFile" in url else _pl
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = None
+            return resp
+
+        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            res = _download_sticker_asset("tok:1", sticker, tmp_path, MagicMock(), 5.0)
+
+        assert res is not None
+        out_id, data_url = res
+        assert out_id == emoji_id
+        assert data_url.startswith(f"data:{expected_mime};base64,")
+        assert (tmp_path / f"{emoji_id}{expected_ext}").read_bytes() == payload
+        if Path(file_path).suffix.lower() != expected_ext:
+            assert not (tmp_path / f"{emoji_id}{Path(file_path).suffix.lower()}").exists()
+
+
