@@ -19,16 +19,17 @@ from tg_flowmap.core.fs_utils import safe_bot_slug
 from tg_flowmap.dast.config import normalize_bot_username
 from tg_flowmap.launcher.config_wizard import (
     get_telethon_status_summary,
-    handle_config_action,
     is_telethon_configured,
     run_telegram_config_wizard,
+)
+from tg_flowmap.launcher.config_wizard import (
+    handle_config_action as handle_config_action,
 )
 from tg_flowmap.launcher.ui import (
     CUSTOM_STYLE,
     HAS_RICH_UI,
     Choice,
     Separator,
-    clean_input_path,
     console,
     get_config_path,
     get_demo_bot_path,
@@ -36,6 +37,9 @@ from tg_flowmap.launcher.ui import (
     is_interactive,
     open_in_browser,
     questionary,
+)
+from tg_flowmap.launcher.ui import (
+    clean_input_path as clean_input_path,
 )
 from tg_flowmap.sast.parser import AstParser
 
