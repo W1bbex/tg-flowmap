@@ -92,7 +92,7 @@ strict_equality = true
 exclude = ["tg_flowmap/launcher/templates/"]
 
 [tool.coverage.run]
-branch = false
+branch = true
 omit = ["*/__main__.py"]
 
 [tool.coverage.report]
