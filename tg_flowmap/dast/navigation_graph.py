@@ -14,7 +14,7 @@ import itertools
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .state import State
@@ -39,7 +39,7 @@ class EdgeInfo:
     last_observed_at: str = field(default_factory=_utcnow)
     last_success_at: str | None = field(default_factory=_utcnow)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "source_screen_id": self.source_screen_id,
             "action_id": self.action_id,
@@ -230,18 +230,26 @@ class NavigationGraph:
         if is_goal(start_screen_id):
             return start_screen_id, [], 0.0
 
-        # Очередь с приоритетом: (total_cost, counter, current_sid, path_edges)
+        # Очередь с приоритетом: (total_cost, counter, current_sid)
         counter = itertools.count()
-        pq: list[tuple[float, int, str, list[EdgeInfo]]] = [(0.0, next(counter), start_screen_id, [])]
+        pq: list[tuple[float, int, str]] = [(0.0, next(counter), start_screen_id)]
         visited_costs: dict[str, float] = {start_screen_id: 0.0}
+        predecessors: dict[str, tuple[str, EdgeInfo]] = {}
 
         while pq:
-            cost, _, current_sid, path = heapq.heappop(pq)
-            if is_goal(current_sid):
-                return current_sid, path, cost
-
+            cost, _, current_sid = heapq.heappop(pq)
             if cost > visited_costs.get(current_sid, float("inf")):
                 continue
+
+            if is_goal(current_sid):
+                path: list[EdgeInfo] = []
+                node = current_sid
+                while node != start_screen_id:
+                    prev_sid, edge = predecessors[node]
+                    path.append(edge)
+                    node = prev_sid
+                path.reverse()
+                return current_sid, path, cost
 
             for edge in self.outgoing.get(current_sid, []):
                 if edge.confidence < min_confidence:
@@ -256,7 +264,8 @@ class NavigationGraph:
                 next_cost = cost + step_cost
                 if next_cost < visited_costs.get(next_sid, float("inf")):
                     visited_costs[next_sid] = next_cost
-                    heapq.heappush(pq, (next_cost, next(counter), next_sid, path + [edge]))
+                    predecessors[next_sid] = (current_sid, edge)
+                    heapq.heappush(pq, (next_cost, next(counter), next_sid))
 
         return None
 

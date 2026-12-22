@@ -265,3 +265,31 @@ def test_dijkstra_tie_breaker_equal_costs():
     nearest = graph.find_nearest_screen_with_targets("start", {"target"})
     assert nearest is not None
     assert nearest[0] == "target"
+
+
+def test_dijkstra_reconstructs_optimal_route_via_predecessors():
+    """Reconstructs lowest-cost multi-hop path instead of first/shortest unstable hop."""
+    from tg_flowmap.dast.navigation_graph import EdgeInfo, NavigationGraph
+
+    graph = NavigationGraph("@test_bot")
+    for node in ("start", "m1", "m2", "goal", "isolated"):
+        graph.add_node(node)
+
+    # Direct unstable/low-confidence hop costs 1 + (1-0.3)*2 + 2 = 4.4
+    unstable = EdgeInfo("start", "risky", "goal", confidence=0.3, is_stable=False)
+    # Stable 3-hop path costs 3.0
+    e1 = EdgeInfo("start", "a1", "m1", confidence=1.0, is_stable=True)
+    e2 = EdgeInfo("m1", "a2", "m2", confidence=1.0, is_stable=True)
+    e3 = EdgeInfo("m2", "a3", "goal", confidence=1.0, is_stable=True)
+    # Cycle edge back to start must not loop or corrupt predecessors
+    back = EdgeInfo("m1", "back", "start", confidence=1.0, is_stable=True)
+
+    graph.outgoing["start"] = [unstable, e1]
+    graph.outgoing["m1"] = [e2, back]
+    graph.outgoing["m2"] = [e3]
+
+    path = graph.find_shortest_path("start", "goal")
+    assert path is not None
+    assert [e.action_id for e in path] == ["a1", "a2", "a3"]
+    assert graph.find_shortest_path("start", "isolated") is None
+    assert graph.find_shortest_path("start", "start") == []
