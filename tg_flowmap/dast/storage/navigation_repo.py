@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from tg_flowmap.dast.storage.db import Database, utcnow
 from tg_flowmap.dast.tl_serial import clean
 
 
-def _route_path_json(path: list[dict]) -> str:
+def _route_path_json(path: list[dict[str, Any]]) -> str:
     # Old routes can be extended in memory. Do not copy their secrets to new rows.
     redacted = [
         {key: value for key, value in step.items() if key != "text"}
@@ -23,7 +24,7 @@ class NavigationRepository:
     def __init__(self, db: Database):
         self._db = db
 
-    def upsert_graph_edge(self, bot: str, edge: dict) -> None:
+    def upsert_graph_edge(self, bot: str, edge: dict[str, Any]) -> None:
         self._db.exec(
             """
             INSERT INTO graph_edges(
@@ -59,7 +60,7 @@ class NavigationRepository:
             ),
         )
 
-    def graph_edges_all(self, bot: str) -> list[dict]:
+    def graph_edges_all(self, bot: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self._db.query("SELECT * FROM graph_edges WHERE bot=? ORDER BY id", (bot,))]
 
     def delete_graph_edge(
@@ -118,7 +119,7 @@ class NavigationRepository:
         route_fp: str,
         parent_route: str | None,
         screen_id: str,
-        path: list[dict],
+        path: list[dict[str, Any]],
         depth: int,
     ) -> tuple[str, bool]:
         with self._db.transaction() as conn:
@@ -142,7 +143,7 @@ class NavigationRepository:
         cur = self._db.exec("DELETE FROM routes WHERE bot=? AND route_id=?", (bot, route_id))
         return cur.rowcount
 
-    def routes_all(self, bot: str) -> list[dict]:
+    def routes_all(self, bot: str) -> list[dict[str, Any]]:
         rows = [dict(r) for r in self._db.query("SELECT * FROM routes WHERE bot=? ORDER BY depth, id", (bot,))]
         for r in rows:
             r["path"] = json.loads(r.pop("path_json") or "[]")
@@ -153,7 +154,7 @@ class NavigationRepository:
         bot: str,
         route_id: str,
         screen_id: str,
-        path: list[dict],
+        path: list[dict[str, Any]],
         depth: int,
     ) -> None:
         self._db.exec(
@@ -162,7 +163,7 @@ class NavigationRepository:
             (bot, route_id, screen_id, _route_path_json(path), depth, utcnow()),
         )
 
-    def pop_frontier(self, bot: str) -> dict | None:
+    def pop_frontier(self, bot: str) -> dict[str, Any] | None:
         with self._db.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM frontier WHERE bot=? AND status='pending' "
@@ -224,7 +225,7 @@ class NavigationRepository:
             )
         return new
 
-    def timeline_create(self, action_id: str, bot: str, action: str, payload: dict) -> None:
+    def timeline_create(self, action_id: str, bot: str, action: str, payload: dict[str, Any]) -> None:
         self._db.exec(
             "INSERT INTO timeline(action_id, bot, ts, action, status, payload_json) VALUES(?,?,?,?, 'pending', ?)",
             (action_id, bot, utcnow(), action, json.dumps(clean(payload), ensure_ascii=False)),
@@ -252,7 +253,7 @@ class NavigationRepository:
         )
         return cur.rowcount
 
-    def timeline_all(self, bot: str) -> list[dict]:
+    def timeline_all(self, bot: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self._db.query("SELECT * FROM timeline WHERE bot=? ORDER BY id", (bot,))]
 
     def errors_add(self, bot: str, kind: str, message: str, context: str = "") -> None:
@@ -261,5 +262,5 @@ class NavigationRepository:
             (bot, utcnow(), kind, message, context),
         )
 
-    def errors_list(self, bot: str, limit: int = 50) -> list[dict]:
+    def errors_list(self, bot: str, limit: int = 50) -> list[dict[str, Any]]:
         return [dict(r) for r in self._db.query("SELECT * FROM errors WHERE bot=? ORDER BY id DESC LIMIT ?", (bot, limit))]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 from tg_flowmap.core.comparison_metrics import (
     collect_dast_schema_warnings,
@@ -44,7 +45,7 @@ def _build_sast_bot_map(parser: AstParser, path: Path) -> BotMap:
     )
 
 
-def _load_sast_target(path: Path) -> dict | None:
+def _load_sast_target(path: Path) -> dict[str, Any] | None:
     if path.is_file() and path.suffix.lower() != ".py":
         logger.error("Неподдерживаемый тип файла %s: для SAST-анализа требуется .py.", path)
         return None
@@ -110,7 +111,7 @@ def _find_dast_snapshot_path(target: str, norm_bot: str, out_dir: Path) -> tuple
         return None, True
 
 
-def _parse_dast_graph_nodes(graph_data: dict) -> tuple[list[dict], list[dict]] | None:
+def _parse_dast_graph_nodes(graph_data: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
     if "nodes" in graph_data:
         nodes_data = graph_data.get("nodes")
     elif "screens" in graph_data:
@@ -120,7 +121,7 @@ def _parse_dast_graph_nodes(graph_data: dict) -> tuple[list[dict], list[dict]] |
     if not isinstance(nodes_data, (list, dict)):
         return None
 
-    nodes: list[dict] = []
+    nodes: list[dict[str, Any]] = []
     if isinstance(nodes_data, dict):
         for key, value in nodes_data.items():
             if isinstance(value, dict):
@@ -146,7 +147,9 @@ def _parse_dast_graph_nodes(graph_data: dict) -> tuple[list[dict], list[dict]] |
     return nodes, edges
 
 
-def _validate_dast_bot_owner(graph_data: dict, nodes: list[dict], norm_bot: str, cand: Path) -> bool:
+def _validate_dast_bot_owner(
+    graph_data: dict[str, Any], nodes: list[dict[str, Any]], norm_bot: str, cand: Path
+) -> bool:
     owners: set[str] = set()
     top_bot = graph_data.get("bot")
     if isinstance(top_bot, str) and top_bot.strip():
@@ -161,7 +164,7 @@ def _validate_dast_bot_owner(graph_data: dict, nodes: list[dict], norm_bot: str,
     return True
 
 
-def _build_dast_screen_entry(node: dict) -> dict:
+def _build_dast_screen_entry(node: dict[str, Any]) -> dict[str, Any]:
     fallback_id = node.get("id") or node.get("screen_id")
     preview_src = node.get("text_normalized") or node.get("text")
     default_title = preview_src.splitlines()[0][:40] if preview_src else fallback_id
@@ -172,7 +175,7 @@ def _build_dast_screen_entry(node: dict) -> dict:
     }
 
 
-def _normalize_crawl_meta(raw_meta: object) -> dict:
+def _normalize_crawl_meta(raw_meta: object) -> dict[str, Any]:
     if not isinstance(raw_meta, dict):
         return {"status": "unknown", "complete": None}
     crawl_meta = dict(raw_meta)
@@ -181,7 +184,7 @@ def _normalize_crawl_meta(raw_meta: object) -> dict:
     return crawl_meta
 
 
-def _load_dast_target(cand: Path, norm_bot: str) -> dict | None:
+def _load_dast_target(cand: Path, norm_bot: str) -> dict[str, Any] | None:
     try:
         graph_data = json.loads(cand.read_text(encoding="utf-8"))
         if not isinstance(graph_data, dict):
@@ -212,7 +215,7 @@ def _load_dast_target(cand: Path, norm_bot: str) -> dict | None:
         return None
 
 
-def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = None) -> dict | None:
+def load_target_data(target: str, out_dir: Path, *, fallback_dir: Path | None = None) -> dict[str, Any] | None:
     """Загружает метрики и список экранов из исходников бота или из DAST `graph.json`."""
     stripped = (target or "").strip()
     if not stripped:

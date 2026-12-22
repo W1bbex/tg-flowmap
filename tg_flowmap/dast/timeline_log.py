@@ -49,7 +49,7 @@ class TimelineWriter:
             self._fh.write(line + "\n")
             self._fh.flush()
 
-    async def write(self, event: dict) -> None:
+    async def write(self, event: dict[str, Any]) -> None:
         line = json.dumps(clean(event), ensure_ascii=False)
         async with self._lock:
             if self._closed or self._fh.closed:
@@ -75,13 +75,13 @@ class TimelineWriter:
                 logger.warning("Не удалось закрыть timeline %s: %s", self.path, exc)
 
 
-def read_valid_lines(path: Path | str) -> tuple[list[dict], int]:
+def read_valid_lines(path: Path | str) -> tuple[list[dict[str, Any]], int]:
     """Читает JSONL построчно, игнорируя оборванные строки и не-объекты.
     Возвращает (валидные события, число пропущенных строк)."""
     path = Path(path)
     if not path.exists():
         return [], 0
-    valid: list[dict] = []
+    valid: list[dict[str, Any]] = []
     skipped = 0
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -108,7 +108,7 @@ class ActionLogger:
         self.state = state
         self.writer = writer
 
-    async def start_action(self, bot: str, action: str, payload: dict | None = None) -> str:
+    async def start_action(self, bot: str, action: str, payload: dict[str, Any] | None = None) -> str:
         import uuid
         action_id = uuid.uuid4().hex
         payload = payload or {}
@@ -122,7 +122,7 @@ class ActionLogger:
     async def finish_action(
         self, action_id: str, bot: str, status: str,
         duration_ms: int | None = None, error: str | None = None,
-        payload: dict | None = None,
+        payload: dict[str, Any] | None = None,
     ) -> None:
         await asyncio.to_thread(
             self.state.timeline_update, action_id, status, duration_ms=duration_ms, error=error

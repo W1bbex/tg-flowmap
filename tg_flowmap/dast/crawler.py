@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 from .action_runner import ActionRunner
 from .alt_branch_prober import AltBranchProber, queue_alt_entry_if_eligible
@@ -44,7 +45,7 @@ class BotCrawler:
         logger: ActionLogger,
         safety: SafetyFilter,
         navigator: NavigatorProtocol,
-        manual_answers: dict,
+        manual_answers: dict[str, Any],
         bot: str,
         media_dir: Path | None = None,
     ):
@@ -279,7 +280,7 @@ class BotCrawler:
         ctx.set_position(nav_ref.screen_id, nav_msg, nav_rowid, route_id=root_route_id)
         return True
 
-    async def _ensure_position(self, item: dict) -> bool:
+    async def _ensure_position(self, item: dict[str, Any]) -> bool:
         ctx = self.context
         item_route_id = item.get("route_id")
         has_alt = any(a.get("original_screen_id") == item["screen_id"] for a in ctx.alt_entry_routes)
@@ -298,7 +299,7 @@ class BotCrawler:
             force_replay=wrong_route,
         )
 
-    def _frontier_item_has_work(self, legacy_item: dict) -> bool:
+    def _frontier_item_has_work(self, legacy_item: dict[str, Any]) -> bool:
         ctx = self.context
         screen_id = legacy_item["screen_id"]
         screen = ctx.state.get_screen(ctx.bot, screen_id)
@@ -318,7 +319,7 @@ class BotCrawler:
         )
 
     async def _handle_frontier_item(
-        self, legacy_item: dict, visits: dict[str, int], failed_targets: set[str]
+        self, legacy_item: dict[str, Any], visits: dict[str, int], failed_targets: set[str]
     ) -> None:
         ctx = self.context
         screen_id = legacy_item["screen_id"]
@@ -416,7 +417,7 @@ class BotCrawler:
                 failed_targets.add(plan.target_screen_id)
             ctx.bump_errors()
 
-    def _eligible_unexplored_actions(self) -> dict[str, list[dict]]:
+    def _eligible_unexplored_actions(self) -> dict[str, list[dict[str, Any]]]:
         ctx = self.context
         unexplored = ctx.state.unexplored_actions_all(
             ctx.bot,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
+from typing import Any
 
 from tg_flowmap.dast.models import MessageCapture
 from tg_flowmap.dast.storage.db import Database, require_lastrowid, utcnow
@@ -167,11 +168,11 @@ class ScreensRepository:
                 (username, status, started, finished, error),
             )
 
-    def bot_info(self, username: str) -> dict | None:
+    def bot_info(self, username: str) -> dict[str, Any] | None:
         row = self._db.query_one("SELECT * FROM bots WHERE username=?", (username,))
         return dict(row) if row else None
 
-    def list_bots(self) -> list[dict]:
+    def list_bots(self) -> list[dict[str, Any]]:
         return [dict(r) for r in self._db.query("SELECT * FROM bots ORDER BY username")]
 
     def reset_bot(self, username: str) -> None:
@@ -255,7 +256,7 @@ class ScreensRepository:
             (int(value), bot, screen_id),
         )
 
-    def screens_all(self, bot: str) -> list[dict]:
+    def screens_all(self, bot: str) -> list[dict[str, Any]]:
         return [
             dict(r)
             for r in self._db.query("SELECT * FROM screens WHERE bot=? ORDER BY depth_min, id", (bot,))
@@ -294,7 +295,7 @@ class ScreensRepository:
         )
         return (msg_row["raw_text"] or "") if msg_row else ""
 
-    def latest_message_with_details(self, bot: str, screen_id: str) -> dict | None:
+    def latest_message_with_details(self, bot: str, screen_id: str) -> dict[str, Any] | None:
         rows = self._db.query(
             "SELECT * FROM messages WHERE bot=? AND screen_id=? ORDER BY id DESC LIMIT 1",
             (bot, screen_id),
@@ -325,7 +326,7 @@ class ScreensRepository:
                 out[row["screen_id"]].add(row["document_id"])
         return out
 
-    def screen_message_versions(self, bot: str, screen_id: str) -> list[dict]:
+    def screen_message_versions(self, bot: str, screen_id: str) -> list[dict[str, Any]]:
         return [
             dict(r)
             for r in self._db.query(
@@ -335,7 +336,7 @@ class ScreensRepository:
             )
         ]
 
-    def screen_media_rows(self, bot: str, screen_id: str) -> list[dict]:
+    def screen_media_rows(self, bot: str, screen_id: str) -> list[dict[str, Any]]:
         return [
             dict(r)
             for r in self._db.query(
@@ -362,12 +363,12 @@ class ScreensRepository:
         )
         return {r["screen_id"]: int(r["cnt"]) for r in rows}
 
-    def _attach_entities_and_media(self, rows: list[dict]) -> list[dict]:
+    def _attach_entities_and_media(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not rows:
             return rows
         row_ids = [r["id"] for r in rows]
-        entities_by_rowid: dict[int, list[dict]] = {}
-        media_by_rowid: dict[int, list[dict]] = {}
+        entities_by_rowid: dict[int, list[dict[str, Any]]] = {}
+        media_by_rowid: dict[int, list[dict[str, Any]]] = {}
         chunk_size = 900
         for i in range(0, len(row_ids), chunk_size):
             chunk = row_ids[i : i + chunk_size]
@@ -381,7 +382,7 @@ class ScreensRepository:
             r["media"] = media_by_rowid.get(r["id"], [])
         return rows
 
-    def latest_messages_details_map(self, bot: str) -> dict[str, dict]:
+    def latest_messages_details_map(self, bot: str) -> dict[str, dict[str, Any]]:
         rows = [
             dict(r)
             for r in self._db.query(
@@ -398,8 +399,8 @@ class ScreensRepository:
         self._attach_entities_and_media(rows)
         return {r["screen_id"]: r for r in rows if r.get("screen_id")}
 
-    def screen_message_versions_map(self, bot: str) -> dict[str, list[dict]]:
-        out: dict[str, list[dict]] = defaultdict(list)
+    def screen_message_versions_map(self, bot: str) -> dict[str, list[dict[str, Any]]]:
+        out: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in self._db.query(
             "SELECT screen_id, chat_id, message_id, version, event_type, captured_at, raw_text FROM messages "
             "WHERE bot=? AND screen_id IS NOT NULL ORDER BY id",
@@ -417,8 +418,8 @@ class ScreensRepository:
             )
         return dict(out)
 
-    def screen_media_rows_map(self, bot: str) -> dict[str, list[dict]]:
-        out: dict[str, list[dict]] = defaultdict(list)
+    def screen_media_rows_map(self, bot: str) -> dict[str, list[dict[str, Any]]]:
+        out: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in self._db.query(
             "SELECT msg.screen_id AS _sid, m.* FROM media m JOIN messages msg ON msg.id=m.message_rowid "
             "WHERE msg.bot=? AND msg.screen_id IS NOT NULL",
@@ -436,7 +437,7 @@ class ScreensRepository:
             (document_id, utcnow(), symbol),
         )
 
-    def messages_all(self, bot: str) -> list[dict]:
+    def messages_all(self, bot: str) -> list[dict[str, Any]]:
         rows = [
             dict(r)
             for r in self._db.query(
@@ -449,7 +450,7 @@ class ScreensRepository:
 
         return self._attach_entities_and_media(rows)
 
-    def emoji_documents_all(self, bot: str | None = None) -> list[dict]:
+    def emoji_documents_all(self, bot: str | None = None) -> list[dict[str, Any]]:
         if bot:
             return [
                 dict(r)
@@ -462,7 +463,7 @@ class ScreensRepository:
             ]
         return [dict(r) for r in self._db.query("SELECT * FROM emoji_documents ORDER BY document_id")]
 
-    def emoji_occurrences_all(self, bot: str | None = None) -> list[dict]:
+    def emoji_occurrences_all(self, bot: str | None = None) -> list[dict[str, Any]]:
         if bot:
             return [dict(r) for r in self._db.query("SELECT * FROM emoji_occurrences WHERE bot=? ORDER BY id", (bot,))]
         return [dict(r) for r in self._db.query("SELECT * FROM emoji_occurrences ORDER BY id")]

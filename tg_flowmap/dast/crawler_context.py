@@ -34,10 +34,10 @@ class CrawlerContext:
     logger: ActionLogger
     safety: SafetyFilter
     navigator: NavigatorProtocol
-    manual_answers: dict
+    manual_answers: dict[str, Any]
     bot: str
     media_dir: Path | None
-    volatile: list[re.Pattern]
+    volatile: list[re.Pattern[str]]
     graph: NavigationGraph
     planner: RoutePlanner
     executor: NavigationExecutor

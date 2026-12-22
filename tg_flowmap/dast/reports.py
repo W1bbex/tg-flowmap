@@ -38,7 +38,7 @@ def _write_json(path: Path, data: Any) -> None:
     atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
-def _routes_export(state: State, bot: str) -> list[dict]:
+def _routes_export(state: State, bot: str) -> list[dict[str, Any]]:
     out = []
     for r in state.routes_all(bot):
         path = []
@@ -58,7 +58,7 @@ def _routes_export(state: State, bot: str) -> list[dict]:
     return out
 
 
-def _clip_single_entity(ent: Any, text: str, max_u16: int) -> dict | None:
+def _clip_single_entity(ent: Any, text: str, max_u16: int) -> dict[str, Any] | None:
     if not isinstance(ent, dict):
         return None
     offset = ent.get("offset")
@@ -85,11 +85,11 @@ def _clip_single_entity(ent: Any, text: str, max_u16: int) -> dict | None:
     return item
 
 
-def _clip_entities_to_text(entities: list[dict], text: str) -> list[dict]:
+def _clip_entities_to_text(entities: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
     max_u16 = utf16_length(text)
     if max_u16 <= 0 or not entities:
         return []
-    clipped: list[dict] = []
+    clipped: list[dict[str, Any]] = []
     for ent in entities:
         item = _clip_single_entity(ent, text, max_u16)
         if item is not None:
@@ -97,12 +97,12 @@ def _clip_entities_to_text(entities: list[dict], text: str) -> list[dict]:
     return clipped
 
 
-def build_graph(state: State, bot: str) -> dict:
+def build_graph(state: State, bot: str) -> dict[str, Any]:
     screens = state.screens_all(bot)
     texts = state.screen_texts_map(bot)
     buttons = state.buttons_all(bot)
     latest_details = state.latest_messages_details_map(bot)
-    by_screen: dict[str, list[dict]] = defaultdict(list)
+    by_screen: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for b in buttons:
         by_screen[b["screen_id"]].append(b)
 
@@ -141,7 +141,7 @@ def build_graph(state: State, bot: str) -> dict:
             "requires_input": bool(s["requires_input"]),
             "depth": s["depth_min"],
         })
-    edges: list[dict] = []
+    edges: list[dict[str, Any]] = []
     seen_edges: set[tuple[Any, ...]] = set()
     for t in state.transitions_all(bot):
         if not t["from_screen"]:
@@ -170,7 +170,7 @@ def build_graph(state: State, bot: str) -> dict:
     }
 
 
-def build_callbacks_json(state: State, bot: str) -> list[dict]:
+def build_callbacks_json(state: State, bot: str) -> list[dict[str, Any]]:
     trans_by_btn_action = state.transitions_by_button_and_action_id(bot)
     trans_unkeyed_by_btn = state.transitions_unkeyed_by_button_rowid(bot)
     out = []

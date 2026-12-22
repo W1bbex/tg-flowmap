@@ -113,7 +113,7 @@ class Database:
         with self.lock:
             self.conn.close()
 
-    def exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+    def exec(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
         with self.lock:
             if self._tx_depth > 0:
                 return self.conn.execute(sql, params)
@@ -125,13 +125,14 @@ class Database:
                 self.conn.rollback()
                 raise
 
-    def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+    def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         with self.lock:
             return self.conn.execute(sql, params).fetchall()
 
-    def query_one(self, sql: str, params: tuple = ()) -> sqlite3.Row | None:
+    def query_one(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Row | None:
         with self.lock:
-            return self.conn.execute(sql, params).fetchone()
+            row = self.conn.execute(sql, params).fetchone()
+            return row if isinstance(row, sqlite3.Row) else None
 
     def _tx_callbacks(self, depth: int) -> tuple[Callable[[], None], Callable[[], None]]:
         if depth == 0:

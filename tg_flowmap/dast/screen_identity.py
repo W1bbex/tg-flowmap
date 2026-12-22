@@ -27,7 +27,7 @@ from typing import Any
 from .utf16 import char_index_for_utf16
 
 
-def normalize_text(text: str, volatile_patterns: Iterable[re.Pattern] = ()) -> str:
+def normalize_text(text: str, volatile_patterns: Iterable[re.Pattern[str]] = ()) -> str:
     """Нормализует текст: удаляет volatile-шаблоны, приводит к нижнему регистру и сворачивает пробелы."""
     if not text:
         return ""
@@ -38,7 +38,7 @@ def normalize_text(text: str, volatile_patterns: Iterable[re.Pattern] = ()) -> s
     return t
 
 
-def _keep_prefix(text: str, volatile_patterns: Iterable[re.Pattern]) -> list[int]:
+def _keep_prefix(text: str, volatile_patterns: Iterable[re.Pattern[str]]) -> list[int]:
     """keep_prefix[i] = сколько сохранённых символов в text[:i] после вырезания volatile."""
     keep = [True] * len(text)
     for pat in volatile_patterns:
@@ -55,14 +55,14 @@ def _keep_prefix(text: str, volatile_patterns: Iterable[re.Pattern]) -> list[int
 
 def entities_signature(
     text: str,
-    entities: list[dict],
-    volatile_patterns: Iterable[re.Pattern] = (),
-) -> list[list]:
+    entities: list[dict[str, Any]],
+    volatile_patterns: Iterable[re.Pattern[str]] = (),
+) -> list[list[str | int]]:
     """Подпись entities с пересчётом offsets после вырезания volatile-фрагментов."""
     if not entities:
         return []
     prefix = _keep_prefix(text, volatile_patterns)
-    out: list[list] = []
+    out: list[list[str | int]] = []
     for e in entities:
         off, ln = int(e.get("offset", 0)), int(e.get("length", 0))
         start_c = char_index_for_utf16(text, off)
@@ -84,10 +84,10 @@ def entities_signature(
     return out
 
 
-def buttons_signature(buttons: list[dict | Any]) -> list[list]:
+def buttons_signature(buttons: list[dict[str, Any] | Any]) -> list[list[list[str | int | None]]]:
     """Каноническая структура кнопок: ряд, колонка, нормализованная подпись,
     тип, url и стили. НЕ включает raw callback_data / callback_hex!"""
-    rows: dict[int, list] = {}
+    rows: dict[int, list[list[str | int | None]]] = {}
     for b in buttons:
         if hasattr(b, "to_dict"):
             b_dict = b.to_dict()
@@ -126,9 +126,9 @@ def buttons_signature(buttons: list[dict | Any]) -> list[list]:
     ]
 
 
-def media_signature(media: list[dict | Any]) -> list[list]:
+def media_signature(media: list[dict[str, Any] | Any]) -> list[list[str | bool]]:
     """Каноническая подпись медиа: тип и свойства. Без нестабильных Telegram ID."""
-    out = []
+    out: list[list[str | bool]] = []
     for m in media:
         if hasattr(m, "to_dict"):
             m_dict = m.to_dict()
@@ -146,10 +146,10 @@ def media_signature(media: list[dict | Any]) -> list[list]:
 
 def screen_fingerprint(
     text: str,
-    entities: list[dict | Any],
-    buttons: list[dict | Any],
-    media: list[dict | Any],
-    volatile_patterns: Iterable[re.Pattern] = (),
+    entities: list[dict[str, Any] | Any],
+    buttons: list[dict[str, Any] | Any],
+    media: list[dict[str, Any] | Any],
+    volatile_patterns: Iterable[re.Pattern[str]] = (),
     has_force_reply: bool = False,
     context_key: str | None = None,
 ) -> str:
@@ -220,8 +220,8 @@ def extract_field(obj: Any, key: str, default: Any = None) -> Any:
 
 
 def match_button_instance(
-    action: dict | Any,
-    instances: list[dict | Any],
+    action: dict[str, Any] | Any,
+    instances: list[dict[str, Any] | Any],
 ) -> tuple[Any | None, float, str]:
     """Сопоставляет целевое действие с доступными button instances текущего сообщения.
 

@@ -126,4 +126,4 @@ async def ensure_authorized(client: Any) -> bool:
     await client.start()  # интерактивные prompt-ы Telethon в консоли
     if session_filename and session_filename != ":memory:":
         harden_session_permissions(Path(session_filename))
-    return await client.is_user_authorized()
+    return bool(await client.is_user_authorized())

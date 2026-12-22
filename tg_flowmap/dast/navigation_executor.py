@@ -46,9 +46,9 @@ class NavigationExecutor:
 
     async def execute_action_by_id(
         self,
-        action: dict | Any,
+        action: dict[str, Any] | Any,
         current_msg: object,
-        current_instances: list[dict | Any],
+        current_instances: list[dict[str, Any] | Any],
         observe_callback: Callable[[PressOutcome], Awaitable[tuple[object | None, ScreenRef | None, int | None]]],
     ) -> StepExecutionResult:
         """Находит актуальный button instance для действия и выполняет нажатие."""
@@ -121,10 +121,10 @@ class NavigationExecutor:
             reason="success",
         )
 
-    def _to_button_ref(self, inst: dict | Any, msg_id: int) -> ButtonRef:
+    def _to_button_ref(self, inst: dict[str, Any] | Any, msg_id: int) -> ButtonRef:
         return self.to_button_ref(inst, msg_id)
 
-    def to_button_ref(self, inst: dict | Any, msg_id: int) -> ButtonRef:
+    def to_button_ref(self, inst: dict[str, Any] | Any, msg_id: int) -> ButtonRef:
         if isinstance(inst, ButtonRef):
             inst.message_id = msg_id
             return inst

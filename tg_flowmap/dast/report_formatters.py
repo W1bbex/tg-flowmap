@@ -69,7 +69,7 @@ def find_prices(text: str, price_re: re.Pattern[str] | None) -> list[str]:
     return [m.group(0) for m in price_re.finditer(text or "")]
 
 
-def format_button_style(b: dict) -> str:
+def format_button_style(b: dict[str, Any]) -> str:
     """Formats Telethon KeyboardButtonStyle attributes into compact readable labels."""
     parts = []
     if b.get("style_bg_success"):
@@ -85,7 +85,9 @@ def format_button_style(b: dict) -> str:
     return ",".join(parts)
 
 
-def _resolve_tree_roots(screens: list[dict], routes: list[dict] | None) -> list[dict]:
+def _resolve_tree_roots(
+    screens: list[dict[str, Any]], routes: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
     root_sids = [r["screen_id"] for r in routes if r.get("parent_route") is None] if routes is not None else []
     if not root_sids:
         return [s for s in screens if s["depth_min"] == 0]
@@ -95,14 +97,14 @@ def _resolve_tree_roots(screens: list[dict], routes: list[dict] | None) -> list[
 
 def _append_subtree_lines(
     root_id: str,
-    children: dict[str, list[dict]],
+    children: dict[str, list[dict[str, Any]]],
     expanded: set[str],
     lines: list[str],
 ) -> None:
     if root_id in expanded:
         return
     expanded.add(root_id)
-    pending: list[tuple[dict, str, bool]] = []
+    pending: list[tuple[dict[str, Any], str, bool]] = []
 
     def _push(screen_id: str, prefix: str) -> None:
         kids = children.get(screen_id, [])
@@ -122,11 +124,15 @@ def _append_subtree_lines(
             _push(target, prefix + ("    " if last else "│   "))
 
 
-def render_tree(screens: list[dict], transitions: list[dict], routes: list[dict] | None = None) -> str:
+def render_tree(
+    screens: list[dict[str, Any]],
+    transitions: list[dict[str, Any]],
+    routes: list[dict[str, Any]] | None = None,
+) -> str:
     """Renders each reachable screen's outgoing transitions once."""
     if not screens:
         return "(экранов нет)"
-    children: dict[str, list[dict]] = defaultdict(list)
+    children: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for t in transitions:
         if t["from_screen"] and t["to_screen"]:
             children[t["from_screen"]].append(t)
@@ -152,10 +158,10 @@ def render_tree(screens: list[dict], transitions: list[dict], routes: list[dict]
 
 def _format_summary_section(
     bot: str,
-    screens: list[dict],
-    transitions: list[dict],
-    routes: list[dict],
-    buttons: list[dict],
+    screens: list[dict[str, Any]],
+    transitions: list[dict[str, Any]],
+    routes: list[dict[str, Any]],
+    buttons: list[dict[str, Any]],
     metrics: dict[str, int],
     actions_total: int,
     starts_total: int,
@@ -215,11 +221,11 @@ def _format_summary_section(
 
 
 def _format_screen_header(
-    screen: dict,
+    screen: dict[str, Any],
     text: str,
-    route: dict | None,
+    route: dict[str, Any] | None,
     premium_emojis: set[str],
-    price_re: Any,
+    price_re: re.Pattern[str] | None,
 ) -> list[str]:
     sid = screen["screen_id"]
     if route is not None:
@@ -250,7 +256,7 @@ def _format_screen_header(
     return lines
 
 
-def _format_screen_buttons(buttons: list[dict]) -> list[str]:
+def _format_screen_buttons(buttons: list[dict[str, Any]]) -> list[str]:
     if not buttons:
         return []
     lines = [
@@ -272,7 +278,7 @@ def _format_screen_buttons(buttons: list[dict]) -> list[str]:
     return lines
 
 
-def _format_version_diff(rows: list[dict]) -> list[str]:
+def _format_version_diff(rows: list[dict[str, Any]]) -> list[str]:
     diff_body = (
         "- " + (rows[-2]["raw_text"] or "").replace("\n", "\n- ")
         + "\n+ " + (rows[-1]["raw_text"] or "").replace("\n", "\n+ ")
@@ -287,12 +293,12 @@ def _format_version_diff(rows: list[dict]) -> list[str]:
     ]
 
 
-def _format_message_versions(msg_rows: list[dict]) -> list[str]:
+def _format_message_versions(msg_rows: list[dict[str, Any]]) -> list[str]:
     if len(msg_rows) <= 1:
         return []
     if not any(r.get("message_id") is not None for r in msg_rows):
         return _format_version_diff(msg_rows)
-    grouped: dict[tuple[Any, Any], list[dict]] = defaultdict(list)
+    grouped: dict[tuple[Any, Any], list[dict[str, Any]]] = defaultdict(list)
     group_order: list[tuple[Any, Any]] = []
     for r in msg_rows:
         key = (r.get("chat_id"), r.get("message_id"))
@@ -305,7 +311,7 @@ def _format_message_versions(msg_rows: list[dict]) -> list[str]:
     return ["", f"**Наблюдений экрана (разные сообщения):** {len(msg_rows)}"]
 
 
-def _format_screen_transitions(transitions: list[dict]) -> list[str]:
+def _format_screen_transitions(transitions: list[dict[str, Any]]) -> list[str]:
     if not transitions:
         return []
     return [
@@ -317,7 +323,7 @@ def _format_screen_transitions(transitions: list[dict]) -> list[str]:
     ]
 
 
-def _format_screen_media(medias: list[dict]) -> list[str]:
+def _format_screen_media(medias: list[dict[str, Any]]) -> list[str]:
     if not medias:
         return []
     media_items = [
@@ -328,15 +334,15 @@ def _format_screen_media(medias: list[dict]) -> list[str]:
 
 
 def _format_screen_section(
-    screen: dict,
+    screen: dict[str, Any],
     text: str,
-    route: dict | None,
-    buttons: list[dict],
-    transitions: list[dict],
+    route: dict[str, Any] | None,
+    buttons: list[dict[str, Any]],
+    transitions: list[dict[str, Any]],
     premium_emojis: set[str],
-    msg_rows: list[dict],
-    medias: list[dict],
-    price_re: Any,
+    msg_rows: list[dict[str, Any]],
+    medias: list[dict[str, Any]],
+    price_re: re.Pattern[str] | None,
 ) -> list[str]:
     return [
         *_format_screen_header(screen, text, route, premium_emojis, price_re),
@@ -348,7 +354,7 @@ def _format_screen_section(
     ]
 
 
-def crawl_coverage_notice(meta: dict | None) -> str:
+def crawl_coverage_notice(meta: dict[str, Any] | None) -> str:
     if meta is None or meta.get("complete") is not False:
         return ""
     details = []
@@ -373,25 +379,25 @@ def crawl_coverage_notice(meta: dict | None) -> str:
 
 def format_report_markdown(
     bot: str,
-    screens: list[dict],
-    transitions: list[dict],
-    routes: list[dict],
-    buttons: list[dict],
+    screens: list[dict[str, Any]],
+    transitions: list[dict[str, Any]],
+    routes: list[dict[str, Any]],
+    buttons: list[dict[str, Any]],
     texts: dict[str, str],
     metrics: dict[str, int],
     actions_total: int,
     starts_total: int,
     premium_by_screen: dict[str, set[str]],
-    versions_by_screen: dict[str, list[dict]],
-    media_by_screen: dict[str, list[dict]],
-    price_re: Any,
-    crawl_meta: dict | None = None,
+    versions_by_screen: dict[str, list[dict[str, Any]]],
+    media_by_screen: dict[str, list[dict[str, Any]]],
+    price_re: re.Pattern[str] | None,
+    crawl_meta: dict[str, Any] | None = None,
 ) -> str:
     """Formats full crawl audit Markdown report from pre-loaded data DTOs."""
-    by_screen: dict[str, list[dict]] = defaultdict(list)
+    by_screen: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for b in buttons:
         by_screen[b["screen_id"]].append(b)
-    route_of: dict[str, dict] = {}
+    route_of: dict[str, dict[str, Any]] = {}
     for r in routes:
         sid = r["screen_id"]
         existing = route_of.get(sid)

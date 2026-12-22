@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .safety import SafetyFilter
 
 
 def message_has_force_reply(msg: object | None) -> bool:
@@ -35,7 +38,7 @@ def resolve_live_screen_text(
 
 
 def check_live_button_safety(
-    safety: Any,
+    safety: SafetyFilter | None,
     *,
     label: str,
     button_type: str,

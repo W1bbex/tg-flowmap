@@ -20,15 +20,15 @@ class ManualInputService:
         self,
         context: CrawlerContext,
         observer: ScreenObserver,
-        return_to_screen: Callable[[str, list[dict], str | None], Awaitable[bool]],
+        return_to_screen: Callable[[str, list[dict[str, Any]], str | None], Awaitable[bool]],
     ) -> None:
         self.ctx = context
         self._observer = observer
         self._return_to_screen = return_to_screen
 
     def _prepare_manual_answer(
-        self, screen_id: str, item: dict | None
-    ) -> tuple[Any | None, str | None, list[dict] | None, str | None]:
+        self, screen_id: str, item: dict[str, Any] | None
+    ) -> tuple[Any | None, str | None, list[dict[str, Any]] | None, str | None]:
         ctx = self.ctx
         if not getattr(ctx.cfg, "allow_manual_answers", False):
             return None, None, None, None
@@ -65,7 +65,7 @@ class ManualInputService:
         screen_id: str,
         depth: int,
         route_id: str | None,
-        base_path: list[dict],
+        base_path: list[dict[str, Any]],
         from_rowid: int | None,
     ) -> None:
         ctx = self.ctx
@@ -107,7 +107,7 @@ class ManualInputService:
         )
         ctx.set_position(nav_ref.screen_id, nav_msg, nav_rowid)
 
-    async def maybe_answer_input(self, screen_id: str, item: dict | None) -> None:
+    async def maybe_answer_input(self, screen_id: str, item: dict[str, Any] | None) -> None:
         """Экран требует ввода: один ответ из manual_answers.json (без повторов)."""
         ctx = self.ctx
         row, answer, base_path, route_id = await asyncio.to_thread(

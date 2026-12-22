@@ -22,7 +22,7 @@ def _resolve_alt_from_screen(
     screen_id: str,
     base_fp: str,
     existing_depth: int | None,
-    parent_path: list[dict],
+    parent_path: list[dict[str, Any]],
     entry_action: str | None,
     depth: int,
     context_key: str | None,
@@ -60,11 +60,11 @@ def queue_alt_entry_if_eligible(
     base_fp: str,
     existing_depth: int | None,
     parent_route_id: str | None,
-    parent_path: list[dict],
+    parent_path: list[dict[str, Any]],
     entry_action: str | None,
     entry_button_fp: str | None,
-    entry_extra: dict | None,
-    path_steps: list[dict],
+    entry_extra: dict[str, Any] | None,
+    path_steps: list[dict[str, Any]],
     route_id: str,
     depth: int,
     context_key: str | None,
@@ -113,7 +113,7 @@ class AltBranchProber:
     def queue_entry_if_eligible(self, **kwargs: Any) -> None:
         queue_alt_entry_if_eligible(self.ctx, **kwargs)
 
-    def _prepare_entry_button(self, alt: dict) -> Any | None:
+    def _prepare_entry_button(self, alt: dict[str, Any]) -> Any | None:
         ctx = self.ctx
         from_screen = alt["from_screen"]
         actions = ctx.state.actions_for_screen(ctx.bot, from_screen)
@@ -146,7 +146,7 @@ class AltBranchProber:
         )
         return btn if can_press else None
 
-    async def enter_branch(self, alt: dict) -> tuple[Any | None, Any | None]:
+    async def enter_branch(self, alt: dict[str, Any]) -> tuple[Any | None, Any | None]:
         """Возвращается к родительскому экрану и нажимает кнопку входа в альтернативную ветку."""
         ctx = self.ctx
         from_screen = alt["from_screen"]
@@ -167,7 +167,7 @@ class AltBranchProber:
             return None, None
         return enter_outcome, entry_btn
 
-    def probe_candidates(self, original_sid: str, alt: dict) -> list[tuple[dict, set[str]]]:
+    def probe_candidates(self, original_sid: str, alt: dict[str, Any]) -> list[tuple[dict[str, Any], set[str]]]:
         """Выбирает до 3 лучших кандидатов-действий для проверки расхождения экрана."""
         ctx = self.ctx
         alt_cb_by_pos = alt.get("callbacks_by_pos") or {}
@@ -178,7 +178,7 @@ class AltBranchProber:
         }
         outgoing = ctx.graph.get_outgoing(original_sid)
         allowed_types = ("callback", "reply") if ctx.cfg.press_reply_keyboard else ("callback",)
-        candidates: list[tuple[int, dict, set[str]]] = []
+        candidates: list[tuple[int, dict[str, Any], set[str]]] = []
         for act in ctx.state.actions_for_screen(ctx.bot, original_sid):
             if act.get("blocked_reason") or act.get("button_type") not in allowed_types:
                 continue
@@ -193,7 +193,7 @@ class AltBranchProber:
         candidates.sort(key=lambda item: item[0])
         return [(act, dsts) for _, act, dsts in candidates[:3]]
 
-    def _retarget_split_screen(self, alt: dict, split_sid: str, enter_kind: str) -> None:
+    def _retarget_split_screen(self, alt: dict[str, Any], split_sid: str, enter_kind: str) -> None:
         ctx = self.ctx
         ctx.graph.retarget_edge(
             alt["from_screen"],
@@ -212,7 +212,9 @@ class AltBranchProber:
         if alt.get("route_id"):
             ctx.state.delete_route(ctx.bot, alt["route_id"])
 
-    async def split_screen(self, alt: dict, entered_msg: object, enter_kind: str) -> tuple[str, str | None, list[dict]]:
+    async def split_screen(
+        self, alt: dict[str, Any], entered_msg: object, enter_kind: str
+    ) -> tuple[str, str | None, list[dict[str, Any]]]:
         """Создаёт расщеплённый экран с контекстом входа и перенаправляет на него переходы."""
         ctx = self.ctx
         ctx.divergent_base_fps.add(alt["base_fp"])
@@ -242,7 +244,7 @@ class AltBranchProber:
         await asyncio.to_thread(self._retarget_split_screen, alt, split_ref.screen_id, enter_kind)
         return split_ref.screen_id, split_route_id, split_path
 
-    async def _handle_known_divergent(self, alt: dict, alt_key: tuple[str, str]) -> bool:
+    async def _handle_known_divergent(self, alt: dict[str, Any], alt_key: tuple[str, str]) -> bool:
         ctx = self.ctx
         enter_outcome, _ = await self.enter_branch(alt)
         if enter_outcome is None or enter_outcome.message is None:
@@ -259,7 +261,7 @@ class AltBranchProber:
         await asyncio.to_thread(ctx.save_divergent_contexts)
         return True
 
-    async def _enter_and_observe(self, alt: dict) -> tuple[str, object, ScreenRef, int] | None:
+    async def _enter_and_observe(self, alt: dict[str, Any]) -> tuple[str, object, ScreenRef, int] | None:
         enter_outcome, _ = await self.enter_branch(alt)
         if enter_outcome is None or enter_outcome.message is None:
             return None
@@ -270,7 +272,7 @@ class AltBranchProber:
         self.ctx.set_position(entered_ref.screen_id, entered_msg, entered_rowid)
         return enter_outcome.kind, entered_msg, entered_ref, entered_rowid
 
-    def _prepare_probe_button(self, cand: dict, screen_id: str) -> Any | None:
+    def _prepare_probe_button(self, cand: dict[str, Any], screen_id: str) -> Any | None:
         ctx = self.ctx
         if ctx.current_msg is None:
             return None
@@ -310,7 +312,7 @@ class AltBranchProber:
         dest_route_id: str | None,
         nav_msg: object,
         nav_kind: str,
-        cand: dict,
+        cand: dict[str, Any],
         cand_btn: Any,
         probe_out: Any,
     ) -> None:
@@ -338,8 +340,8 @@ class AltBranchProber:
         depth: int,
         split_sid: str,
         split_route_id: str | None,
-        split_path: list[dict],
-        cand: dict,
+        split_path: list[dict[str, Any]],
+        cand: dict[str, Any],
         probe_msgs: list[tuple[str, object]],
         nav_idx: int,
     ) -> tuple[str, ScreenRef, int, str | None]:
@@ -377,11 +379,11 @@ class AltBranchProber:
 
     async def _commit_confirmed_split(
         self,
-        alt: dict,
+        alt: dict[str, Any],
         entered_msg: object,
         enter_kind: str,
         entered_rowid: int,
-        cand: dict,
+        cand: dict[str, Any],
         cand_btn: Any,
         probe_out: Any,
         probe_msgs: list[tuple[str, object]],
@@ -403,9 +405,9 @@ class AltBranchProber:
 
     async def _probe_candidate(
         self,
-        alt: dict,
+        alt: dict[str, Any],
         entered: tuple[str, object, ScreenRef, int],
-        cand: dict,
+        cand: dict[str, Any],
         expected_dsts: set[str],
     ) -> str:
         ctx = self.ctx
@@ -444,7 +446,7 @@ class AltBranchProber:
         )
         return "diverged"
 
-    async def _probe_alt_candidates(self, alt: dict, alt_key: tuple[str, str]) -> bool:
+    async def _probe_alt_candidates(self, alt: dict[str, Any], alt_key: tuple[str, str]) -> bool:
         ctx = self.ctx
         candidates = await asyncio.to_thread(self.probe_candidates, alt["original_screen_id"], alt)
         if not candidates:

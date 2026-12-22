@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import Any
 
 from tg_flowmap.dast.models import ButtonRef, CallbackResult
 from tg_flowmap.dast.screen_identity import normalize_text, stable_action_id
@@ -176,7 +177,7 @@ class ActionsRepository:
         )
         return [_row_to_button_ref(r) for r in rows]
 
-    def buttons_all(self, bot: str) -> list[dict]:
+    def buttons_all(self, bot: str) -> list[dict[str, Any]]:
         return [
             dict(r)
             for r in self._db.query("SELECT * FROM buttons WHERE bot=? ORDER BY screen_id, row, col", (bot,))
@@ -236,7 +237,7 @@ class ActionsRepository:
                     )
         return ids
 
-    def button_instances_for_message(self, message_rowid: int) -> list[dict]:
+    def button_instances_for_message(self, message_rowid: int) -> list[dict[str, Any]]:
         return [
             dict(r)
             for r in self._db.query(
@@ -245,7 +246,7 @@ class ActionsRepository:
             )
         ]
 
-    def button_instances_for_screen(self, bot: str, screen_id: str) -> list[dict]:
+    def button_instances_for_screen(self, bot: str, screen_id: str) -> list[dict[str, Any]]:
         msg_row = self._db.query_one(
             "SELECT id FROM messages WHERE bot=? AND screen_id=? ORDER BY id DESC LIMIT 1",
             (bot, screen_id),
@@ -254,7 +255,7 @@ class ActionsRepository:
             return []
         return self.button_instances_for_message(msg_row["id"])
 
-    def actions_for_screen(self, bot: str, source_screen_id: str) -> list[dict]:
+    def actions_for_screen(self, bot: str, source_screen_id: str) -> list[dict[str, Any]]:
         return [
             dict(r)
             for r in self._db.query(
@@ -263,7 +264,7 @@ class ActionsRepository:
             )
         ]
 
-    def actions_all(self, bot: str) -> dict[str, dict]:
+    def actions_all(self, bot: str) -> dict[str, dict[str, Any]]:
         return {
             r["action_id"]: dict(r)
             for r in self._db.query(
@@ -272,46 +273,46 @@ class ActionsRepository:
             )
         }
 
-    def transitions_by_button_rowid(self, bot: str) -> dict[int, dict]:
+    def transitions_by_button_rowid(self, bot: str) -> dict[int, dict[str, Any]]:
         rows = self._db.query(
             "SELECT button_rowid, to_screen, result_type FROM transitions "
             "WHERE bot=? AND button_rowid IS NOT NULL ORDER BY id DESC",
             (bot,),
         )
-        out: dict[int, dict] = {}
+        out: dict[int, dict[str, Any]] = {}
         for r in rows:
             bid = r["button_rowid"]
             if bid not in out:
                 out[bid] = {"to_screen": r["to_screen"], "result_type": r["result_type"]}
         return out
 
-    def transitions_by_button_and_action_id(self, bot: str) -> dict[tuple[int, str], dict]:
+    def transitions_by_button_and_action_id(self, bot: str) -> dict[tuple[int, str], dict[str, Any]]:
         rows = self._db.query(
             "SELECT button_rowid, action_id, to_screen, result_type FROM transitions "
             "WHERE bot=? AND button_rowid IS NOT NULL AND action_id IS NOT NULL AND action_id != '' ORDER BY id DESC",
             (bot,),
         )
-        out: dict[tuple[int, str], dict] = {}
+        out: dict[tuple[int, str], dict[str, Any]] = {}
         for r in rows:
             key = (int(r["button_rowid"]), str(r["action_id"]))
             if key not in out:
                 out[key] = {"to_screen": r["to_screen"], "result_type": r["result_type"]}
         return out
 
-    def transitions_unkeyed_by_button_rowid(self, bot: str) -> dict[int, dict]:
+    def transitions_unkeyed_by_button_rowid(self, bot: str) -> dict[int, dict[str, Any]]:
         rows = self._db.query(
             "SELECT button_rowid, to_screen, result_type FROM transitions "
             "WHERE bot=? AND button_rowid IS NOT NULL AND (action_id IS NULL OR action_id = '') ORDER BY id DESC",
             (bot,),
         )
-        out: dict[int, dict] = {}
+        out: dict[int, dict[str, Any]] = {}
         for r in rows:
             bid = r["button_rowid"]
             if bid not in out:
                 out[bid] = {"to_screen": r["to_screen"], "result_type": r["result_type"]}
         return out
 
-    def unexplored_actions_all(self, bot: str, include_reply: bool = True) -> dict[str, list[dict]]:
+    def unexplored_actions_all(self, bot: str, include_reply: bool = True) -> dict[str, list[dict[str, Any]]]:
         type_clause = "button_type IN ('callback', 'reply')" if include_reply else "button_type = 'callback'"
         rows = self._db.query(
             f"""
@@ -332,7 +333,7 @@ class ActionsRepository:
             """,
             (bot,),
         )
-        out: dict[str, list[dict]] = {}
+        out: dict[str, list[dict[str, Any]]] = {}
         for r in rows:
             d = dict(r)
             out.setdefault(d["source_screen_id"], []).append(d)
@@ -354,7 +355,7 @@ class ActionsRepository:
             (reason, attempts, bot, action_id),
         )
 
-    def exhausted_actions_list(self, bot: str, include_reply: bool = True) -> list[dict]:
+    def exhausted_actions_list(self, bot: str, include_reply: bool = True) -> list[dict[str, Any]]:
         type_clause = "button_type IN ('callback', 'reply')" if include_reply else "button_type = 'callback'"
         rows = self._db.query(
             f"""
@@ -416,7 +417,7 @@ class ActionsRepository:
         )
         return int(cur.lastrowid or 0)
 
-    def callbacks_all(self, bot: str) -> list[dict]:
+    def callbacks_all(self, bot: str) -> list[dict[str, Any]]:
         return [
             dict(r)
             for r in self._db.query(
@@ -469,7 +470,7 @@ class ActionsRepository:
         )
         return int(cur.lastrowid or 0)
 
-    def transitions_all(self, bot: str) -> list[dict]:
+    def transitions_all(self, bot: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self._db.query("SELECT * FROM transitions WHERE bot=? ORDER BY id", (bot,))]
 
     def retarget_transitions(

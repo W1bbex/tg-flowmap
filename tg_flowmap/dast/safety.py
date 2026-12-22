@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from typing import Any, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from .config import Config
+
+if TYPE_CHECKING:
+    from .models import ButtonRef
 
 
 class _BackButtonProtocol(Protocol):
@@ -168,10 +171,7 @@ class SafetyFilter:
         has_destructive = any(pat.search(normalized_text) for pat in self.destructive_patterns)
         if not has_destructive:
             return False
-        has_prompt = "?" in normalized_text or any(
-            pat.search(normalized_text) for pat in self.confirmation_patterns
-        )
-        return has_prompt
+        return "?" in normalized_text or any(pat.search(normalized_text) for pat in self.confirmation_patterns)
 
     def _is_safe_abort(self, label: str) -> bool:
         lnorm = _norm(label)
@@ -224,7 +224,7 @@ class SafetyFilter:
         return any(pat.search(lnorm) for pat in self.proceed_patterns)
 
     # ------------------------------------------------------------------ экран
-    def screen_context(self, screen_text: str) -> dict:
+    def screen_context(self, screen_text: str) -> dict[str, bool]:
         raw_text = screen_text or ""
         t = _norm(raw_text)
         return {
@@ -367,18 +367,14 @@ class SafetyFilter:
         is_proceed = self._is_proceed_action(label)
         known_purpose = self._is_known_button_purpose(label, lnorm, is_proceed)
 
-        hard_reason = self._check_hard_blocks(
-            label, lnorm, screen_text, ctx, is_proceed, known_purpose, callback_data
-        )
+        hard_reason = self._check_hard_blocks(label, lnorm, screen_text, ctx, is_proceed, known_purpose, callback_data)
         if hard_reason is not None:
             return False, hard_reason
 
         if lnorm in self.allowed_labels:
             return True, None
 
-        soft_reason = self._check_soft_blocks(
-            label, lnorm, screen_text, ctx, known_purpose, has_force_reply
-        )
+        soft_reason = self._check_soft_blocks(label, lnorm, screen_text, ctx, known_purpose, has_force_reply)
         if soft_reason is not None:
             return False, soft_reason
 
@@ -386,11 +382,11 @@ class SafetyFilter:
 
     def classify_buttons(
         self,
-        buttons: list,
+        buttons: list[ButtonRef],
         screen_text: str,
         *,
         has_force_reply: bool = False,
-    ) -> list:
+    ) -> list[ButtonRef]:
         """Проставляет blocked_reason каждой кнопке (list of ButtonRef)."""
         for b in buttons:
             can, reason = self.button_verdict(
@@ -473,7 +469,7 @@ class SafetyFilter:
 
     # -------------------------------------------------------- manual answers
     @staticmethod
-    def manual_answer(manual_answers: dict, bot: str, screen_text: str) -> str | None:
+    def manual_answer(manual_answers: dict[str, Any], bot: str, screen_text: str) -> str | None:
         bot_cfg = (
             manual_answers.get(bot)
             or manual_answers.get(bot.lower())
@@ -490,11 +486,12 @@ class SafetyFilter:
                 continue
             if entry.get("match_type") == "regex":
                 try:
-                    if re.search(m, screen_text or ""):
-                        return entry.get("answer")
+                    matched = bool(re.search(m, screen_text or ""))
                 except re.error:
                     continue
             else:
-                if m.strip() == (screen_text or "").strip():
-                    return entry.get("answer")
+                matched = m.strip() == (screen_text or "").strip()
+            if matched:
+                ans = entry.get("answer")
+                return ans if isinstance(ans, str) else None
         return None

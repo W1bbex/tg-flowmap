@@ -59,7 +59,7 @@ class StaticEnumMember:
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, StaticEnumMember):
-            return self.value == other.value
+            return bool(self.value == other.value)
         return bool(self.value == other)
 
     def __hash__(self) -> int:

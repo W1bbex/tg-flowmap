@@ -87,7 +87,7 @@ class EventRouter:
         ждёт тишины stabilization секунд (или сокращённое окно, если пришло готовое меню)."""
         use_adaptive = self.adaptive if adaptive is None else adaptive
         primary = None
-        extras: list = []
+        extras: list[tuple[str, Any]] = []
         start = time.monotonic()
         while primary is None:
             remain = timeout - (time.monotonic() - start)
@@ -189,7 +189,7 @@ class Navigator:
     async def _send_message_action(
         self,
         action_name: str,
-        start_payload: dict,
+        start_payload: dict[str, Any],
         text: str,
         *,
         mark_start_ts: bool = False,
@@ -265,7 +265,7 @@ class Navigator:
         await self.logger.finish_action(action_id, self.bot, "blocked", error=error)
         return None, error, False, PressOutcome(kind="error", action_id=action_id, error=error)
 
-    async def _await_button_events(self, err: str | None) -> tuple[tuple[str, Any] | None, list]:
+    async def _await_button_events(self, err: str | None) -> tuple[tuple[str, Any] | None, list[tuple[str, Any]]]:
         if err is not None and not _is_callback_timeout_error(err):
             return None, []
         if hasattr(self.router, "adaptive"):

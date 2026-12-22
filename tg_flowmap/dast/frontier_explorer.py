@@ -83,7 +83,7 @@ class FrontierExplorer:
             return "skip", None
         return "press", btn_to_press
 
-    async def explore(self, item: dict) -> bool:
+    async def explore(self, item: dict[str, Any]) -> bool:
         """Нажимает неисследованные кнопки экрана и при необходимости отвечает на ввод."""
         ctx = self.ctx
         screen_id = item["screen_id"]
@@ -126,7 +126,7 @@ class FrontierExplorer:
         await self._recovery.maybe_answer_input(screen_id, item)
         return True
 
-    def _begin_record_press(self, b: ButtonRef, item: dict) -> tuple[str, int | None]:
+    def _begin_record_press(self, b: ButtonRef, item: dict[str, Any]) -> tuple[str, int | None]:
         act_id = stable_action_id(
             source_screen_id=item["screen_id"],
             row=b.row,
@@ -142,7 +142,7 @@ class FrontierExplorer:
     def _finish_record_press(
         self,
         b: ButtonRef,
-        item: dict,
+        item: dict[str, Any],
         outcome: Any,
         act_id: str,
         from_rowid: int | None,
@@ -187,7 +187,7 @@ class FrontierExplorer:
     async def _observe_press_messages(
         self,
         b: ButtonRef,
-        item: dict,
+        item: dict[str, Any],
         outcome: Any,
         act_id: str,
         depth: int,
@@ -237,7 +237,7 @@ class FrontierExplorer:
         ctx.set_position(to_screen_id, nav_msg, to_rowid, route_id=nav_route_id)
         return to_screen_id, to_rowid, nav_created
 
-    async def record_press(self, b: ButtonRef, item: dict, outcome: Any, depth: int) -> None:
+    async def record_press(self, b: ButtonRef, item: dict[str, Any], outcome: Any, depth: int) -> None:
         """Сохраняет ответ бота на нажатие кнопки в граф, историю переходов и маршруты."""
         act_id, from_rowid = await asyncio.to_thread(self._begin_record_press, b, item)
         to_screen_id, to_rowid, nav_created = await self._observe_press_messages(

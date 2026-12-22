@@ -221,17 +221,17 @@ class Config:
         return int(self.media_max_size_mb * 1024 * 1024)
 
     # ---- компиляция регулярных выражений ----------------------------------
-    def compiled_volatile(self) -> list[re.Pattern]:
+    def compiled_volatile(self) -> list[re.Pattern[str]]:
         return [_compile_pat(p) for p in self.volatile_patterns]
 
-    def compiled_price(self) -> re.Pattern:
+    def compiled_price(self) -> re.Pattern[str]:
         return _compile_pat(self.price_regex)
 
-    def compiled_blocked(self) -> list[re.Pattern]:
+    def compiled_blocked(self) -> list[re.Pattern[str]]:
         return [_compile_pat(p) for p in self.blocked_button_patterns]
 
     # ---- (де)сериализация --------------------------------------------------
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         d = {}
         for f in fields(self):
             if f.name == "root":
@@ -252,7 +252,7 @@ class Config:
         )
 
 
-def _compile_pat(p: str) -> re.Pattern:
+def _compile_pat(p: str) -> re.Pattern[str]:
     try:
         return re.compile(p, re.IGNORECASE)
     except re.error:
@@ -294,7 +294,7 @@ def normalize_bot_username(username: str) -> str:
 
 def load_config(path: Path | str | None = None) -> Config:
     path = Path(path) if path else PACKAGE_ROOT / "config.json"
-    data: dict = {}
+    data: dict[str, Any] = {}
     if path.exists():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -304,7 +304,7 @@ def load_config(path: Path | str | None = None) -> Config:
         raise ValueError("Конфиг должен быть JSON-объектом")
     known = {f.name for f in fields(Config)}
     nullable_fields = {"custom_output_dir"}
-    payload: dict = {}
+    payload: dict[str, Any] = {}
     raw_profile = data.get("speed_profile")
     if isinstance(raw_profile, str):
         norm_profile = raw_profile.strip().lower()
@@ -324,7 +324,7 @@ def save_config(cfg: Config, path: Path | None = None) -> None:
     cfg.save(path)
 
 
-def load_manual_answers(path: Path | str | None = None) -> dict:
+def load_manual_answers(path: Path | str | None = None) -> dict[str, Any]:
     path = Path(path) if path else PACKAGE_ROOT / "manual_answers.json"
     if not path.exists():
         return {}

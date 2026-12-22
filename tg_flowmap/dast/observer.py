@@ -22,12 +22,12 @@ from .models import ButtonRef, MessageCapture, PressOutcome, ScreenRef
 
 
 def _build_route_path_steps(
-    parent_path: list[dict],
+    parent_path: list[dict[str, Any]],
     screen_id: str,
     entry_action: str | None,
     entry_button_fp: str | None,
-    entry_extra: dict | None,
-) -> list[dict]:
+    entry_extra: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
     path_steps = list(parent_path)
     if entry_action is None:
         return path_steps
@@ -137,10 +137,10 @@ class ScreenObserver:
         became_eligible: bool,
         prev_depth: int | None,
         parent_route_id: str | None,
-        parent_path: list[dict],
+        parent_path: list[dict[str, Any]],
         entry_action: str | None,
         entry_button_fp: str | None,
-        entry_extra: dict | None,
+        entry_extra: dict[str, Any] | None,
         context_key: str | None,
         buttons: list[Any],
         pressable: list[Any],
@@ -191,10 +191,10 @@ class ScreenObserver:
         prev_depth: int | None,
         create_route: bool,
         parent_route_id: str | None,
-        parent_path: list[dict],
+        parent_path: list[dict[str, Any]],
         entry_action: str | None,
         entry_button_fp: str | None,
-        entry_extra: dict | None,
+        entry_extra: dict[str, Any] | None,
         context_key: str | None,
         requires_input: bool,
     ) -> tuple[int, bool]:
@@ -242,11 +242,11 @@ class ScreenObserver:
         event_type: str,
         depth: int,
         parent_route_id: str | None,
-        parent_path: list[dict],
+        parent_path: list[dict[str, Any]],
         entry_action: str | None,
         entry_button_fp: str | None,
         create_route: bool = True,
-        entry_extra: dict | None = None,
+        entry_extra: dict[str, Any] | None = None,
         context_key: str | None = None,
         force_context_split: bool = False,
     ) -> tuple[ScreenRef, bool, int]:

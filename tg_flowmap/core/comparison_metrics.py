@@ -83,7 +83,7 @@ def _bot_map_metrics(screens_count: int, buttons_count: int, issues: Any) -> dic
     }
 
 
-def count_dast_buttons(nodes: list[dict], edges: list) -> int:
+def count_dast_buttons(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> int:
     """Counts edges as a fallback for graphs saved without button metadata."""
     if any("buttons" in node and isinstance(node.get("buttons"), list) for node in nodes):
         return sum(len(btns) for node in nodes if isinstance((btns := node.get("buttons")), list))
@@ -167,7 +167,9 @@ def _extract_metrics_from_dast_graph(data: dict[str, Any]) -> dict[str, Any]:
     return extract_metrics_from_dast_graph(data, nodes, edges)
 
 
-def extract_metrics_from_dast_graph(data: dict, nodes: list[dict], edges: list) -> dict:
+def extract_metrics_from_dast_graph(
+    data: dict[str, Any], nodes: list[dict[str, Any]], edges: list[dict[str, Any]]
+) -> dict[str, Any]:
     raw_summary = data.get("summary")
     summary = raw_summary if isinstance(raw_summary, dict) else {}
 
@@ -196,8 +198,9 @@ def extract_snapshot_metrics(
 ) -> dict[str, Any]:
     if not isinstance(data, dict):
         return bot_map_extractor(data) if hasattr(data, "nodes") else dast_extractor(data)
-    if isinstance(data.get("metrics"), dict):
-        return data["metrics"]
+    raw_metrics = data.get("metrics")
+    if isinstance(raw_metrics, dict):
+        return {str(k): v for k, v in raw_metrics.items()}
     if _is_dast_graph_snapshot(data):
         return _extract_metrics_from_dast_graph(data)
     if isinstance(data.get("summary"), dict):

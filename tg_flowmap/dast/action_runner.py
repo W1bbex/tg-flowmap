@@ -47,7 +47,7 @@ class ActionRunner:
 
     def _prepare_direct_action(
         self, screen_id: str, action_id: str
-    ) -> tuple[str, dict | None, list[Any], int, int | None]:
+    ) -> tuple[str, dict[str, Any] | None, list[Any], int, int | None]:
         ctx = self.ctx
         screen = ctx.state.get_screen(ctx.bot, screen_id)
         if screen is not None and screen["depth_min"] >= ctx.cfg.max_depth:
@@ -70,7 +70,7 @@ class ActionRunner:
         return "ready", act, instances, depth, ctx.current_msg_rowid
 
     def _commit_direct_action_failure(
-        self, screen_id: str, action_id: str, act: dict, exec_res: Any
+        self, screen_id: str, action_id: str, act: dict[str, Any], exec_res: Any
     ) -> None:
         self._handle_failed_direct_action(screen_id, action_id, exec_res.reason)
         if exec_res.outcome is not None:
@@ -79,8 +79,8 @@ class ActionRunner:
             )
 
     def _commit_direct_action_success(
-        self, screen_id: str, action_id: str, act: dict, depth: int, from_rowid: int | None, exec_res: Any
-    ) -> tuple[str, bool, int, dict | None]:
+        self, screen_id: str, action_id: str, act: dict[str, Any], depth: int, from_rowid: int | None, exec_res: Any
+    ) -> tuple[str, bool, int, dict[str, Any] | None]:
         ctx = self.ctx
         ctx.reset_errors()
         ctx.action_retries.pop(action_id, None)
@@ -115,7 +115,7 @@ class ActionRunner:
                 ctx.bot, b_db_id, press_action_id, exec_res.outcome.callback
             )
 
-        route_item: dict | None = None
+        route_item: dict[str, Any] | None = None
         if dest_sid != screen_id:
             new_route_id, new_path = self._record_direct_route(screen_id, dest_sid, action_id, act, depth)
             route_item = {"screen_id": dest_sid, "route_id": new_route_id, "path": new_path}
@@ -228,8 +228,8 @@ class ActionRunner:
             )
 
     def _record_direct_route(
-        self, screen_id: str, dest_sid: str, action_id: str, act: dict, depth: int
-    ) -> tuple[str, list[dict]]:
+        self, screen_id: str, dest_sid: str, action_id: str, act: dict[str, Any], depth: int
+    ) -> tuple[str, list[dict[str, Any]]]:
         ctx = self.ctx
         known = [
             r for r in ctx.state.routes_all(ctx.bot)
@@ -256,7 +256,7 @@ class ActionRunner:
         ctx.state.upsert_route(ctx.bot, new_route_id, rfp, parent_route_id, dest_sid, new_path, depth + 1)
         return new_route_id, new_path
 
-    def _prepare_local_edge(self, edge: Any) -> tuple[dict | None, list[Any], int]:
+    def _prepare_local_edge(self, edge: Any) -> tuple[dict[str, Any] | None, list[Any], int]:
         ctx = self.ctx
         actions = ctx.state.actions_for_screen(ctx.bot, edge.source_screen_id)
         act = next((a for a in actions if a["action_id"] == edge.action_id), None)
@@ -282,7 +282,7 @@ class ActionRunner:
         next_depth = (src_screen["depth_min"] if src_screen else 0) + 1
         return act, instances, next_depth
 
-    def _commit_local_edge_outcome(self, edge: Any, act: dict, next_depth: int, res: Any) -> bool:
+    def _commit_local_edge_outcome(self, edge: Any, act: dict[str, Any], next_depth: int, res: Any) -> bool:
         ctx = self.ctx
         btn_type = act.get("button_type")
         if not res.success:
@@ -340,7 +340,7 @@ class ActionRunner:
 
         return True
 
-    async def explore(self, item: dict) -> bool:
+    async def explore(self, item: dict[str, Any]) -> bool:
         return await self._frontier_explorer.explore(item)
 
     async def record_press(self, b: ButtonRef, item: dict[str, Any], outcome: PressOutcome, depth: int) -> None:

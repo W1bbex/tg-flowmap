@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from tg_flowmap.core.fs_utils import atomic_write_text
 
@@ -25,7 +26,7 @@ def _classify_section(label: str) -> str | None:
     return None
 
 
-def collect_bot_stats(cfg: Config, state: State, bot: str) -> dict:
+def collect_bot_stats(cfg: Config, state: State, bot: str) -> dict[str, Any]:
     """Aggregates per-bot crawl statistics through State repository queries."""
     price_re = cfg.compiled_price()
     screens = state.screens_all(bot)
@@ -45,7 +46,7 @@ def collect_bot_stats(cfg: Config, state: State, bot: str) -> dict:
     checkout_zone_screens: list[str] = []
 
     screens_with_media = state.screens_with_photo_media(bot)
-    buttons_by_screen: dict[str, list[dict]] = {}
+    buttons_by_screen: dict[str, list[dict[str, Any]]] = {}
     for b in buttons:
         buttons_by_screen.setdefault(b["screen_id"], []).append(b)
 
@@ -89,7 +90,7 @@ def collect_bot_stats(cfg: Config, state: State, bot: str) -> dict:
     }
 
 
-def _append_facts_section(lines: list[str], stats: list[dict]) -> None:
+def _append_facts_section(lines: list[str], stats: list[dict[str, Any]]) -> None:
     lines.extend([
         "## Факты (собранные данные)",
         "",
@@ -104,7 +105,7 @@ def _append_facts_section(lines: list[str], stats: list[dict]) -> None:
         )
 
 
-def _append_efficiency_section(lines: list[str], stats: list[dict]) -> None:
+def _append_efficiency_section(lines: list[str], stats: list[dict[str, Any]]) -> None:
     lines.extend([
         "",
         "## Эффективность Graph-First планировщика",
@@ -124,7 +125,7 @@ def _append_efficiency_section(lines: list[str], stats: list[dict]) -> None:
     lines.append("")
 
 
-def _append_root_sections(lines: list[str], stats: list[dict]) -> Counter[str]:
+def _append_root_sections(lines: list[str], stats: list[dict[str, Any]]) -> Counter[str]:
     section_counter: Counter[str] = Counter()
     for s in stats:
         bot_sections = {
@@ -143,7 +144,7 @@ def _append_root_sections(lines: list[str], stats: list[dict]) -> Counter[str]:
     return section_counter
 
 
-def _append_structure_and_cards(lines: list[str], stats: list[dict]) -> None:
+def _append_structure_and_cards(lines: list[str], stats: list[dict[str, Any]]) -> None:
     lines.extend(["## Типовая структура каталога (эвристика по глубине)", ""])
     for s in stats:
         edit = s["result_counts"].get("edit", 0)
@@ -161,7 +162,7 @@ def _append_structure_and_cards(lines: list[str], stats: list[dict]) -> None:
         lines.append(f"- **{s['bot']}**: примеры цен: {prices}; экранов с «нет в наличии»: {s['no_stock_hits']}")
 
 
-def _append_checkout_and_results(lines: list[str], stats: list[dict]) -> None:
+def _append_checkout_and_results(lines: list[str], stats: list[dict[str, Any]]) -> None:
     lines.extend([
         "",
         "## Зона checkout",
@@ -197,7 +198,7 @@ def _append_checkout_and_results(lines: list[str], stats: list[dict]) -> None:
 
 def _append_observations_and_recommendations(
     lines: list[str],
-    stats: list[dict],
+    stats: list[dict[str, Any]],
     section_counter: Counter[str],
 ) -> None:
     lines.extend(["", "## Наблюдения (эвристики)", ""])
@@ -243,7 +244,7 @@ def _append_observations_and_recommendations(
     lines.extend(["", "_Сформировано автоматически; проверьте выводы по report.md каждого бота._"])
 
 
-def build_comparison_md(stats: list[dict]) -> str:
+def build_comparison_md(stats: list[dict[str, Any]]) -> str:
     """Formats comparative heuristic Markdown report from aggregated per-bot stats."""
     lines: list[str] = [
         "# Сравнение ботов (эвристический анализ)",

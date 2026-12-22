@@ -39,7 +39,7 @@ class RecoveryService:
         )
 
     async def _call_return_to_screen(
-        self, screen_id: str, path: list[dict], route_id: str | None
+        self, screen_id: str, path: list[dict[str, Any]], route_id: str | None
     ) -> bool:
         # Late lookup preserves instance overrides/mocks on `return_to_screen`.
         return await self.return_to_screen(screen_id, path, route_id)
@@ -59,7 +59,7 @@ class RecoveryService:
         ctx.state.metric_incr(ctx.bot, "successful_local_returns", 1)
         ctx.state.metric_incr(ctx.bot, "avoided_replays", 1)
 
-    def _select_replay_button(self, step: dict, cur_instances: list) -> Any | None:
+    def _select_replay_button(self, step: dict[str, Any], cur_instances: list[dict[str, Any]]) -> Any | None:
         ctx = self.ctx
         if ctx.current_msg is None:
             return None
@@ -97,7 +97,7 @@ class RecoveryService:
     async def return_to_screen(
         self,
         target_screen_id: str,
-        path: list[dict],
+        path: list[dict[str, Any]],
         route_id: str | None = None,
         *,
         force_replay: bool = False,
@@ -222,7 +222,7 @@ class RecoveryService:
                 ctx.state.add_callback(ctx.bot, b_db_id, press_action_id, outcome.callback)
             ctx.state.mark_action_explored(ctx.bot, rec_action_id)
 
-    async def _try_back_button_return(self, target_screen_id: str, target: Any, path: list[dict]) -> bool:
+    async def _try_back_button_return(self, target_screen_id: str, target: Any, path: list[dict[str, Any]]) -> bool:
         ctx = self.ctx
         prev_screen_id = ctx.current_screen_id
         prev_msg_rowid = ctx.current_msg_rowid
@@ -303,7 +303,7 @@ class RecoveryService:
         return nav_res
 
     async def _verify_replay_result(
-        self, target_screen_id: str, path: list[dict], route_id: str | None, action_id: str
+        self, target_screen_id: str, path: list[dict[str, Any]], route_id: str | None, action_id: str
     ) -> bool:
         ctx = self.ctx
         if not path:
@@ -344,7 +344,7 @@ class RecoveryService:
             )
 
     async def replay_path(
-        self, target_screen_id: str, path: list[dict], route_id: str | None
+        self, target_screen_id: str, path: list[dict[str, Any]], route_id: str | None
     ) -> bool:
         """Возврат через /start + повтор пути с использованием актуальных button instances."""
         ctx = self.ctx
@@ -371,7 +371,7 @@ class RecoveryService:
                 await self._finish_interrupted_replay(action_id, exc)
             raise
 
-    def _prepare_replay_step_button(self, step: dict) -> tuple[Any | None, str | None]:
+    def _prepare_replay_step_button(self, step: dict[str, Any]) -> tuple[Any | None, str | None]:
         ctx = self.ctx
         cur_instances = (
             ctx.state.button_instances_for_message(ctx.current_msg_rowid)
@@ -398,7 +398,7 @@ class RecoveryService:
         return btn, None
 
     async def _replay_step(
-        self, index: int, step: dict, path: list[dict], route_id: str | None, action_id: str
+        self, index: int, step: dict[str, Any], path: list[dict[str, Any]], route_id: str | None, action_id: str
     ) -> bool:
         ctx = self.ctx
         expected_screen = step["screen_id"]
@@ -449,6 +449,6 @@ class RecoveryService:
         await asyncio.to_thread(self._mark_stale_sync, route_id, why)
         await ctx.logger.finish_action(action_id, ctx.bot, "error", error=why)
 
-    async def maybe_answer_input(self, screen_id: str, item: dict | None) -> None:
+    async def maybe_answer_input(self, screen_id: str, item: dict[str, Any] | None) -> None:
         """Экран требует ввода: один ответ из manual_answers.json (без повторов)."""
         await self.manual_input.maybe_answer_input(screen_id, item)

@@ -19,14 +19,15 @@ from .screen_identity import extract_field
 
 
 def _action_id(action: Any) -> str | None:
-    return extract_field(action, "action_id", None)
+    val = extract_field(action, "action_id", None)
+    return str(val) if val is not None else None
 
 
 def _index_active_routes(
-    known_routes: list[dict | Any] | Callable[[], list[dict | Any]] | None,
-) -> tuple[dict[str, int], dict[str, list[dict]], dict[str, str | None]]:
+    known_routes: list[dict[str, Any] | Any] | Callable[[], list[dict[str, Any]]] | None,
+) -> tuple[dict[str, int], dict[str, list[dict[str, Any]]], dict[str, str | None]]:
     depth_map: dict[str, int] = {}
-    path_map: dict[str, list[dict]] = {}
+    path_map: dict[str, list[dict[str, Any]]] = {}
     route_id_map: dict[str, str | None] = {}
     resolved = known_routes() if callable(known_routes) else known_routes
     if not resolved:
@@ -49,7 +50,7 @@ class NavigationPlan:
     target_screen_id: str | None = None
     target_action_id: str | None = None
     path_edges: list[EdgeInfo] = field(default_factory=list)
-    recovery_path_steps: list[dict] = field(default_factory=list)
+    recovery_path_steps: list[dict[str, Any]] = field(default_factory=list)
     recovery_route_id: str | None = None
     estimated_cost: float = 0.0
     reason: str = ""
@@ -77,7 +78,7 @@ class RoutePlanner:
     def _plan_local_step(
         self,
         current_screen_id: str,
-        screens_with_work: dict[str, list[dict | Any]],
+        screens_with_work: dict[str, list[dict[str, Any] | Any]],
     ) -> NavigationPlan | None:
         local_targets = {
             sid for sid in screens_with_work
@@ -106,8 +107,8 @@ class RoutePlanner:
 
     def _plan_recovery_step(
         self,
-        screens_with_work: dict[str, list[dict | Any]],
-        known_routes: list[dict | Any] | Callable[[], list[dict | Any]] | None,
+        screens_with_work: dict[str, list[dict[str, Any] | Any]],
+        known_routes: list[dict[str, Any] | Any] | Callable[[], list[dict[str, Any]]] | None,
     ) -> NavigationPlan:
         candidate_sids = list(screens_with_work.keys())
         depth_map, path_map, route_id_map = _index_active_routes(known_routes)
@@ -129,8 +130,8 @@ class RoutePlanner:
     def plan_next_step(
         self,
         current_screen_id: str | None,
-        unexplored_actions_by_screen: dict[str, list[dict | Any]],
-        known_routes: list[dict | Any] | Callable[[], list[dict | Any]] | None = None,
+        unexplored_actions_by_screen: dict[str, list[dict[str, Any] | Any]],
+        known_routes: list[dict[str, Any] | Any] | Callable[[], list[dict[str, Any]]] | None = None,
     ) -> NavigationPlan:
         """Выбирает следующую цель и способ её достижения с учётом настроенной стратегии."""
         screens_with_work = {

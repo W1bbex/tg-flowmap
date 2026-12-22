@@ -56,7 +56,7 @@ def _extract_screen_name(s: Any) -> str:
     return _sanitize_inline_text(raw_name) or "screen"
 
 
-def _flatten_rows(rows: Any) -> list:
+def _flatten_rows(rows: Any) -> list[Any]:
     if not isinstance(rows, (list, tuple)):
         return []
     res: list[Any] = []
@@ -66,7 +66,7 @@ def _flatten_rows(rows: Any) -> list:
     return res
 
 
-def _extract_screen_buttons(s: Any) -> list:
+def _extract_screen_buttons(s: Any) -> list[Any]:
     is_dict = isinstance(s, dict)
     btns = s.get("buttons") if is_dict else getattr(s, "buttons", None)
     if btns and isinstance(btns, (list, tuple)):
@@ -99,8 +99,8 @@ def generate_llm_benchmark_prompt(
     bot_a_metrics: dict[str, Any],
     bot_b_name: str,
     bot_b_metrics: dict[str, Any],
-    bot_a_screens: list | None = None,
-    bot_b_screens: list | None = None,
+    bot_a_screens: list[Any] | None = None,
+    bot_b_screens: list[Any] | None = None,
     source_warnings: list[str] | None = None,
 ) -> str:
     """

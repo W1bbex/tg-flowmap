@@ -31,7 +31,7 @@ class EntityInfo:
     symbol: str | None = None        # символ на позиции entity (utf-16 срез)
     collapsed: bool = False          # expandable blockquote (Telethon 1.44)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "type": self.type, "offset": self.offset, "length": self.length,
             "url": self.url, "language": self.language,
@@ -51,7 +51,7 @@ class MediaInfo:
     has_caption_entities: bool = False
     is_qr_candidate: bool = False  # документ-изображение с qr в имени/без текста — эвристика
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "kind": self.kind, "tg_id": self.tg_id, "size": self.size,
             "file_path": self.file_path, "caption": self.caption,
@@ -77,10 +77,10 @@ class MessageCapture:
     reply_to_msg_id: int | None
     entities: list[EntityInfo] = field(default_factory=list)
     media: list[MediaInfo] = field(default_factory=list)
-    emojis: list[dict] = field(default_factory=list)   # {symbol, utf16_offset}
+    emojis: list[dict[str, Any]] = field(default_factory=list)   # {symbol, utf16_offset}
     has_force_reply: bool = False
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "bot": self.bot, "chat_id": self.chat_id, "message_id": self.message_id,
             "version": self.version, "event_type": self.event_type,
@@ -124,7 +124,7 @@ class ButtonRef:
     def callback_hex(self) -> str | None:
         return bytes_hex(self.callback_data)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "row": self.row, "col": self.col, "label": self.label,
             "button_type": self.button_type,
@@ -152,9 +152,9 @@ class CallbackResult:
     cache_time: int | None = None
     duration_ms: int | None = None
     exception: str | None = None
-    raw: dict | None = None          # безопасно сериализованный raw TL объект
+    raw: dict[str, Any] | None = None          # безопасно сериализованный raw TL объект
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "message": self.message, "alert": self.alert, "url": self.url,
             "cache_time": self.cache_time, "duration_ms": self.duration_ms,
@@ -170,7 +170,7 @@ class PressOutcome:
     message: object | None = None    # Telethon Message (или стаб) — до capture
     callback: CallbackResult | None = None
     duration_ms: int = 0
-    extra_messages: list = field(default_factory=list)
+    extra_messages: list[tuple[str, Any]] = field(default_factory=list)
     error: str | None = None
     action_id: str | None = None     # связь с timeline/callbacks
     delivered: bool = False
@@ -210,8 +210,8 @@ class StableAction:
     exhausted_reason: str | None = None
     exhausted_attempts: int = 0
 
-    def to_dict(self) -> dict:
-        data = {
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
             "action_id": self.action_id,
             "source_screen_id": self.source_screen_id,
             "row": self.row,
@@ -256,7 +256,7 @@ class ButtonInstance:
     style_icon_id: str | None = None
     requires_password: bool = False
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "db_id": self.db_id,
             "message_rowid": self.message_rowid,

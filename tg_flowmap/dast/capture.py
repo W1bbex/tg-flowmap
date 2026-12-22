@@ -38,13 +38,12 @@ _BUTTON_TYPE_MAP = {
 }
 
 
-def _iso(dt: Any) -> str | None:
+def _iso(dt: object) -> str | None:
     if dt is None:
         return None
     if isinstance(dt, datetime):
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.isoformat()
+        iso_dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+        return iso_dt.isoformat()
     return str(dt)
 
 
@@ -78,10 +77,10 @@ def build_entity_infos(text: str, entities: Iterable[Any] | None) -> list[Entity
     return out
 
 
-def extract_emojis(text: str) -> list[dict]:
+def extract_emojis(text: str) -> list[dict[str, Any]]:
     """Обычные (не premium) emoji с UTF-16 offset; последовательности
     (emoji + VS16 + ZWJ + ключевые капы) склеиваются в один символ."""
-    out: list[dict] = []
+    out: list[dict[str, Any]] = []
     if not text:
         return out
     prev_end = -1

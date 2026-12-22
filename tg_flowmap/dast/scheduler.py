@@ -159,7 +159,7 @@ async def _setup_bot_runner(
     cfg: Config,
     state: State,
     safety: SafetyFilter,
-    manual_answers: dict,
+    manual_answers: dict[str, Any],
     global_limiter: GlobalLimiter,
     flood_gate: FloodGate,
     semaphore: asyncio.Semaphore,
@@ -167,8 +167,8 @@ async def _setup_bot_runner(
     resume: bool,
     writers: list[TimelineWriter],
     crawlers: dict[str, BotCrawler],
-    handlers: list,
-) -> tuple[asyncio.Task | None, str | None]:
+    handlers: list[tuple[Callable[[Any], Awaitable[None]]]],
+) -> tuple[asyncio.Task[str] | None, str | None]:
     """Разрешает сущность бота, настраивает обработчики и запускает task обхода."""
     bot_dir = bot_output_dir(cfg, username)
     bot_dir.mkdir(parents=True, exist_ok=True)
@@ -269,7 +269,7 @@ async def _teardown_scan(
         await _close_scan_resources(client, handlers, writers, state)
 
 
-def _load_scan_manual_answers(cfg: Config) -> dict:
+def _load_scan_manual_answers(cfg: Config) -> dict[str, Any]:
     if not cfg.allow_manual_answers:
         return {}
     manual_answers = load_manual_answers(cfg.root / "manual_answers.json")
@@ -281,7 +281,7 @@ def _load_scan_manual_answers(cfg: Config) -> dict:
 async def _collect_task_statuses(
     state: State,
     scheduled_bots: list[str],
-    tasks: list[asyncio.Task],
+    tasks: list[asyncio.Task[str]],
 ) -> dict[str, str]:
     statuses: dict[str, str] = {}
     if not tasks:
@@ -313,9 +313,9 @@ async def run_scan(cfg: Config, bots: list[str], resume: bool = False) -> dict[s
     state: State | None = None
     writers: list[TimelineWriter] = []
     crawlers: dict[str, BotCrawler] = {}
-    tasks: list[asyncio.Task] = []
-    handlers: list = []
-    progress_task: asyncio.Task | None = None
+    tasks: list[asyncio.Task[str]] = []
+    handlers: list[tuple[Callable[[Any], Awaitable[None]]]] = []
+    progress_task: asyncio.Task[None] | None = None
 
     try:
         if not await ensure_authorized(client):
