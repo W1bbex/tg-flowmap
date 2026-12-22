@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import math
@@ -25,7 +26,7 @@ def _escape_js_json(data: Any) -> str:
     return dumped.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def build_map_payload(state: State, bot: str) -> tuple[list[dict], list[dict]]:
+def build_map_payload(state: State, bot: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Projects persisted bot screens, message counts, buttons, and edges into diagram DTO lists."""
     screens = state.screens_all(bot)
     msg_counts = state.screen_message_counts(bot)
@@ -33,7 +34,7 @@ def build_map_payload(state: State, bot: str) -> tuple[list[dict], list[dict]]:
     transitions = state.transitions_all(bot)
     edges = state.graph_edges_all(bot)
     actions = state.actions_all(bot)
-    btns_by_screen: dict[str, list[dict]] = defaultdict(list)
+    btns_by_screen: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for b in buttons:
         if b.get("screen_id"):
             btns_by_screen[b["screen_id"]].append(b)
@@ -106,7 +107,12 @@ def build_map_payload(state: State, bot: str) -> tuple[list[dict], list[dict]]:
     return nodes, graph_edges
 
 
-def _render_map_html(bot: str, nodes: list[dict], edges: list[dict], crawl_meta: dict | None = None) -> str:
+def _render_map_html(
+    bot: str,
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    crawl_meta: dict[str, Any] | None = None,
+) -> str:
     """Renders offline interactive HTML diagram using external dast_map.html template."""
     safe_bot = html.escape(bot)
     escaped_data = _escape_js_json({"nodes": nodes, "edges": edges, "bot": bot})
@@ -122,7 +128,12 @@ def _render_map_html(bot: str, nodes: list[dict], edges: list[dict], crawl_meta:
     return pattern.sub(lambda match: replacements[match.group(0)], template)
 
 
-def _render_map_svg(bot: str, nodes: list[dict], edges: list[dict], crawl_meta: dict | None = None) -> str:
+def _render_map_svg(
+    bot: str,
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    crawl_meta: dict[str, Any] | None = None,
+) -> str:
     """Generates a static SVG transition graph diagram."""
     node_map = {}
     cols = max(1, int(len(nodes) ** 0.5))
@@ -148,7 +159,7 @@ def _render_map_svg(bot: str, nodes: list[dict], edges: list[dict], crawl_meta: 
         svg_lines.append(f'<text x="20" y="54" fill="#ffb74d" font-size="12">{html.escape(notice)}</text>')
     svg_lines.append('<g id="edges">')
 
-    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for edge in edges:
         groups[(edge["source"], edge["target"])].append(edge)
     for (source, target), group in groups.items():
@@ -208,7 +219,24 @@ def _escape_mmd_text(raw: Any) -> str:
     )
 
 
-def _render_map_mmd(bot: str, nodes: list[dict], edges: list[dict], crawl_meta: dict | None = None) -> str:
+_SAFE_MMD_ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _safe_mmd_node_id(raw: object) -> str:
+    text = str(raw if raw is not None else "")
+    if _SAFE_MMD_ID_RE.fullmatch(text):
+        return text
+    slug = re.sub(r"[^A-Za-z0-9_]+", "_", text).strip("_") or "node"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+    return f"node_{slug}_{digest}"
+
+
+def _render_map_mmd(
+    bot: str,
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    crawl_meta: dict[str, Any] | None = None,
+) -> str:
     """Generates a Mermaid transition diagram."""
     safe_bot_comment = str(bot or "").replace("\r", " ").replace("\n", " ")
     lines = ["graph TD", f"  %% Bot interface map: {safe_bot_comment}"]
@@ -219,12 +247,13 @@ def _render_map_mmd(bot: str, nodes: list[dict], edges: list[dict], crawl_meta: 
         lines.append("  style _crawl_notice fill:#422006,stroke:#f59e0b,color:#fed7aa")
     for n in nodes:
         sid = n["id"]
+        node_id = _safe_mmd_node_id(sid)
         text_preview = _escape_mmd_text((n.get("text_norm") or "")[:25])
-        lines.append(f'  {sid}["{sid}<br/>{text_preview}"]')
+        lines.append(f'  {node_id}["{_escape_mmd_text(sid)}<br/>{text_preview}"]')
 
     for e in edges:
-        src = e["source"]
-        dst = e["target"]
+        src = _safe_mmd_node_id(e["source"])
+        dst = _safe_mmd_node_id(e["target"])
         label = _escape_mmd_text(e.get("label") or "").strip() or "go"
         arrow = f'-.->|"recovery: {label}"|' if e.get("result_type") == "recovery" else f'-->|"{label}"|'
         lines.append(f"  {src} {arrow} {dst}")

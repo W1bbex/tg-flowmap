@@ -254,6 +254,28 @@ def test_mermaid_syntax_recovery_edges():
     assert '-.->|"recovery: back"|' in mmd
 
 
+def test_mermaid_escapes_unsafe_node_ids_in_labels_and_edges():
+    """Ensures non-alphanumeric screen IDs are sanitized for node identifiers and escaped in labels."""
+    from tg_flowmap.dast.map_render import _safe_mmd_node_id
+
+    unsafe_a = 'scr"a[1]\nevil'
+    unsafe_b = "scr:b|2<tag>"
+    id_a = _safe_mmd_node_id(unsafe_a)
+    id_b = _safe_mmd_node_id(unsafe_b)
+    assert id_a != id_b
+    assert _safe_mmd_node_id("s_home_1") == "s_home_1"
+
+    mmd = _render_map_mmd(
+        "@test_bot",
+        [{"id": unsafe_a, "text_norm": "A"}, {"id": unsafe_b, "text_norm": "B"}],
+        [{"source": unsafe_a, "target": unsafe_b, "label": "next"}],
+    )
+    assert f'{id_a}["scr\'a(1) evil<br/>A"]' in mmd
+    assert f'{id_b}["scr:b/2(tag)<br/>B"]' in mmd
+    assert f'  {id_a} -->|\"next\"| {id_b}' in mmd
+    assert "\nevil" not in mmd
+
+
 def test_html_render_blocks_javascript_urls():
     """Ensures html_render replaces javascript: with safe fallback href."""
     ent = MessageEntityTextUrl(offset=0, length=4, url="javascript:alert(1)")
