@@ -149,7 +149,9 @@ def test_run_py_prefers_existing_demo_folder_and_waits_on_interrupt(tmp_path: Pa
         patch("run.handle_config_action", side_effect=KeyboardInterrupt),
         patch("run.wait_for_exit") as mock_wait,
     ):
-        main()
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 130
         mock_wait.assert_called_once()
 
 
@@ -472,11 +474,16 @@ def test_config_reset_can_remove_invalid_file_after_confirmation(tmp_path, monke
     cfg.write_bytes(b"\xff")
     monkeypatch.setattr(config_wizard, "get_config_path", lambda: cfg)
     monkeypatch.setattr(config_wizard, "is_interactive", lambda: False)
-    with patch("builtins.input", side_effect=["3", "no"]):
+    monkeypatch.setattr(
+        config_wizard,
+        "open_path_in_editor",
+        lambda _p: (_ for _ in ()).throw(AssertionError("must not open editor")),
+    )
+    with patch("builtins.input", side_effect=["4", "no"]):
         config_wizard.handle_config_action()
     assert cfg.exists()
 
-    with patch("builtins.input", side_effect=["3", "yes"]):
+    with patch("builtins.input", side_effect=["4", "yes"]):
         config_wizard.handle_config_action()
     assert not cfg.exists()
 

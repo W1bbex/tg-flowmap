@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from tg_flowmap.core.env import get_telegram_api_env
 from tg_flowmap.core.fs_utils import atomic_write_text
 from tg_flowmap.dast.config import SPEED_PROFILES
 from tg_flowmap.launcher import ui
@@ -39,8 +40,22 @@ def _parse_api_id(raw: Any) -> int | None:
     return None
 
 
+_PLACEHOLDER_MARKERS = ("PUT_YOUR", "YOUR_TELEGRAM_API_HASH")
+
+
+def _validate_api_hash(raw: Any) -> bool:
+    if not isinstance(raw, str):
+        return False
+    cleaned = raw.strip()
+    return len(cleaned) >= 10 and not any(m in cleaned for m in _PLACEHOLDER_MARKERS)
+
+
 def _diagnose_telethon_config(cfg_path: Path) -> tuple[bool, int | None, str | None]:
+    env_api_id, env_api_hash = get_telegram_api_env()
+    parsed_env_id = _parse_api_id(env_api_id)
     if not cfg_path.exists():
+        if parsed_env_id is not None and _validate_api_hash(env_api_hash):
+            return True, parsed_env_id, None
         return False, None, "файл не найден"
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -54,9 +69,13 @@ def _diagnose_telethon_config(cfg_path: Path) -> tuple[bool, int | None, str | N
         return False, None, "ожидался JSON-объект"
     api_id = _parse_api_id(data.get("api_id"))
     if api_id is None:
+        api_id = parsed_env_id
+    if api_id is None:
         return False, None, "некорректный api_id (нужно целое число > 0)"
-    api_hash = str(data.get("api_hash") or "").strip()
-    if len(api_hash) < 10 or api_hash == "YOUR_TELEGRAM_API_HASH":
+    raw_hash = data.get("api_hash")
+    if not _validate_api_hash(raw_hash):
+        if _validate_api_hash(env_api_hash):
+            return True, api_id, None
         return False, None, "не задан валидный api_hash"
     return True, api_id, None
 
@@ -339,19 +358,19 @@ def _prompt_config_action(can_reset: bool) -> str:
         return str(questionary.select("Действие:", choices=choices, style=CUSTOM_STYLE).ask() or "back")
 
     print("[1] Настроить ключи")
-    print("[2] Открыть в блокноте")
-    print("[4] Выбрать профиль скорости DAST")
+    print("[2] Выбрать профиль скорости DAST")
+    print("[3] Открыть в блокноте")
     if can_reset:
-        print("[3] Сбросить настройки")
+        print("[4] Сбросить настройки")
     print("[0] Назад")
     raw = input("Выбор [1]: ").strip()
     if raw in ("", "1"):
         return "wizard"
     if raw == "2":
-        return "open"
-    if raw == "4":
         return "speed"
-    if raw == "3" and can_reset:
+    if raw == "3":
+        return "open"
+    if raw == "4" and can_reset:
         return "reset"
     return "back"
 
@@ -377,7 +396,7 @@ def _reset_config_file(cfg_file: Path) -> None:
         print("✔ Настройки сброшены.")
 
 
-def handle_config_action() -> None:
+def handle_config_action() -> int:
     cfg_file = get_config_path()
     if HAS_RICH_UI:
         badge, _ = get_telethon_status_summary(cfg_file)
@@ -395,5 +414,7 @@ def handle_config_action() -> None:
             open_path_in_editor(cfg_file)
         except OSError:
             print(f"[!] Откройте вручную: {cfg_file.resolve()}")
+            return 1
     elif action == "reset":
         _reset_config_file(cfg_file)
+    return 0

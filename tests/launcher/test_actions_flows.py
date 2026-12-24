@@ -168,3 +168,48 @@ def test_prompt_emoji_token_plain_and_missing_target(tmp_path: Path) -> None:
         assert actions._prompt_emoji_token(2) == "123:abc"
 
     assert actions.execute_sast_scan(tmp_path / "no_such_dir") == 1
+
+
+def test_find_uncached_emoji_ids_filters_non_numeric() -> None:
+    with patch("tg_flowmap.sast.emoji.get_default_cache_dir", return_value=None):
+        assert actions._find_uncached_emoji_ids({"not-an-id", "123456", "٥٦٧"}) == ["123456"]
+
+
+def test_execute_sast_scan_does_not_hold_lock_during_parse(tmp_path: Path) -> None:
+    bot = tmp_path / "bot.py"
+    bot.write_text("# ok", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    locks_during_parse: list[Path] = []
+
+    def spy_parse(self, path):
+        locks_during_parse.extend(out.glob(".*.sast.lock"))
+
+    with (
+        patch.object(actions.AstParser, "parse_file", spy_parse),
+        patch.object(actions, "load_env_token", return_value=None),
+        patch.object(actions, "run_analysis", return_value=0),
+        patch.object(actions, "open_in_browser"),
+    ):
+        assert actions.execute_sast_scan(bot, out) == 0
+    assert locks_during_parse == []
+
+
+def test_diagnose_telethon_config_validates_types_placeholders_and_env(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    from tg_flowmap.launcher import config_wizard
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"api_id": 123, "api_hash": ["bad"]}), encoding="utf-8")
+    monkeypatch.delenv("TELEGRAM_API_ID", raising=False)
+    monkeypatch.delenv("TELEGRAM_API_HASH", raising=False)
+    assert config_wizard._diagnose_telethon_config(cfg)[0] is False
+
+    cfg.write_text(json.dumps({"api_id": 123, "api_hash": "PUT_YOUR_HASH_HERE"}), encoding="utf-8")
+    assert config_wizard._diagnose_telethon_config(cfg)[0] is False
+
+    monkeypatch.setenv("TELEGRAM_API_ID", "456")
+    monkeypatch.setenv("TELEGRAM_API_HASH", "0123456789abcdef")
+    ok, api_id, err = config_wizard._diagnose_telethon_config(tmp_path / "missing.json")
+    assert (ok, api_id, err) == (True, 456, None)

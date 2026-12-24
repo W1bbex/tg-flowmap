@@ -51,10 +51,13 @@ RESERVED_CLI_COMMANDS = {
 def _find_uncached_emoji_ids(emoji_ids: set[str]) -> list[str]:
     from tg_flowmap.sast.emoji import get_default_cache_dir, load_cached_emoji
 
+    numeric_ids = [eid for eid in emoji_ids if eid.isascii() and eid.isdigit()]
+    if not numeric_ids:
+        return []
     cache_dir = get_default_cache_dir()
     if cache_dir is None:
-        return list(emoji_ids)
-    return [eid for eid in emoji_ids if not load_cached_emoji(eid, cache_dir)]
+        return numeric_ids
+    return [eid for eid in numeric_ids if not load_cached_emoji(eid, cache_dir)]
 
 
 def _prompt_emoji_token(uncached_count: int) -> str | None:
@@ -88,6 +91,18 @@ def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
         _print_status_line(f"❌ {target_err}", rich_style="bold red", prefix="[ERROR] ")
         return 1
 
+    bot_token = load_env_token(target_path)
+    parser = AstParser()
+    if target_path.is_file():
+        parser.parse_file(target_path)
+    else:
+        parser.parse_dir(target_path)
+
+    if parser.custom_emoji_ids and not bot_token and sys.stdin.isatty():
+        uncached_emoji_ids = _find_uncached_emoji_ids(parser.custom_emoji_ids)
+        if uncached_emoji_ids:
+            bot_token = _prompt_emoji_token(len(uncached_emoji_ids))
+
     target_out_dir = output_dir or get_output_dir()
     with reserved_sast_output_stem(target_path, target_out_dir) as (bot_name, collision_renamed):
         if collision_renamed:
@@ -96,18 +111,6 @@ def execute_sast_scan(target_path: Path, output_dir: Path | None = None) -> int:
         output_html = target_out_dir / f"{bot_name}_map.html"
         output_md = target_out_dir / f"{bot_name}_report.md"
         output_json = target_out_dir / f"{bot_name}_data.json"
-
-        bot_token = load_env_token(target_path)
-        parser = AstParser()
-        if target_path.is_file():
-            parser.parse_file(target_path)
-        else:
-            parser.parse_dir(target_path)
-
-        if parser.custom_emoji_ids and not bot_token and sys.stdin.isatty():
-            uncached_emoji_ids = _find_uncached_emoji_ids(parser.custom_emoji_ids)
-            if uncached_emoji_ids:
-                bot_token = _prompt_emoji_token(len(uncached_emoji_ids))
 
         if HAS_RICH_UI:
             console.print(f"\n[bold cyan]🚀 Анализ своего бота:[/bold cyan] [underline]{target_path.resolve()}[/underline]")
@@ -205,7 +208,7 @@ def handle_dast_action() -> None:
         open_in_browser(out_dir / clean_bot / "map.html")
 
 
-def handle_compare_action() -> None:
+def handle_compare_action() -> int:
     if HAS_RICH_UI:
         console.print("\n[bold magenta]⚔️  Сравнение своего и чужого бота (AI Benchmark)[/bold magenta]")
         console.print("[dim]Сопоставляет воронки и готовит промпт для нейросети (ChatGPT / Claude)[/dim]\n")
@@ -221,29 +224,33 @@ def handle_compare_action() -> None:
             style=CUSTOM_STYLE,
         ).ask()
         if not bot_a:
-            return
+            return 0
         bot_b = questionary.text(
             "2️⃣  Чужой бот (путь к коду или @bot):",
             validate=lambda v: bool(v.strip()) or "Укажите второго бота",
             style=CUSTOM_STYLE,
         ).ask()
         if not bot_b:
-            return
+            return 0
     else:
         bot_a = input("Ваш бот (путь или @bot): ").strip()
         bot_b = input("Чужой бот (путь или @bot): ").strip()
         if not bot_a or not bot_b:
             print("Отмена.")
-            return
+            return 0
 
-    target_a = bot_a.strip().strip('"').strip("'")
-    target_b = bot_b.strip().strip('"').strip("'")
-    if not target_a or not target_b:
-        return
-    run_compare(target_a=target_a, target_b=target_b, output_dir=get_output_dir())
+    raw_a = bot_a.strip().strip('"').strip("'")
+    raw_b = bot_b.strip().strip('"').strip("'")
+    if not raw_a or not raw_b:
+        return 1
+    path_a = clean_input_path(raw_a)
+    path_b = clean_input_path(raw_b)
+    target_a = str(path_a) if path_a is not None else raw_a
+    target_b = str(path_b) if path_b is not None else raw_b
+    return run_compare(target_a=target_a, target_b=target_b, output_dir=get_output_dir())
 
 
-def handle_demo_action() -> None:
+def handle_demo_action() -> int:
     demo_file = get_demo_bot_path()
     if not demo_file.exists():
         err_msg = f"[ERROR] Демо-бот не найден: {demo_file}"
@@ -251,19 +258,21 @@ def handle_demo_action() -> None:
             console.print(f"[bold red]{err_msg}[/bold red]")
         else:
             print(err_msg)
-        return
+        return 1
 
     if HAS_RICH_UI:
-        console.print("\n[bold yellow]🎨 Демо-тур по готовому примеру (examples/sample_bot.py)[/bold yellow]")
+        console.print(f"\n[bold yellow]🎨 Демо-тур по готовому примеру ({demo_file.name})[/bold yellow]")
     else:
         print("\n🎨 Запуск демо-примера")
 
-    execute_sast_scan(demo_file)
+    exit_code = execute_sast_scan(demo_file)
 
-    if HAS_RICH_UI:
-        console.print("\n[bold green]💡 Демонстрационная карта построена![/bold green] [dim]Исходник: examples/sample_bot.py[/dim]")
-    else:
-        print("\n💡 Демонстрационная карта построена!")
+    if exit_code == 0:
+        if HAS_RICH_UI:
+            console.print(f"\n[bold green]💡 Демонстрационная карта построена![/bold green] [dim]Исходник: {demo_file}[/dim]")
+        else:
+            print("\n💡 Демонстрационная карта построена!")
+    return exit_code
 
 
 _MENU_KEY_MAP = {

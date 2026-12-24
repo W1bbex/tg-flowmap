@@ -22,7 +22,8 @@ def has_incomplete_export_marker(output_dir: Path) -> bool:
 
 @contextmanager
 def export_pair_lock(output_dir: Path, timeout: float = 5.0) -> Iterator[None]:
-    """Acquires an exclusive lockfile protecting paired report writes."""
+    """Acquires an exclusive lockfile (storing PID metadata) protecting paired report writes."""
+    output_dir.mkdir(parents=True, exist_ok=True)
     lock_path = output_dir / ".compare_export.lock"
     deadline = time.monotonic() + timeout
     while True:
@@ -38,7 +39,10 @@ def export_pair_lock(output_dir: Path, timeout: float = 5.0) -> Iterator[None]:
                 ) from exc
             time.sleep(min(0.01, remaining))
     try:
-        os.close(fd)
+        try:
+            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        finally:
+            os.close(fd)
         yield
     finally:
         lock_path.unlink(missing_ok=True)
@@ -77,17 +81,17 @@ def publish_export_pair(comparison: Path, comp_text: str, prompt: Path, prompt_t
                 if _read_export_file(path) == prior:
                     continue
                 if prior is None:
-                    path.unlink()
+                    path.unlink(missing_ok=True)
                 else:
                     atomic_write_bytes(path, prior)
             if not marked_before:
-                marker.unlink()
+                marker.unlink(missing_ok=True)
         except OSError as rollback_error:
             raise OSError(
                 f"Export rollback failed; do not use the pair marked by {marker}"
             ) from rollback_error
         raise
-    marker.unlink()
+    marker.unlink(missing_ok=True)
 
 
 def export_report_pair(

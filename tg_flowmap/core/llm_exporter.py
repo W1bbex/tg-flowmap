@@ -18,6 +18,8 @@ def _safe_markdown_fence(lines: list[str], min_len: int = 3) -> str:
 
 
 def _coerce_screens_list(raw_screens: Any) -> list[Any]:
+    if raw_screens is None or isinstance(raw_screens, (str, bytes)):
+        return []
     if isinstance(raw_screens, dict):
         out: list[Any] = []
         for key, item in raw_screens.items():
@@ -110,8 +112,10 @@ def generate_llm_benchmark_prompt(
     def _fmt(val: Any) -> str:
         return "не измерено" if val is None else str(val)
 
+    name_a = _sanitize_inline_text(str(bot_a_name)).replace("|", "\\|").replace("`", "'")
+    name_b = _sanitize_inline_text(str(bot_b_name)).replace("|", "\\|").replace("`", "'")
     lines = [
-        f"# 🤖 Telegram Bot UX Benchmark: {bot_a_name} vs {bot_b_name}",
+        f"# 🤖 Telegram Bot UX Benchmark: {name_a} vs {name_b}",
         "",
         "> Автоматически сгенерировано [tg-flowmap](https://github.com/w1bbex/tg-flowmap).",
         "> Скопируйте текст ниже и отправьте в Claude, ChatGPT или Gemini для глубокого продуктового аудита.",
@@ -121,7 +125,7 @@ def generate_llm_benchmark_prompt(
         "",
         "## 📋 Сводная таблица метрик интерфейса",
         "",
-        f"| Метрика | {bot_a_name} (Мой бот) | {bot_b_name} (Конкурент / Оппонент) |",
+        f"| Метрика | {name_a} (Мой бот) | {name_b} (Конкурент / Оппонент) |",
         "|---|---|---|",
         f"| **Всего экранов** | {_fmt(bot_a_metrics.get('screens_count', 0))} | {_fmt(bot_b_metrics.get('screens_count', 0))} |",
         f"| **Всего кнопок / действий** | {_fmt(bot_a_metrics.get('buttons_count', 0))} | {_fmt(bot_b_metrics.get('buttons_count', 0))} |",
@@ -132,25 +136,29 @@ def generate_llm_benchmark_prompt(
     ]
 
     if bot_a_screens:
-        lines.extend(_format_screens_section(bot_a_name, bot_a_screens))
+        lines.extend(_format_screens_section(name_a, bot_a_screens))
     if bot_b_screens:
-        lines.extend(_format_screens_section(bot_b_name, bot_b_screens))
+        lines.extend(_format_screens_section(name_b, bot_b_screens))
 
+    prompt_body = [
+        "Ты — ведущий UX/CPO архитектор Telegram-ботов и эксперт по продуктовой конверсии.",
+        f"Перед тобой реальный срез двух Telegram-ботов: Мой бот ({name_a}) и Бот конкурента ({name_b}).",
+        "",
+        "На основе представленной структуры и метрик проведи беспощадный, аргументированный аудит:",
+        f"1. **Анализ воронки и путей пользователя (Customer Journey Map)**: где мой бот ({name_a}) перегружен лишними кликами по сравнению с конкурентом?",
+        "2. **Тупики и точки оттока (Drop-off points)**: на каких шагах пользователь с наибольшей вероятностью бросит диалог с ботом?",
+        "3. **Психология кнопок и CTA**: какие формулировки или расположение кнопок у конкурента работают эффективнее?",
+        "4. **Топ-5 конкретных изменений в меню**: что конкретно переделать в архитектуре моего бота уже сегодня, чтобы превзойти оппонента по удобству и скорости целевого действия (покупка/заказ)?",
+    ]
+    prompt_fence = _safe_markdown_fence(prompt_body)
     lines.extend([
         "---",
         "",
         "## 🎯 Задача для ИИ (Промпт)",
         "",
-        "```markdown",
-        "Ты — ведущий UX/CPO архитектор Telegram-ботов и эксперт по продуктовой конверсии.",
-        f"Перед тобой реальный срез двух Telegram-ботов: Мой бот ({bot_a_name}) и Бот конкурента ({bot_b_name}).",
-        "",
-        "На основе представленной структуры и метрик проведи беспощадный, аргументированный аудит:",
-        f"1. **Анализ воронки и путей пользователя (Customer Journey Map)**: где мой бот ({bot_a_name}) перегружен лишними кликами по сравнению с конкурентом?",
-        "2. **Тупики и точки оттока (Drop-off points)**: на каких шагах пользователь с наибольшей вероятностью бросит диалог с ботом?",
-        "3. **Психология кнопок и CTA**: какие формулировки или расположение кнопок у конкурента работают эффективнее?",
-        "4. **Топ-5 конкретных изменений в меню**: что конкретно переделать в архитектуре моего бота уже сегодня, чтобы превзойти оппонента по удобству и скорости целевого действия (покупка/заказ)?",
-        "```",
+        f"{prompt_fence}markdown",
+        *prompt_body,
+        prompt_fence,
         "",
     ])
 

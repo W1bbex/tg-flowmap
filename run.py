@@ -27,15 +27,19 @@ def main() -> None:
         target_path = clean_input_path(first_arg)
 
         if len(sys.argv) == 2 and target_path is None and arg_lower in ("demo", "config"):
+            exit_code: int | None = 0
             try:
                 if arg_lower == "demo":
-                    handle_demo_action()
+                    exit_code = handle_demo_action()
                 else:
-                    handle_config_action()
+                    exit_code = handle_config_action()
             except (KeyboardInterrupt, EOFError):
                 print("\nПрервано пользователем.")
+                exit_code = 130
             finally:
                 wait_for_exit()
+            if isinstance(exit_code, int) and exit_code != 0:
+                sys.exit(exit_code)
             return
 
         if len(sys.argv) == 2 and target_path and not first_arg.startswith("-") and arg_lower not in RESERVED_CLI_COMMANDS:
@@ -58,6 +62,7 @@ def main() -> None:
         interactive_menu()
     except (KeyboardInterrupt, EOFError):
         print("\nПрервано пользователем.")
+        sys.exit(130)
     finally:
         wait_for_exit()
 

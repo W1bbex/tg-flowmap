@@ -49,6 +49,8 @@ def test_dast_exit_code_matches_scan_result_and_preserves_reports(dast_run, caps
 
 def test_dast_keyboard_interrupt_returns_130_and_preserves_reports(dast_run, capsys):
     config, scan, _, store, generate, _ = dast_run
+    db_file = config.parent / "explorer.db"
+    db_file.write_bytes(b"")
     scan.side_effect = KeyboardInterrupt
 
     assert cli.run_dast_scan("@test_bot", config_path=config) == 130
@@ -139,3 +141,37 @@ def test_cli_version_flags():
     res_short = subprocess.run([sys.executable, "-m", "tg_flowmap", "-v"], capture_output=True, text=True)
     assert res_short.returncode == 0
     assert f"tg-flowmap {__version__}" in res_short.stdout
+
+
+def test_dast_error_hides_traceback_and_interrupt_skips_empty_db(tmp_path, monkeypatch, capsys):
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text('{"api_id": 1, "api_hash": "0123456789abcdef"}', encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr("tg_flowmap.dast.scheduler.run_scan", boom)
+    code = cli.run_dast_scan("@demo_bot", config_path=cfg_file, output_dir=out_dir)
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "RuntimeError" in err and "Traceback" not in err
+
+    async def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("tg_flowmap.dast.scheduler.run_scan", interrupt)
+    code_int = cli.run_dast_scan("@demo_bot", config_path=cfg_file, output_dir=out_dir)
+    assert code_int == 130
+    assert not list(out_dir.rglob("*.db"))
+
+
+def test_run_py_interactive_keyboard_interrupt_exits_130(monkeypatch):
+    import run as runner
+
+    monkeypatch.setattr(sys, "argv", ["run.py"])
+    monkeypatch.setattr(runner, "interactive_menu", MagicMock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(runner, "wait_for_exit", MagicMock())
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 130

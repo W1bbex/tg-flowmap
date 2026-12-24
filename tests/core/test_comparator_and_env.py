@@ -128,6 +128,26 @@ def test_env_token_prefers_project_dotenv_over_cwd(tmp_path: Path, monkeypatch):
     assert load_env_token(proj) == "222:proj"
 
 
+def test_env_token_ignores_unrelated_cwd_and_package_dotenv(tmp_path: Path, monkeypatch):
+    import tg_flowmap.core.env as env_mod
+
+    proj = tmp_path / "proj"
+    cwd_dir = tmp_path / "cwd"
+    pkg_root = tmp_path / "site_packages"
+    (pkg_root / "tg_flowmap" / "core").mkdir(parents=True)
+    proj.mkdir()
+    cwd_dir.mkdir()
+    (cwd_dir / ".env").write_text("BOT_TOKEN=111:cwd_leak\n", encoding="utf-8")
+    (pkg_root / ".env").write_text("BOT_TOKEN=999:pkg_leak\n", encoding="utf-8")
+    monkeypatch.setattr(env_mod, "__file__", str(pkg_root / "tg_flowmap" / "core" / "env.py"))
+    monkeypatch.delenv("TG_FLOWMAP_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.chdir(cwd_dir)
+
+    assert load_env_token(proj) is None
+
+
 def test_comparator_handles_null_keyboards_and_rows() -> None:
     bot_map = {
         "nodes": {
@@ -273,7 +293,7 @@ def test_comparator_leader_returns_draw_on_non_numeric_metrics():
     assert "| Всего экранов в структуре | N/A | 5 | — |" in md
     assert "| Всего интерактивных действий | N/A | N/A | — |" in md
     assert "| Тупиковые кнопки (Dead-ends) | unknown | 2 | — (меньше = лучше) |" in md
-    assert "| Экраны без кнопки возврата | same | same | Ничья |" in md
+    assert "| Экраны без кнопки возврата | same | same | Ничья (меньше = лучше) |" in md
 
 
 def test_comparator_screen_and_action_counts_are_informational_without_winner():
@@ -285,7 +305,7 @@ def test_comparator_screen_and_action_counts_are_informational_without_winner():
     assert "| Всего экранов в структуре | 40 | 8 | — |" in md
     assert "| Всего интерактивных действий | 120 | 15 | — |" in md
     assert "| Тупиковые кнопки (Dead-ends) | 3 | 0 | LeanBot (меньше = лучше) |" in md
-    assert "| Экраны без кнопки возврата | 2 | 1 | LeanBot |" in md
+    assert "| Экраны без кнопки возврата | 2 | 1 | LeanBot (меньше = лучше) |" in md
 
 
 def test_llm_exporter_handles_none_buttons():
@@ -503,3 +523,30 @@ def test_extract_sast_screens_and_issue_type_of_shared_helpers():
     assert issue_type_of(bot_map.issues[0]) == "dead_end"
     assert issue_type_of({"issue_type": "missing_back"}) == "missing_back"
     assert issue_type_of({"issue_type": None}) == ""
+
+
+def test_comparator_escapes_names_rejects_bool_nan_and_labels_missing_back():
+    comp = BotComparator(
+        "Bot|A\n`x`",
+        {"metrics": {"dead_ends": True, "missing_back": 3}},
+        "BotB",
+        {"metrics": {"dead_ends": False, "missing_back": float("nan")}},
+    )
+    md = comp.build_comparison_markdown()
+    assert "Bot\\|A 'x'" in md
+    assert "| Тупиковые кнопки (Dead-ends) | True | False | — (меньше = лучше) |" in md
+    assert "| Экраны без кнопки возврата | 3 | nan | — (меньше = лучше) |" in md
+
+
+def test_llm_exporter_ignores_string_screens_and_export_lock_writes_pid(tmp_path: Path):
+    from tg_flowmap.core.llm_exporter import _coerce_screens_list
+
+    assert _coerce_screens_list("abc") == []
+    assert _coerce_screens_list(b"abc") == []
+
+    nested_out = tmp_path / "nested" / "out"
+    seen_pid = ""
+    with export_publisher.export_pair_lock(nested_out):
+        seen_pid = (nested_out / ".compare_export.lock").read_text(encoding="ascii").strip()
+    assert seen_pid.isascii() and seen_pid.isdigit()
+    assert not (nested_out / ".compare_export.lock").exists()

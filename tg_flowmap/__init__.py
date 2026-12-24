@@ -12,9 +12,10 @@ def _resolve_version() -> str:
     if pyproject.is_file():
         try:
             text = pyproject.read_text(encoding="utf-8")
-            m = re.search(r'(?m)^version\s*=\s*["\']([^"\']+)["\']', text)
-            if m:
-                return m.group(1).strip()
+            if re.search(r'(?m)^name\s*=\s*["\']tg-flowmap["\']', text):
+                m = re.search(r'(?m)^version\s*=\s*["\']([^"\']+)["\']', text)
+                if m:
+                    return m.group(1).strip()
         except OSError:
             pass
     try:

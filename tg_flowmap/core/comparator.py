@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -151,15 +152,25 @@ class BotComparator:
         def _fmt_metric(val: Any) -> str:
             return "не измерено" if val is None else str(val)
 
+        def _clean_md_name(val: str) -> str:
+            return str(val).replace("\r", " ").replace("\n", " ").replace("|", "\\|").replace("`", "'").strip()
+
+        name_a = _clean_md_name(self.bot_a_name)
+        name_b = _clean_md_name(self.bot_b_name)
+
         def _leader(val_a: Any, val_b: Any) -> str:
             if val_a is None or val_b is None:
                 return "— (не измерено)"
+            if isinstance(val_a, bool) or isinstance(val_b, bool):
+                return "—"
             try:
                 v_a = float(val_a)
                 v_b = float(val_b)
+                if not (math.isfinite(v_a) and math.isfinite(v_b)):
+                    return "—"
                 if v_a == v_b:
                     return "Ничья"
-                return self.bot_a_name if v_a < v_b else self.bot_b_name
+                return name_a if v_a < v_b else name_b
             except (ValueError, TypeError):
                 return "Ничья" if val_a == val_b else "—"
 
@@ -171,20 +182,20 @@ class BotComparator:
         lines = [
             "# ⚔️ Telegram Bot Benchmark & Comparison",
             "",
-            f"**Объект A (Исходный бот):** `{self.bot_a_name}`  ",
-            f"**Объект B (Конкурент / Оппонент):** `{self.bot_b_name}`  ",
+            f"**Объект A (Исходный бот):** `{name_a}`  ",
+            f"**Объект B (Конкурент / Оппонент):** `{name_b}`  ",
             "",
             *(source_warnings + [""] if source_warnings else []),
             "---",
             "",
             "## 📊 Сравнительная матрица",
             "",
-            f"| Метрика интерфейса | {self.bot_a_name} | {self.bot_b_name} | Лидер |",
+            f"| Метрика интерфейса | {name_a} | {name_b} | Лидер |",
             "|---|---|---|---|",
             f"| Всего экранов в структуре | {_fmt_metric(s_a)} | {_fmt_metric(s_b)} | — |",
             f"| Всего интерактивных действий | {_fmt_metric(b_a)} | {_fmt_metric(b_b)} | — |",
             f"| Тупиковые кнопки (Dead-ends) | {_fmt_metric(d_a)} | {_fmt_metric(d_b)} | {_leader(d_a, d_b)} (меньше = лучше) |",
-            f"| Экраны без кнопки возврата | {_fmt_metric(m_a)} | {_fmt_metric(m_b)} | {_leader(m_a, m_b)} |",
+            f"| Экраны без кнопки возврата | {_fmt_metric(m_a)} | {_fmt_metric(m_b)} | {_leader(m_a, m_b)} (меньше = лучше) |",
             "",
             "---",
             "",

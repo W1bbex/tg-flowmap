@@ -4,7 +4,6 @@ import argparse
 import importlib.util
 import os
 import sys
-import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -248,10 +247,13 @@ def run_dast_scan(
             print(f"[ERROR] Обход завершился со статусом: {bot_status}", file=sys.stderr)
     except KeyboardInterrupt:
         scan_exit_code = 130
-        print("\n[INFO] Обход прерван пользователем. Прогресс сохранён в БД.")
+        if cfg.db_path.is_file():
+            print("\n[INFO] Обход прерван пользователем. Прогресс сохранён в БД.")
+        else:
+            print("\n[INFO] Обход прерван пользователем до создания БД.")
+            return scan_exit_code
     except Exception as e:
-        print(f"[ERROR] Ошибка выполнения обхода: {e}", file=sys.stderr)
-        traceback.print_exc(file=sys.stderr)
+        print(f"[ERROR] Ошибка выполнения обхода ({type(e).__name__}): {e}", file=sys.stderr)
         return 1
 
     state = State(cfg.db_path)

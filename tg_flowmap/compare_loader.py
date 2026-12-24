@@ -167,7 +167,11 @@ def _validate_dast_bot_owner(
 def _build_dast_screen_entry(node: dict[str, Any]) -> dict[str, Any]:
     fallback_id = node.get("id") or node.get("screen_id")
     preview_src = node.get("text_normalized") or node.get("text")
-    default_title = preview_src.splitlines()[0][:40] if preview_src else fallback_id
+    default_title = (
+        preview_src.splitlines()[0][:40]
+        if isinstance(preview_src, str) and preview_src
+        else fallback_id
+    )
     return {
         "screen_id": fallback_id,
         "title": node.get("title") or default_title,

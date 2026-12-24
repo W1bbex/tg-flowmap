@@ -97,7 +97,7 @@ def _try_claim_stem_lock(out_dir: Path, stem: str, resolved_target: str, owner: 
     keep_lock = False
     try:
         try:
-            owner_bytes = (owner or uuid4().hex).encode("ascii")
+            owner_bytes = f"{owner or uuid4().hex}:{os.getpid()}".encode("ascii")
             if os.write(fd, owner_bytes) != len(owner_bytes):
                 raise OSError("Incomplete SAST lock write")
         finally:
@@ -153,7 +153,7 @@ def resolve_sast_output_stem(
 
 @contextmanager
 def reserved_sast_output_stem(target_path: Path, out_dir: Path) -> Iterator[tuple[str, bool]]:
-    """Reserves an output stem via lock file and releases the lock on exit."""
+    """Reserves an output stem via lock file (storing owner token and PID) and releases it on exit."""
     owner = uuid4().hex
     stem, collision_renamed = resolve_sast_output_stem(target_path, out_dir, reserve=True, _owner=owner)
     lock_file = out_dir / f".{stem}.sast.lock"
@@ -161,7 +161,8 @@ def reserved_sast_output_stem(target_path: Path, out_dir: Path) -> Iterator[tupl
         yield stem, collision_renamed
     finally:
         try:
-            if lock_file.read_text(encoding="ascii", errors="replace") == owner:
+            content = lock_file.read_text(encoding="ascii", errors="replace")
+            if content == owner or content.split(":", 1)[0] == owner:
                 lock_file.unlink(missing_ok=True)
         except OSError:
             pass
