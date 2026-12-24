@@ -36,6 +36,14 @@ EvalFn = Callable[[ast.AST, dict[str, Any], dict[str, Any], int, int], Any]
 UNRESOLVED = object()
 
 
+class _Placeholder(str):
+    """Внутренний строковый маркер невычисленного имени/выражения (отличается от литерала '$...')."""
+
+
+def make_placeholder(text: str) -> str:
+    return _Placeholder(text)
+
+
 class StaticRecord:
     """Представление вычисленного keyword-конструктора (например, Enum/dataclass)."""
 
@@ -68,7 +76,7 @@ class StaticEnumMember:
 
 def is_unresolved(val: Any) -> bool:
     """True, если значение не удалось вычислить статически."""
-    return val is None or val is UNRESOLVED or (isinstance(val, str) and val.startswith("$"))
+    return val is UNRESOLVED or isinstance(val, _Placeholder)
 
 
 def is_number(val: Any) -> bool:
@@ -88,11 +96,11 @@ def safe_to_str(val: Any, conv: str = "str") -> str | None:
 
 def normalize_static_dict_key(key_val: Any) -> Any:
     if is_unresolved(key_val):
-        return None
+        return UNRESOLVED
     if isinstance(key_val, int) and not isinstance(key_val, bool) and safe_to_str(key_val) is None:
-        return None
+        return UNRESOLVED
     try:
         hash(key_val)
     except TypeError:
-        return None
+        return UNRESOLVED
     return key_val

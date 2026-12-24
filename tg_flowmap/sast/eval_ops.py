@@ -10,6 +10,7 @@ from typing import Any
 
 from tg_flowmap.sast.eval_types import (
     MAX_EVAL_STRING_LENGTH,
+    UNRESOLVED,
     EvalFn,
     is_number,
     is_unresolved,
@@ -27,6 +28,7 @@ _ZERO_GUARDED_NUMERIC_OPS: dict[type, Callable[[Any, Any], Any]] = {
     ast.Mod: operator.mod,
 }
 _CONVERSION_MAP: dict[int, str] = {115: "str", 114: "repr", 97: "ascii"}
+MAX_EVAL_INT_BITS = 16_384
 
 
 def eval_constant(
@@ -49,42 +51,53 @@ def eval_unary_op(
     eval_fn: EvalFn,
 ) -> Any:
     val = eval_fn(node.operand, local_vars, global_vars, depth + 1, max_depth)
+    if is_unresolved(val):
+        return UNRESOLVED
     if isinstance(node.op, ast.Not):
-        return None if is_unresolved(val) else (not val)
+        return not val
     if isinstance(node.op, ast.USub) and is_number(val):
         return -val
     if isinstance(node.op, ast.UAdd) and is_number(val):
         return +val
     if isinstance(node.op, ast.Invert) and type(val) is int:
         return ~val
-    return val
+    return UNRESOLVED
 
 
-def _eval_str_mult(text: str, count: int) -> str | None:
+def _eval_str_mult(text: str, count: int) -> Any:
     if count <= 0:
         return ""
     if text and len(text) * count > MAX_EVAL_STRING_LENGTH:
-        return None
+        return UNRESOLVED
     return text * count
 
 
 def _eval_numeric_bin_op(op: ast.operator, left: Any, right: Any) -> Any:
     if not (is_number(left) and is_number(right)):
-        return None
+        return UNRESOLVED
     op_type = type(op)
     direct_fn = _BINARY_NUMERIC_OPS.get(op_type)
     if direct_fn is not None:
+        if (
+            op_type is ast.Mult
+            and type(left) is int
+            and type(right) is int
+            and left != 0
+            and right != 0
+            and left.bit_length() + right.bit_length() > MAX_EVAL_INT_BITS
+        ):
+            return UNRESOLVED
         try:
             return direct_fn(left, right)
         except (OverflowError, ValueError):
-            return None
+            return UNRESOLVED
     guarded_fn = _ZERO_GUARDED_NUMERIC_OPS.get(op_type)
     if guarded_fn is not None and right != 0:
         try:
             return guarded_fn(left, right)
         except (OverflowError, ZeroDivisionError, ValueError):
-            return None
-    return None
+            return UNRESOLVED
+    return UNRESOLVED
 
 
 def eval_bin_op(
@@ -104,7 +117,7 @@ def eval_bin_op(
             return _eval_str_mult(right, left)
     elif isinstance(node.op, ast.Add) and isinstance(left, str) and isinstance(right, str):
         if len(left) + len(right) > MAX_EVAL_STRING_LENGTH:
-            return None
+            return UNRESOLVED
         return left + right
     return _eval_numeric_bin_op(node.op, left, right)
 
@@ -191,7 +204,7 @@ def eval_joined_str(
         else:
             piece = "*"
         if piece is None or total_len + len(piece) > MAX_EVAL_STRING_LENGTH:
-            return None
+            return UNRESOLVED
         parts.append(piece)
         total_len += len(piece)
     return "".join(parts)
@@ -210,9 +223,9 @@ def eval_if_exp(
     orelse_val = eval_fn(node.orelse, local_vars, global_vars, depth + 1, max_depth)
     if not is_unresolved(test_val):
         return body_val if bool(test_val) else orelse_val
-    if body_val == orelse_val and body_val is not None:
+    if body_val == orelse_val and not is_unresolved(body_val):
         return body_val
-    return None
+    return UNRESOLVED
 
 
 def eval_compare(
@@ -225,11 +238,11 @@ def eval_compare(
 ) -> Any:
     left = eval_fn(node.left, local_vars, global_vars, depth + 1, max_depth)
     if len(node.ops) != 1 or len(node.comparators) != 1:
-        return None
+        return UNRESOLVED
     op = node.ops[0]
     right = eval_fn(node.comparators[0], local_vars, global_vars, depth + 1, max_depth)
     if is_unresolved(left) or is_unresolved(right):
-        return None
+        return UNRESOLVED
     if isinstance(op, ast.Eq):
         return left == right
     if isinstance(op, ast.NotEq):
@@ -238,8 +251,8 @@ def eval_compare(
         try:
             return (left in right) if isinstance(op, ast.In) else (left not in right)
         except TypeError:
-            return None
-    return None
+            return UNRESOLVED
+    return UNRESOLVED
 
 
 def eval_bool_op(
@@ -251,13 +264,13 @@ def eval_bool_op(
     eval_fn: EvalFn,
 ) -> Any:
     if not isinstance(node.op, (ast.Or, ast.And)):
-        return None
+        return UNRESOLVED
     stop_on_truthy = isinstance(node.op, ast.Or)
     last_v = None
     for val_node in node.values:
         val = eval_fn(val_node, local_vars, global_vars, depth + 1, max_depth)
         if is_unresolved(val):
-            return None
+            return UNRESOLVED
         if bool(val) is stop_on_truthy:
             return val
         last_v = val

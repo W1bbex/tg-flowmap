@@ -295,3 +295,47 @@ def item_kb(dynamic_cb):
     assert buttons[0].callback_data != "fallback"
     assert "$" in buttons[0].callback_data
 
+
+def test_extract_module_constants_bounds_chained_int_multiplication():
+    from tg_flowmap.sast.evaluator import extract_module_constants
+
+    lines = [f"x0 = {10**200}"]
+    for i in range(1, 11):
+        lines.append(f"x{i} = x{i - 1} * x{i - 1}")
+    tree = ast.parse("\n".join(lines))
+    constants = extract_module_constants(tree)
+    assert constants["x10"] is None
+
+
+def test_evaluator_distinguishes_dollar_and_none_literals_from_unresolved():
+    from tg_flowmap.sast.evaluator import extract_module_constants
+
+    consts = {"PRICE": "$100", "EMPTY": None}
+    assert evaluate_ast_node(ast.parse('f"Cost: {PRICE}"', mode="eval").body, {}, consts) == "Cost: $100"
+    assert evaluate_ast_node(ast.parse('EMPTY == None', mode="eval").body, {}, consts) is True
+    assert evaluate_ast_node(ast.parse('EMPTY or "default"', mode="eval").body, {}, consts) == "default"
+    assert evaluate_ast_node(ast.parse('PRICE or "free"', mode="eval").body, {}, consts) == "$100"
+    assert evaluate_ast_node(ast.parse('not EMPTY', mode="eval").body, {}, consts) is True
+    assert evaluate_ast_node(ast.parse('not PRICE', mode="eval").body, {}, consts) is False
+    assert evaluate_ast_node(ast.parse('len(PRICE)', mode="eval").body, {}, consts) == 4
+    assert evaluate_ast_node(ast.parse('{PRICE: 1}', mode="eval").body, {}, consts) == {"$100": 1}
+    assert evaluate_ast_node(ast.parse('{None: 1}', mode="eval").body, {}, consts) == {None: 1}
+
+    enum_tree = ast.parse("from enum import Enum\nclass Cur(Enum):\n    USD = '$' + 'USD'\n")
+    extracted = extract_module_constants(enum_tree)
+    assert extracted["Cur"].fields["USD"].value == "$USD"
+
+
+def test_evaluator_unresolved_comprehensions_and_strict_ops():
+    assert evaluate_ast_node(ast.parse("[x for x in UNKNOWN]", mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse("{x for x in UNKNOWN}", mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse("{x: x for x in UNKNOWN}", mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('int("10", 16)', mode="eval").body, {}, {}) == 16
+    assert evaluate_ast_node(ast.parse("int(UNKNOWN)", mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse("float(UNKNOWN)", mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('-"abc"', mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse("~True", mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse('{"a": 1, **UNKNOWN}', mode="eval").body, {}, {}) is None
+    assert evaluate_ast_node(ast.parse("d.get('k', default='x')", mode="eval").body, {"d": {}}, {}) is None
+    assert evaluate_ast_node(ast.parse('len(b"abc")', mode="eval").body, {}, {}) == 3
+

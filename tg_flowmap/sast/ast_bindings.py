@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import ast
 from copy import deepcopy
-from typing import Any
+from typing import Any, cast
 
 from tg_flowmap.sast.evaluator import ast_to_value
 
 BindingsMap = dict[str, list[ast.AST]]
 MAX_BINDING_VARIANTS = 4
 MAX_BINDING_AST_NODES = 600
+MAX_BINDING_AST_DEPTH = 40
 MAX_STATIC_LOOP_ITERS = 64
+
+
+class _InvalidatedBinding(list[ast.AST]):
+    """Маркер переполненной или неизвестной привязки (не пустой незаполненный слот)."""
+
+
+INVALIDATED_BINDING: list[ast.AST] = _InvalidatedBinding()
+
+
+def _is_invalidated(exprs: list[ast.AST] | None) -> bool:
+    return exprs is INVALIDATED_BINDING
 
 
 def first_exprs(bindings: BindingsMap) -> dict[str, Any]:
@@ -23,15 +35,20 @@ def first_exprs(bindings: BindingsMap) -> dict[str, Any]:
     return out
 
 
-def ast_within_limit(node: ast.AST, limit: int = MAX_BINDING_AST_NODES) -> bool:
-    stack: list[ast.AST] = [node]
+def ast_within_limit(
+    node: ast.AST,
+    limit: int = MAX_BINDING_AST_NODES,
+    max_depth: int = MAX_BINDING_AST_DEPTH,
+) -> bool:
+    stack: list[tuple[ast.AST, int]] = [(node, 0)]
     count = 0
     while stack:
-        cur = stack.pop()
+        cur, depth = stack.pop()
         count += 1
-        if count > limit:
+        if count > limit or depth > max_depth:
             return False
-        stack.extend(ast.iter_child_nodes(cur))
+        next_depth = depth + 1
+        stack.extend((child, next_depth) for child in ast.iter_child_nodes(cur))
     return True
 
 
@@ -40,16 +57,22 @@ def ast_struct_key(node: ast.AST) -> str:
 
 
 def clone_bindings(bindings: BindingsMap) -> BindingsMap:
-    return {k: list(v) for k, v in bindings.items()}
+    return {k: (INVALIDATED_BINDING if _is_invalidated(v) else list(v)) for k, v in bindings.items()}
 
 
 def merge_bindings(target: BindingsMap, branch: BindingsMap) -> None:
     for name, exprs in branch.items():
+        if _is_invalidated(exprs) or not exprs:
+            target[name] = INVALIDATED_BINDING
+            continue
+        existing_bucket = target.get(name)
+        if _is_invalidated(existing_bucket):
+            continue
         bucket = target.setdefault(name, [])
         existing_keys = {ast_struct_key(b) for b in bucket}
         for expr in exprs:
             if not ast_within_limit(expr) or len(bucket) >= MAX_BINDING_VARIANTS:
-                bucket.clear()
+                target[name] = INVALIDATED_BINDING
                 break
             key = ast_struct_key(expr)
             if key not in existing_keys:
@@ -60,16 +83,23 @@ def merge_bindings(target: BindingsMap, branch: BindingsMap) -> None:
 class FreezeBindings(ast.NodeTransformer):
     """Фиксирует текущие значения переменных в выражении до их переприсваивания."""
 
-    def __init__(self, bindings: BindingsMap):
+    def __init__(self, bindings: BindingsMap, budget: int = MAX_BINDING_AST_NODES):
         self.bindings = bindings
+        self._budget = budget
+        self.overflowed = False
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
         if not isinstance(node.ctx, ast.Load) or node.id not in self.bindings:
             return node
         choices = self.bindings[node.id]
-        if len(choices) == 1 and ast_within_limit(choices[0]):
-            return deepcopy(choices[0])
-        return ast.Constant(None)
+        if len(choices) == 1 and not _is_invalidated(choices) and ast_within_limit(choices[0], limit=self._budget):
+            cloned = deepcopy(choices[0])
+            self._budget -= sum(1 for _ in ast.walk(cloned))
+            if self._budget < 0:
+                self.overflowed = True
+                return node
+            return cloned
+        return node
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
         return node
@@ -90,8 +120,11 @@ class FreezeBindings(ast.NodeTransformer):
 def freeze_expr(expr: ast.AST, bindings: BindingsMap) -> ast.AST | None:
     if not ast_within_limit(expr):
         return None
-    candidate = FreezeBindings(bindings).visit(deepcopy(expr))
-    return candidate if ast_within_limit(candidate) else None
+    freezer = FreezeBindings(bindings)
+    candidate = freezer.visit(deepcopy(expr))
+    if freezer.overflowed or not ast_within_limit(candidate):
+        return None
+    return cast(ast.AST, candidate)
 
 
 def append_binding_expr(
@@ -101,31 +134,50 @@ def append_binding_expr(
     rhs: ast.expr | None,
 ) -> None:
     prev_exprs = scope_bindings[name] if name in scope_bindings else module_bindings.get(name)
-    if not prev_exprs or len(prev_exprs) > MAX_BINDING_VARIANTS or rhs is None:
-        scope_bindings[name] = []
+    if (
+        not prev_exprs
+        or _is_invalidated(prev_exprs)
+        or len(prev_exprs) > MAX_BINDING_VARIANTS
+        or rhs is None
+        or not ast_within_limit(rhs)
+    ):
+        scope_bindings[name] = INVALIDATED_BINDING
         return
     combined: list[ast.AST] = []
     for prev in prev_exprs:
         if not isinstance(prev, ast.expr) or not ast_within_limit(prev):
-            scope_bindings[name] = []
+            scope_bindings[name] = INVALIDATED_BINDING
             return
         node_sum = ast.BinOp(left=deepcopy(prev), op=ast.Add(), right=deepcopy(rhs))
         if not ast_within_limit(node_sum):
-            scope_bindings[name] = []
+            scope_bindings[name] = INVALIDATED_BINDING
             return
         combined.append(node_sum)
     scope_bindings[name] = combined
 
 
 def _append_binding_variant(bindings: BindingsMap, name: str, frozen: ast.AST) -> None:
+    existing = bindings.get(name)
+    if _is_invalidated(existing):
+        return
     bucket = bindings.setdefault(name, [])
     key = ast_struct_key(frozen)
     if any(ast_struct_key(b) == key for b in bucket):
         return
     if len(bucket) >= MAX_BINDING_VARIANTS:
-        bucket.clear()
+        bindings[name] = INVALIDATED_BINDING
     else:
         bucket.append(frozen)
+
+
+def _invalidate_target_names(target: ast.AST, bindings: BindingsMap) -> None:
+    if isinstance(target, ast.Name):
+        bindings[target.id] = INVALIDATED_BINDING
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            _invalidate_target_names(elt, bindings)
+    elif isinstance(target, ast.Starred):
+        _invalidate_target_names(target.value, bindings)
 
 
 def record_assign(stmt: ast.Assign | ast.AnnAssign, bindings: BindingsMap, *, append: bool) -> None:
@@ -135,9 +187,10 @@ def record_assign(stmt: ast.Assign | ast.AnnAssign, bindings: BindingsMap, *, ap
     frozen = freeze_expr(stmt.value, bindings)
     for tgt in targets:
         if not isinstance(tgt, ast.Name):
+            _invalidate_target_names(tgt, bindings)
             continue
         if frozen is None:
-            bindings[tgt.id] = []
+            bindings[tgt.id] = INVALIDATED_BINDING
         elif append:
             _append_binding_variant(bindings, tgt.id, frozen)
         else:
@@ -163,7 +216,7 @@ def iter_branch_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
         return [stmt.body] if stmt.body else []
     if isinstance(stmt, ast.Try) or type(stmt).__name__ == "TryStar":
         return _try_branch_blocks(stmt)
-    if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+    if isinstance(stmt, ast.Match):
         return [case.body for case in stmt.cases if case.body]
     return []
 
@@ -199,7 +252,7 @@ def iter_direct_expr_calls(stmt: ast.stmt) -> list[ast.Call]:
     def _visit(node: ast.AST, *, is_root: bool = False) -> None:
         if not is_root and isinstance(node, skip_types):
             return
-        if not is_root and hasattr(ast, "MatchCase") and isinstance(node, ast.MatchCase):
+        if not is_root and isinstance(node, ast.match_case):
             return
         if isinstance(node, ast.Call):
             calls.append(node)
@@ -315,7 +368,12 @@ def resolve_static_iterable(
     if isinstance(iter_expr, (ast.List, ast.Tuple, ast.Set)):
         return list(iter_expr.elts)
     if isinstance(iter_expr, ast.Dict):
-        return [k for k in iter_expr.keys if k is not None]
+        keys: list[ast.expr] = []
+        for k in iter_expr.keys:
+            if k is None:
+                return None
+            keys.append(k)
+        return keys
     if isinstance(iter_expr, ast.Name):
         seen = set(visited or ())
         if iter_expr.id in seen:

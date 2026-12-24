@@ -23,6 +23,7 @@ from tg_flowmap.sast.eval_types import (
     StaticEnumMember,
     StaticRecord,
     is_unresolved,
+    make_placeholder,
     normalize_static_dict_key,
 )
 
@@ -51,7 +52,7 @@ def _resolve_scoped_binding(
     eval_fn: EvalFn,
 ) -> Any:
     if isinstance(val, list) and val and all(isinstance(item, ast.AST) for item in val):
-        resolved: Any = f"${name_id}"
+        resolved: Any = make_placeholder(f"${name_id}")
         target_scope = local_vars if in_local else global_vars
         for idx, ast_node in enumerate(val):
             step_scope = dict(target_scope)
@@ -102,7 +103,7 @@ def _eval_name(
             max_depth=max_depth,
             eval_fn=eval_fn,
         )
-    return f"${node.id}"
+    return make_placeholder(f"${node.id}")
 
 
 def _eval_attribute(
@@ -115,16 +116,16 @@ def _eval_attribute(
 ) -> Any:
     parent_val = eval_fn(node.value, local_vars, global_vars, depth + 1, max_depth)
     if isinstance(parent_val, StaticRecord):
-        return parent_val.fields.get(node.attr)
+        return parent_val.fields.get(node.attr, UNRESOLVED)
     if isinstance(parent_val, StaticEnumMember):
         if node.attr == "value":
             return parent_val.value
         if node.attr == "name":
             return parent_val.name
-        return None
-    if parent_val and isinstance(parent_val, str) and parent_val.startswith("$"):
-        return f"{parent_val}.{node.attr}"
-    return f"${node.attr}"
+        return UNRESOLVED
+    if isinstance(parent_val, str) and is_unresolved(parent_val):
+        return make_placeholder(f"{parent_val}.{node.attr}")
+    return make_placeholder(f"${node.attr}")
 
 
 def _eval_dict(
@@ -139,11 +140,12 @@ def _eval_dict(
     for k, v in zip(node.keys, node.values, strict=True):
         if k is None:
             unpacked = eval_fn(v, local_vars, global_vars, depth + 1, max_depth)
-            if isinstance(unpacked, dict):
-                out.update(unpacked)
+            if not isinstance(unpacked, dict):
+                return UNRESOLVED
+            out.update(unpacked)
         else:
             key_val = normalize_static_dict_key(eval_fn(k, local_vars, global_vars, depth + 1, max_depth))
-            if key_val is not None:
+            if key_val is not UNRESOLVED:
                 out[key_val] = eval_fn(v, local_vars, global_vars, depth + 1, max_depth)
     return out
 
@@ -181,10 +183,12 @@ def _eval_set(
     result: set[Any] = set()
     for elt in node.elts:
         val = eval_fn(elt, local_vars, global_vars, depth + 1, max_depth)
+        if val is UNRESOLVED:
+            return UNRESOLVED
         try:
             result.add(val)
         except TypeError:
-            pass
+            return UNRESOLVED
     return result
 
 
@@ -197,24 +201,23 @@ def _eval_subscript(
     eval_fn: EvalFn,
 ) -> Any:
     val = eval_fn(node.value, local_vars, global_vars, depth + 1, max_depth)
-    slice_node: ast.AST = node.slice
-    if hasattr(ast, "Index") and isinstance(slice_node, ast.Index):
-        slice_node = getattr(slice_node, "value", slice_node)
-    key = eval_fn(slice_node, local_vars, global_vars, depth + 1, max_depth)
+    key = eval_fn(node.slice, local_vars, global_vars, depth + 1, max_depth)
 
     if isinstance(val, dict):
+        if key is UNRESOLVED:
+            return UNRESOLVED
         try:
-            return val[key] if key in val else None
+            return val[key] if key in val else UNRESOLVED
         except TypeError:
-            return None
-    if isinstance(val, (list, tuple)) and isinstance(key, int):
+            return UNRESOLVED
+    if isinstance(val, (list, tuple)) and type(key) is int:
         try:
             return val[key]
         except IndexError:
-            return None
-    if isinstance(val, str) and val.startswith("$"):
-        return f"{val}[{key}]"
-    return None
+            return UNRESOLVED
+    if isinstance(val, str) and is_unresolved(val):
+        return make_placeholder(f"{val}[{key}]")
+    return UNRESOLVED
 
 
 NODE_EVALUATORS: dict[type, Callable[..., Any]] = {
@@ -239,6 +242,35 @@ NODE_EVALUATORS: dict[type, Callable[..., Any]] = {
 }
 
 
+def _strip_unresolved(val: Any) -> Any:
+    if val is UNRESOLVED:
+        return None
+    if isinstance(val, list):
+        return [_strip_unresolved(x) for x in val]
+    if isinstance(val, tuple):
+        return tuple(_strip_unresolved(x) for x in val)
+    if isinstance(val, dict):
+        return {_strip_unresolved(k): _strip_unresolved(v) for k, v in val.items()}
+    if isinstance(val, set):
+        return {_strip_unresolved(x) for x in val}
+    return val
+
+
+def _eval_ast_node(
+    node: ast.AST,
+    local_vars: dict[str, Any],
+    global_vars: dict[str, Any],
+    depth: int,
+    max_depth: int,
+) -> Any:
+    if depth > max_depth or node is None:
+        return UNRESOLVED
+    evaluator = NODE_EVALUATORS.get(type(node))
+    if evaluator is not None:
+        return evaluator(node, local_vars, global_vars, depth, max_depth, _eval_ast_node)
+    return UNRESOLVED
+
+
 def evaluate_ast_node(
     node: ast.AST,
     local_vars: dict[str, Any] | None = None,
@@ -253,11 +285,8 @@ def evaluate_ast_node(
         local_vars = {}
     if global_vars is None:
         global_vars = {}
-
-    evaluator = NODE_EVALUATORS.get(type(node))
-    if evaluator is not None:
-        return evaluator(node, local_vars, global_vars, depth, max_depth, evaluate_ast_node)
-    return None
+    raw = _eval_ast_node(node, local_vars, global_vars, depth, max_depth)
+    return _strip_unresolved(raw)
 
 
 def ast_to_value(
@@ -303,8 +332,7 @@ def _extract_enum_member_value(
     is_alias_or_member = isinstance(raw_val, StaticEnumMember)
     member_val = raw_val.value if is_alias_or_member else raw_val
     is_static = isinstance(stmt.value, ast.Constant) or is_alias_or_member or (
-        isinstance(member_val, (str, int, float, bool))
-        and not (isinstance(member_val, str) and member_val.startswith("$"))
+        isinstance(member_val, (str, int, float, bool)) and not is_unresolved(member_val)
     )
     return is_static, member_val
 
