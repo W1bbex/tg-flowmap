@@ -220,6 +220,14 @@ def _format_summary_section(
     return lines
 
 
+def _md_code_span(val: Any) -> str:
+    text = str(val if val is not None else "").replace("\r", " ").replace("\n", " ")
+    max_run = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+    fence = "`" * (max_run + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
 def _format_screen_header(
     screen: dict[str, Any],
     text: str,
@@ -234,13 +242,13 @@ def _format_screen_header(
         path_str = "/start" if screen["depth_min"] == 0 else "маршрут не найден"
     stale_note = " *(устаревший маршрут: stale)*" if (route and route.get("status") == "stale") else ""
     lines = [
-        f"## Экран `{sid}` (depth {screen['depth_min']})",
+        f"## Экран {_md_code_span(sid)} (depth {screen['depth_min']})",
         "",
         f"**Полный путь:** {path_str}{stale_note}",
     ]
     prices = find_prices(text, price_re)
     if prices:
-        is_product = any(w in text.lower() for w in PRICE_WORDS_HINT)
+        is_product = any(re.search(rf"\b{re.escape(w)}\b", text.lower()) for w in PRICE_WORDS_HINT)
         lines.append(f"**Цена:** {', '.join(prices[:10])}" + ("  _(похоже на карточку товара)_" if is_product else ""))
     if screen["requires_input"]:
         lines.append("**requires_input:** бот запросил ввод текста")
@@ -267,22 +275,23 @@ def _format_screen_buttons(buttons: list[dict[str, Any]]) -> list[str]:
         "|---|---|---|---|---|---|---|",
     ]
     for b in sorted(buttons, key=lambda x: (x["row"], x["col"])):
-        safe_reason = str(b["blocked_reason"]).replace("|", "\\|").replace("\n", " ") if b["blocked_reason"] else ""
+        safe_reason = str(b["blocked_reason"]).replace("|", "\\|").replace("\r", " ").replace("\n", " ") if b["blocked_reason"] else ""
         status = "OK" if not b["blocked_reason"] else f"BLOCKED: {safe_reason}"
-        hexv = (b["callback_hex"] or "")[:24]
-        safe_label = str(b["label"] or "").replace("|", "\\|").replace("\n", " ")
+        hexv = (b["callback_hex"] or "")[:24].replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+        safe_label = str(b["label"] or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+        safe_type = str(b["button_type"] or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+        safe_style = (format_button_style(b) or "—").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
         lines.append(
-            f"| {b['row']} | {b['col']} | {safe_label} | {b['button_type']} "
-            f"| `{hexv}` | {format_button_style(b) or '—'} | {status} |"
+            f"| {b['row']} | {b['col']} | {safe_label} | {safe_type} "
+            f"| {_md_code_span(hexv)} | {safe_style} | {status} |"
         )
     return lines
 
 
 def _format_version_diff(rows: list[dict[str, Any]]) -> list[str]:
-    diff_body = (
-        "- " + (rows[-2]["raw_text"] or "").replace("\n", "\n- ")
-        + "\n+ " + (rows[-1]["raw_text"] or "").replace("\n", "\n+ ")
-    )
+    prev_text = (rows[-2]["raw_text"] or "").replace("\r\n", "\n").replace("\r", "\n")[:4000]
+    curr_text = (rows[-1]["raw_text"] or "").replace("\r\n", "\n").replace("\r", "\n")[:4000]
+    diff_body = "- " + prev_text.replace("\n", "\n- ") + "\n+ " + curr_text.replace("\n", "\n+ ")
     return [
         "",
         f"**Версии сообщения** ({len(rows)}): " + ", ".join(f"v{r['version']} ({r['event_type']})" for r in rows),
@@ -317,19 +326,25 @@ def _format_screen_transitions(transitions: list[dict[str, Any]]) -> list[str]:
     return [
         "",
         "**Переходы:** " + "; ".join(
-            f"`{t['action']}` → {t['to_screen'] or '(без экрана)'} ({t['action_type']}/{t['result_type']})"
+            f"{_md_code_span(t['action'])} → {t['to_screen'] or '(без экрана)'} ({t['action_type']}/{t['result_type']})"
             for t in transitions
         ),
     ]
 
 
 def _format_screen_media(medias: list[dict[str, Any]]) -> list[str]:
+    from urllib.parse import quote
+
     if not medias:
         return []
-    media_items = [
-        f"[{m['kind']}](media/{Path(m['file_path']).name})" if m["file_path"] else f"[{m['kind']}](не скачано)"
-        for m in medias
-    ]
+    media_items = []
+    for m in medias:
+        safe_kind = str(m["kind"] or "").replace("]", "\\]").replace("\r", " ").replace("\n", " ")
+        if m["file_path"]:
+            encoded = quote(Path(m["file_path"]).name, safe="")
+            media_items.append(f"[{safe_kind}](media/{encoded})")
+        else:
+            media_items.append(f"[{safe_kind}](не скачано)")
     return ["", "**Медиа:** " + "; ".join(media_items)]
 
 

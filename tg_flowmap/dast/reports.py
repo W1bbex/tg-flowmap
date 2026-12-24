@@ -206,6 +206,19 @@ def build_callbacks_json(state: State, bot: str) -> list[dict[str, Any]]:
     return out
 
 
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _clean_log_field(val: Any) -> str:
+    return str(val if val is not None else "").replace("\r", " ").replace("\n", "\\n").replace("\t", " ")
+
+
 def build_report_md(cfg: Config, state: State, bot: str) -> str:
     screens = state.screens_all(bot)
     transitions = state.transitions_all(bot)
@@ -213,8 +226,17 @@ def build_report_md(cfg: Config, state: State, bot: str) -> str:
     buttons = state.buttons_all(bot)
     texts = state.screen_texts_map(bot)
     metrics = state.metrics_all(bot)
-    actions_total = int(state.progress_get(bot, "actions", str(metrics.get("telegram_actions", 0))) or 0)
-    starts_total = metrics.get("start_count", int(state.progress_get(bot, "start_count", "0") or 0))
+    raw_tg_actions = metrics.get("telegram_actions")
+    actions_total = _safe_int(
+        state.progress_get(bot, "actions", str(_safe_int(raw_tg_actions, 0))),
+        _safe_int(raw_tg_actions, 0),
+    )
+    raw_starts = metrics.get("start_count")
+    starts_total = (
+        _safe_int(raw_starts, 0)
+        if raw_starts is not None
+        else _safe_int(state.progress_get(bot, "start_count", "0"), 0)
+    )
     premium_by_screen = state.screen_premium_emojis(bot)
     versions_by_screen = state.screen_message_versions_map(bot)
     media_by_screen = state.screen_media_rows_map(bot)
@@ -314,10 +336,10 @@ def generate_reports(cfg: Config, state: State, bot: str) -> dict[str, Path]:
     errs = state.errors_list(bot, limit=10000)
     err_lines = [
         "\t".join([
-            str(e["ts"]),
-            str(e["kind"]),
-            (e["message"] or "").replace("\r", " ").replace("\n", "\\n").replace("\t", " "),
-            (e["context"] or "").replace("\r", " ").replace("\n", "\\n").replace("\t", " "),
+            _clean_log_field(e["ts"]),
+            _clean_log_field(e["kind"]),
+            _clean_log_field(e["message"]),
+            _clean_log_field(e["context"]),
         ])
         for e in reversed(errs)
     ]

@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
 import uuid
 from pathlib import Path
+from typing import Any
+
+
+def escape_js_json(data: Any) -> str:
+    """Safely serializes JSON for inline HTML `<script>` embedding."""
+    dumped = json.dumps(data, ensure_ascii=False)
+    dumped = dumped.encode("utf-8", errors="replace").decode("utf-8")
+    return (
+        dumped.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 
 def safe_bot_slug(bot: str) -> str:

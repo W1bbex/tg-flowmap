@@ -24,7 +24,8 @@
       const header = document.createElement("div");
       header.className = "tg-card-header";
       const srcName = node.source_file ? node.source_file.split(/[/\\\\]/).pop() : "";
-      const lineStr = node.line_number ? `:${node.line_number}` : "";
+      const hasLine = node.line_number !== null && node.line_number !== undefined && node.line_number !== "";
+      const lineStr = hasLine ? `:${escapeHtml(node.line_number)}` : "";
 
       let icon = "💬";
       let badgeHtml = "";
@@ -48,8 +49,9 @@
         badgeHtml = `<span class="badge-type badge-type-message">💬 Экран</span>`;
       }
 
-      if (node.aliases && node.aliases.length > 0) {
+      if (Array.isArray(node.aliases) && node.aliases.length > 0) {
         for (const alias of node.aliases) {
+          if (typeof alias !== "string") continue;
           if (alias.startsWith("/") || alias.startsWith("cmd:/")) {
             const rawClean = alias.startsWith("cmd:/") ? alias.slice(4) : alias;
             const cleanCmd = escapeHtml(rawClean);
@@ -59,7 +61,9 @@
       }
 
       const cleanTitle = (node.title || "").replace(/^cb:/, "").replace(/^cmd:[/]*/, "/");
-      const displayTitle = nodeType === "command" ? (nodeId.startsWith("cmd:/") ? nodeId.slice(4) : "/" + nodeId.slice(4)) : cleanTitle;
+      const displayTitle = nodeType === "command"
+        ? (nodeId.startsWith("cmd:/") ? nodeId.slice(4) : (nodeId.startsWith("cmd:") ? "/" + nodeId.slice(4) : cleanTitle))
+        : cleanTitle;
       const safeTitle = escapeHtml(displayTitle);
       const safeSrcName = escapeHtml(srcName);
 
@@ -93,7 +97,7 @@
       } else if (nodeType === "command") {
         const body = document.createElement("div");
         body.className = "tg-card-body";
-        const rawCmd = nodeId.startsWith("cmd:/") ? nodeId.slice(5) : nodeId.slice(4);
+        const rawCmd = nodeId.startsWith("cmd:/") ? nodeId.slice(5) : (nodeId.startsWith("cmd:") ? nodeId.slice(4) : (node.title || nodeId).replace(/^[/]+/, ""));
         const cmdName = escapeHtml(rawCmd);
         body.innerHTML = `
           <div class="command-box">
@@ -216,6 +220,7 @@
       const onMouseUp = () => {
         window.removeEventListener("mousemove", onMouseMove);
         window.removeEventListener("mouseup", onMouseUp);
+        window.removeEventListener("blur", onMouseUp);
       };
 
       handle.addEventListener("mousedown", (e) => {
@@ -234,6 +239,7 @@
 
         window.addEventListener("mousemove", onMouseMove);
         window.addEventListener("mouseup", onMouseUp);
+        window.addEventListener("blur", onMouseUp);
       });
     }
 

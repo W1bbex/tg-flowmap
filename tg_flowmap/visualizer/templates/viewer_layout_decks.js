@@ -53,8 +53,13 @@
     function collectUnvisitedHandlers(remaining) {
       const commandReachable = new Set(visitedNodes);
       const commandQueue = Object.entries(rawData.nodes)
-        .filter(([id, node]) => id.startsWith("cmd:") || node.trigger_type === "command" ||
-          (node.command_aliases || node.aliases || []).some(alias => alias.startsWith("/")))
+        .filter(([id, node]) => {
+          const aliasList = (Array.isArray(node.command_aliases) && node.command_aliases.length > 0)
+            ? node.command_aliases
+            : (Array.isArray(node.aliases) ? node.aliases : []);
+          return id.startsWith("cmd:") || node.trigger_type === "command" ||
+            aliasList.some(alias => typeof alias === "string" && alias.startsWith("/"));
+        })
         .map(([id]) => id);
       const edgeTargets = new Map();
       for (const edge of rawData.edges) {
@@ -84,9 +89,9 @@
       z.style.height = `${box.h}px`;
       z.innerHTML = `
         <div class="canvas-zone-header">
-          <span class="zone-icon">${icon}</span>
-          <span>${title} (${box.count})</span>
-          <span class="zone-sub">${subtitle}</span>
+          <span class="zone-icon">${escapeHtml(icon)}</span>
+          <span>${escapeHtml(title)} (${escapeHtml(box.count)})</span>
+          <span class="zone-sub">${escapeHtml(subtitle)}</span>
         </div>
       `;
       nodesContainer.appendChild(z);

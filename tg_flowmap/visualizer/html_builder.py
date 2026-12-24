@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import html
-import json
 import re
 from pathlib import Path
 
-from tg_flowmap.core.fs_utils import atomic_write_text
+from tg_flowmap.core.fs_utils import atomic_write_text, escape_js_json
 from tg_flowmap.core.models import BotMap
 
 _SCRIPT_TEMPLATES = (
@@ -30,21 +29,17 @@ class HtmlVisualizer:
         css_file = self.templates_dir / "viewer.css"
         script_files = [self.templates_dir / name for name in _SCRIPT_TEMPLATES]
 
-        missing = [path.name for path in script_files if not path.is_file()]
+        missing = [
+            path.name for path in (html_template_file, css_file, *script_files) if not path.is_file()
+        ]
         if missing:
-            raise FileNotFoundError(f"Required visualizer JS templates missing: {', '.join(missing)}")
+            raise FileNotFoundError(f"Required visualizer templates missing: {', '.join(missing)}")
 
         html_template = html_template_file.read_text(encoding="utf-8")
         css_content = css_file.read_text(encoding="utf-8")
         js_content = "\n".join(path.read_text(encoding="utf-8") for path in script_files)
 
-        # Escape HTML-sensitive chars to prevent premature </script> / comment breakout in HTML5 parsers
-        data_json = (
-            json.dumps(self.bot_map.to_dict(), ensure_ascii=False)
-            .replace("<", "\\u003c")
-            .replace(">", "\\u003e")
-            .replace("&", "\\u0026")
-        )
+        data_json = escape_js_json(self.bot_map.to_dict())
 
         coverage = [
             issue for issue in self.bot_map.issues

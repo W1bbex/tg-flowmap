@@ -4,26 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import html
-import json
 import math
 import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from tg_flowmap.core.fs_utils import atomic_write_text
+from tg_flowmap.core.fs_utils import atomic_write_text, escape_js_json
 
 from .crawl_metadata import build_crawl_metadata
 from .report_formatters import crawl_coverage_notice
 from .state import State
 
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "dast_map.html"
-
-
-def _escape_js_json(data: Any) -> str:
-    """Safely serializes JSON for inline HTML `<script>` embedding."""
-    dumped = json.dumps(data, ensure_ascii=False)
-    return dumped.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
 def build_map_payload(state: State, bot: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -56,7 +49,7 @@ def build_map_payload(state: State, bot: str) -> tuple[list[dict[str, Any]], lis
             "label": f"{sid}\n{preview_text}",
             "text_norm": raw_norm,
             "fingerprint": s.get("fingerprint", ""),
-            "depth_min": s.get("depth_min", 0),
+            "depth_min": 0 if s.get("depth_min") is None else s.get("depth_min"),
             "requires_input": is_input,
             "type": node_type,
             "messages_count": msg_counts.get(sid, 0),
@@ -115,7 +108,7 @@ def _render_map_html(
 ) -> str:
     """Renders offline interactive HTML diagram using external dast_map.html template."""
     safe_bot = html.escape(bot)
-    escaped_data = _escape_js_json({"nodes": nodes, "edges": edges, "bot": bot})
+    escaped_data = escape_js_json({"nodes": nodes, "edges": edges, "bot": bot})
     template = _TEMPLATE_PATH.read_text(encoding="utf-8")
     notice = crawl_coverage_notice(crawl_meta)
     replacements = {
@@ -204,31 +197,65 @@ def _render_map_svg(
     return "\n".join(svg_lines)
 
 
+_MMD_ESCAPE_MAP = {
+    "\\": "\\\\",
+    '"': "'",
+    "\r": "",
+    "\n": " ",
+    "\u2028": " ",
+    "\u2029": " ",
+    "%%": "% %",
+    ";": "&#59;",
+    "#": "&#35;",
+    "`": "'",
+    "{": "(",
+    "}": ")",
+    "|": "/",
+    "[": "(",
+    "]": ")",
+    "<": "(",
+    ">": ")",
+}
+_MMD_ESCAPE_RE = re.compile(
+    "|".join(re.escape(k) for k in sorted(_MMD_ESCAPE_MAP, key=len, reverse=True))
+)
+
+
 def _escape_mmd_text(raw: Any) -> str:
-    return (
-        str(raw or "")
-        .replace("\\", "\\\\")
-        .replace('"', "'")
-        .replace("\r", "")
-        .replace("\n", " ")
-        .replace("|", "/")
-        .replace("[", "(")
-        .replace("]", ")")
-        .replace("<", "(")
-        .replace(">", ")")
-    )
+    if raw is None:
+        return ""
+    return _MMD_ESCAPE_RE.sub(lambda m: _MMD_ESCAPE_MAP[m.group(0)], str(raw))
 
 
 _SAFE_MMD_ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
+_MMD_RESERVED_IDS = frozenset({
+    "end", "subgraph", "graph", "flowchart", "class", "classdef",
+    "style", "click", "direction", "default", "linkstyle", "_crawl_notice",
+})
 
 
 def _safe_mmd_node_id(raw: object) -> str:
     text = str(raw if raw is not None else "")
-    if _SAFE_MMD_ID_RE.fullmatch(text):
+    if (
+        _SAFE_MMD_ID_RE.fullmatch(text)
+        and text.lower() not in _MMD_RESERVED_IDS
+        and not text.startswith("node_")
+    ):
         return text
     slug = re.sub(r"[^A-Za-z0-9_]+", "_", text).strip("_") or "node"
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
     return f"node_{slug}_{digest}"
+
+
+def _sanitize_mmd_comment(raw: Any) -> str:
+    return (
+        str(raw if raw is not None else "")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\u2028", " ")
+        .replace("\u2029", " ")
+        .replace("%%", "% %")
+    )
 
 
 def _render_map_mmd(
@@ -238,10 +265,10 @@ def _render_map_mmd(
     crawl_meta: dict[str, Any] | None = None,
 ) -> str:
     """Generates a Mermaid transition diagram."""
-    safe_bot_comment = str(bot or "").replace("\r", " ").replace("\n", " ")
+    safe_bot_comment = _sanitize_mmd_comment(bot)
     lines = ["graph TD", f"  %% Bot interface map: {safe_bot_comment}"]
     if notice := crawl_coverage_notice(crawl_meta):
-        safe_notice = notice.replace("\r", " ").replace("\n", " ")
+        safe_notice = _sanitize_mmd_comment(notice)
         lines.append(f"  %% {safe_notice}")
         lines.append(f'  _crawl_notice["{_escape_mmd_text(notice)}"]')
         lines.append("  style _crawl_notice fill:#422006,stroke:#f59e0b,color:#fed7aa")
@@ -254,7 +281,8 @@ def _render_map_mmd(
     for e in edges:
         src = _safe_mmd_node_id(e["source"])
         dst = _safe_mmd_node_id(e["target"])
-        label = _escape_mmd_text(e.get("label") or "").strip() or "go"
+        raw_lbl = e.get("label")
+        label = _escape_mmd_text("" if raw_lbl is None else raw_lbl).strip() or "go"
         arrow = f'-.->|"recovery: {label}"|' if e.get("result_type") == "recovery" else f'-->|"{label}"|'
         lines.append(f"  {src} {arrow} {dst}")
 

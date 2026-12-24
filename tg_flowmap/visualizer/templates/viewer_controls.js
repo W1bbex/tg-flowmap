@@ -17,7 +17,10 @@
     // Search Input
     document.getElementById("search-input").addEventListener("input", (e) => {
       const q = e.target.value.toLowerCase().trim();
-      if (!q) return;
+      if (!q) {
+        document.querySelectorAll(".tg-card.highlighted").forEach(c => c.classList.remove("highlighted"));
+        return;
+      }
 
       let partialId = null;
       for (const [id, node] of Object.entries(rawData.nodes)) {
@@ -41,7 +44,11 @@
           partialId = id;
         }
       }
-      if (partialId !== null) focusOnCard(partialId, 700);
+      if (partialId !== null) {
+        focusOnCard(partialId, 700);
+      } else {
+        document.querySelectorAll(".tg-card.highlighted").forEach(c => c.classList.remove("highlighted"));
+      }
     });
 
     // Type Filters Engine
@@ -125,7 +132,7 @@
           const pos = nodePositions.get(nodeId);
           if (pos) {
             minX = Math.min(minX, pos.x);
-            minY = Math.min(minY, pos.y);
+            minY = Math.min(minY, pos.y - 36);
             maxX = Math.max(maxX, pos.x + CARD_W);
             maxY = Math.max(maxY, pos.y + CARD_H);
           }
@@ -179,7 +186,7 @@
         const cardEl = nodeElements.get(id);
         const cardH = (cardEl && cardEl.offsetHeight) || CARD_H;
         minX = Math.min(minX, pos.x);
-        minY = Math.min(minY, pos.y);
+        minY = Math.min(minY, pos.y - 36);
         maxX = Math.max(maxX, pos.x + CARD_W);
         maxY = Math.max(maxY, pos.y + cardH);
       }

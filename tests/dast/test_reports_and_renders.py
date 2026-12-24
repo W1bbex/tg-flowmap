@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
+import pytest
 from conftest import FakeMessage, FakeNavigator, inline_markup, make_crawler
 from telethon.tl.types import MessageEntityTextUrl
 
@@ -525,48 +527,81 @@ def test_map_html_xss_escaping_for_injected_labels(cfg, state, tmp_path):
     assert "<svg/onload=alert(2)>" not in html_content
 
     node_bin = shutil.which("node")
-    if node_bin is not None:
-        harness = Path(__file__).resolve().parents[1] / "visualizer" / "viewer_harness.cjs"
-        harness_cfg = tmp_path / "dast_xss_cfg.json"
-        harness_cfg.write_text(
-            json.dumps({"dast": True, "probe": 'return { inspectorHtml: document.getElementById("inspector").innerHTML };'}),
-            encoding="utf-8",
-        )
-        proc = subprocess.run(
-            [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
-            capture_output=True,
-            encoding="utf-8",
-            timeout=30,
-        )
-        assert proc.returncode == 0, proc.stderr
-        inspector_html = json.loads(proc.stdout)["inspectorHtml"]
-        assert "&lt;img src=x onerror=alert(1)&gt;" in inspector_html
-        assert "&lt;svg/onload=alert(2)&gt;" in inspector_html
-        assert "<img src=x" not in inspector_html
-        assert "<svg/onload" not in inspector_html
+    if node_bin is None:
+        if os.environ.get("REQUIRE_NODE") == "1":
+            raise AssertionError("Node.js is required when REQUIRE_NODE=1")
+        pytest.skip("Node.js is required for DAST XSS render probe")
+    harness = Path(__file__).resolve().parents[1] / "visualizer" / "viewer_harness.cjs"
+    harness_cfg = tmp_path / "dast_xss_cfg.json"
+    harness_cfg.write_text(
+        json.dumps({"dast": True, "probe": 'return { inspectorHtml: document.getElementById("inspector").innerHTML };'}),
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    inspector_html = json.loads(proc.stdout)["inspectorHtml"]
+    assert "&lt;img src=x onerror=alert(1)&gt;" in inspector_html
+    assert "&lt;svg/onload=alert(2)&gt;" in inspector_html
+    assert "<img src=x" not in inspector_html
+    assert "<svg/onload" not in inspector_html
 
 
 def test_map_render_handles_null_confidence(tmp_path: Path):
     state = State(tmp_path / "test.db")
-    bot = "@testbot"
-    state.register_bot(bot)
-    state.upsert_screen(bot, "s_1", "fp_1", 0, "Home", False)
-    state.upsert_screen(bot, "s_2", "fp_2", 1, "Catalog", False)
-    state.upsert_graph_edge(
-        bot,
-        {
-            "source_screen_id": "s_1",
-            "action_id": "act_null",
-            "destination_screen_id": "s_2",
-            "confidence": None,
-            "is_stable": None,
-            "observations_count": None,
-        },
+    try:
+        bot = "@testbot"
+        state.register_bot(bot)
+        state.upsert_screen(bot, "s_1", "fp_1", 0, "Home", False)
+        state.upsert_screen(bot, "s_2", "fp_2", 1, "Catalog", False)
+        state.upsert_graph_edge(
+            bot,
+            {
+                "source_screen_id": "s_1",
+                "action_id": "act_null",
+                "destination_screen_id": "s_2",
+                "confidence": None,
+                "is_stable": None,
+                "observations_count": None,
+            },
+        )
+        nodes, edges = build_map_payload(state, bot)
+        assert len(nodes) == 2
+        assert edges[0]["confidence"] == 1.0
+        assert edges[0]["is_stable"] is True
+        maps = generate_maps(state, bot, tmp_path / "out")
+        html_content = maps["html"].read_text(encoding="utf-8")
+        assert "s_1" in html_content
+    finally:
+        state.close()
+
+
+def test_mermaid_escapes_reserved_ids_and_control_tokens():
+    mmd = _render_map_mmd(
+        "@bot %%{init:evil}%%",
+        [
+            {"id": "end", "text_norm": "Menu #1; `x` {y} %% z"},
+            {"id": "node_end_deadbeef", "text_norm": "Collision"},
+        ],
+        [{"source": "end", "target": "node_end_deadbeef", "label": 0, "result_type": "edit"}],
     )
-    maps = generate_maps(state, bot, tmp_path / "out")
-    html_content = maps["html"].read_text(encoding="utf-8")
-    assert "s_1" in html_content
-    state.close()
+    assert '  end["' not in mmd
+    assert "&#35;" in mmd and "&#59;" in mmd
+    assert '-->|"0"|' in mmd
+    assert "%%{init" not in mmd
+
+
+def test_html_render_guards_control_chars_and_negative_offsets():
+    from types import SimpleNamespace
+
+    assert _safe_href("java\x00script:alert(1)") == "#"
+    assert _safe_href("https://example.com/\x0afoo") == "https://example.com/foo"
+    out = render_html("Hello", [SimpleNamespace(offset=-2, length=4), SimpleNamespace(offset=None, length=2)])
+    assert out == "Hello"
 
 
 def test_callbacks_json_links_each_press_transition_by_action_id(tmp_path: Path):
@@ -736,47 +771,50 @@ def test_dast_map_separates_parallel_edges_between_same_nodes(state, tmp_path):
     assert "edgeGroups" in html_text
 
     node_bin = shutil.which("node")
-    if node_bin is not None:
-        harness = Path(__file__).resolve().parents[1] / "visualizer" / "viewer_harness.cjs"
-        harness_cfg = tmp_path / "parallel_edges_cfg.json"
-        harness_cfg.write_text(
-            json.dumps(
-                {
-                    "dast": True,
-                    "probe": """
-                    const paths = document.getElementById("edges-group").children;
-                    const inspector = document.getElementById("inspector");
-                    paths[0].dispatchEvent("click");
-                    const firstInspector = inspector.innerHTML;
-                    paths[1].dispatchEvent("click");
-                    const secondInspector = inspector.innerHTML;
-                    return {
-                      count: paths.length,
-                      d0: paths[0].getAttribute("d"),
-                      d1: paths[1].getAttribute("d"),
-                      a0: paths[0].dataset.actionId,
-                      a1: paths[1].dataset.actionId,
-                      firstInspector,
-                      secondInspector,
-                    };
-                    """,
-                }
-            ),
-            encoding="utf-8",
-        )
-        proc = subprocess.run(
-            [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
-            capture_output=True,
-            encoding="utf-8",
-            timeout=30,
-        )
-        assert proc.returncode == 0, proc.stderr
-        data = json.loads(proc.stdout)
-        assert data["count"] == 2
-        assert data["d0"] != data["d1"]
-        assert {data["a0"], data["a1"]} == {"act_first", "act_second"}
-        assert "act_first" in data["firstInspector"]
-        assert "act_second" in data["secondInspector"]
+    if node_bin is None:
+        if os.environ.get("REQUIRE_NODE") == "1":
+            raise AssertionError("Node.js is required when REQUIRE_NODE=1")
+        pytest.skip("Node.js is required for DAST parallel edges probe")
+    harness = Path(__file__).resolve().parents[1] / "visualizer" / "viewer_harness.cjs"
+    harness_cfg = tmp_path / "parallel_edges_cfg.json"
+    harness_cfg.write_text(
+        json.dumps(
+            {
+                "dast": True,
+                "probe": """
+                const paths = document.getElementById("edges-group").children;
+                const inspector = document.getElementById("inspector");
+                paths[0].dispatchEvent("click");
+                const firstInspector = inspector.innerHTML;
+                paths[1].dispatchEvent("click");
+                const secondInspector = inspector.innerHTML;
+                return {
+                  count: paths.length,
+                  d0: paths[0].getAttribute("d"),
+                  d1: paths[1].getAttribute("d"),
+                  a0: paths[0].dataset.actionId,
+                  a1: paths[1].dataset.actionId,
+                  firstInspector,
+                  secondInspector,
+                };
+                """,
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node_bin, str(harness), str(maps["html"]), str(harness_cfg)],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert data["count"] == 2
+    assert data["d0"] != data["d1"]
+    assert {data["a0"], data["a1"]} == {"act_first", "act_second"}
+    assert "act_first" in data["firstInspector"]
+    assert "act_second" in data["secondInspector"]
 
 
 def test_static_svg_preserves_parallel_edges_and_visible_loop(state, tmp_path):

@@ -136,6 +136,8 @@
       transition: border-color 0.15s, width 0.2s;
     }
     .search-box:focus { border-color: var(--accent); width: 240px; }
+    .search-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .coverage-notice, .coverage-notice * { user-select: text; }
 
     .btn-tool {
       background: #1e293b;
@@ -650,7 +652,8 @@
       left: -5px;
       transform: translateY(-50%);
     }
-    .card-edge-port.port-right {
+    .card-edge-port.port-right,
+    .card-edge-port.port-return {
       right: -5px;
       transform: translateY(-50%);
     }

@@ -31,13 +31,13 @@ def test_core_sast_dast_never_call_print():
     assert not violations, f"Disallowed print() calls in core/sast/dast: {violations}"
 
 
-def test_dast_reports_and_comparison_never_use_raw_state_query():
+def test_dast_non_storage_modules_never_use_raw_state_query():
     forbidden_attrs = {"_query", "_query_one", "_exec"}
+    dast_dir = PKG_DIR / "dast"
     targets = [
-        PKG_DIR / "dast" / "reports.py",
-        PKG_DIR / "dast" / "comparison.py",
-        PKG_DIR / "dast" / "map_render.py",
-        PKG_DIR / "dast" / "report_formatters.py",
+        py_file
+        for py_file in sorted(dast_dir.glob("*.py"))
+        if py_file.name != "state.py"
     ]
     violations: list[str] = []
     for py_file in targets:

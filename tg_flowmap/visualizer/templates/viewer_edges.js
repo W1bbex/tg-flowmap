@@ -95,7 +95,9 @@
             edges: [],
           });
         }
-        bundles.get(bKey).edges.push(edge);
+        const bundle = bundles.get(bKey);
+        if (edge.status === "dead_end") bundle.status = "dead_end";
+        bundle.edges.push(edge);
       }
       return bundles;
     }
@@ -164,7 +166,7 @@
       if (!btnEl || anchor.btnCenterY === null) return;
       const escBtnId = (typeof CSS !== "undefined" && typeof CSS.escape === "function")
         ? CSS.escape(btnEl.id)
-        : String(btnEl.id).replace(/"/g, '\\"');
+        : String(btnEl.id).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
       if (fromCard.querySelector(`.card-edge-port[data-btn-id="${escBtnId}"]`)) return;
 
       const portEl = document.createElement("div");

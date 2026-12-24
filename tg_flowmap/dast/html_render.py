@@ -39,7 +39,7 @@ _BLOCKQUOTE_TAGS = {
 
 
 def _safe_href(url: str, *, allow_implicit_https: bool = False) -> str:
-    u = (url or "").strip()
+    u = "".join(ch for ch in (url or "").strip() if ord(ch) >= 0x20 and ord(ch) != 0x7F)
     if u.lower().startswith(("http://", "https://", "tg://")):
         return html.escape(u, quote=True)
     if allow_implicit_https and u and "." in u and not u.lower().startswith(("javascript:", "data:", "vbscript:")):
@@ -91,7 +91,16 @@ def _close_tag(span: _Span) -> str:
 def _to_spans(text: str, entities: Iterable[Any] | None) -> list[_Span]:
     spans: list[_Span] = []
     for e in entities or []:
-        off, ln = int(getattr(e, "offset", 0)), int(getattr(e, "length", 0))
+        raw_off = getattr(e, "offset", 0)
+        raw_ln = getattr(e, "length", 0)
+        if raw_off is None or raw_ln is None or isinstance(raw_off, bool) or isinstance(raw_ln, bool):
+            continue
+        try:
+            off, ln = int(raw_off), int(raw_ln)
+        except (TypeError, ValueError):
+            continue
+        if off < 0 or ln <= 0:
+            continue
         start = char_index_for_utf16(text, off)
         end = char_index_for_utf16(text, off + ln)
         if end <= start or start >= len(text):
@@ -115,7 +124,12 @@ def _to_spans(text: str, entities: Iterable[Any] | None) -> list[_Span]:
     return fixed
 
 
-def _build(text: str, spans: list[_Span], lo: int, hi: int) -> str:
+_MAX_ENTITY_DEPTH = 64
+
+
+def _build(text: str, spans: list[_Span], lo: int, hi: int, depth: int = 0) -> str:
+    if depth >= _MAX_ENTITY_DEPTH:
+        return html.escape(text[lo:hi])
     out: list[str] = []
     pos = lo
     i = 0
@@ -128,7 +142,7 @@ def _build(text: str, spans: list[_Span], lo: int, hi: int) -> str:
         while j < len(spans) and spans[j].start < s.end:
             children.append(spans[j])
             j += 1
-        inner = _build(text, children, s.start, s.end)
+        inner = _build(text, children, s.start, s.end, depth + 1)
         out.append(_open_tag(s, text) + inner + _close_tag(s))
         pos = s.end
         i = j

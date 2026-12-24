@@ -120,13 +120,15 @@
       scheduleTransform(true);
     });
 
-    window.addEventListener("mouseup", () => {
+    const stopPanning = () => {
       if (isPanning) {
         isPanning = false;
         viewport.classList.remove("panning");
         updateTransform(false);
       }
-    });
+    };
+    window.addEventListener("mouseup", stopPanning);
+    window.addEventListener("blur", stopPanning);
 
     let wheelStopTimer = null;
     viewport.addEventListener("wheel", (e) => {
@@ -158,13 +160,15 @@
       scheduleTransform(true);
       if (wheelStopTimer) clearTimeout(wheelStopTimer);
       wheelStopTimer = setTimeout(() => {
-        updateTransform(false);
+        if (!isPanning && !animFrameId) {
+          updateTransform(false);
+        }
       }, 100);
     }, { passive: false });
 
     document.getElementById("btn-zoom-in").addEventListener("click", () => {
-      const cx = window.innerWidth / 2;
-      const cy = window.innerHeight / 2;
+      const cx = ((viewport && viewport.clientWidth) || window.innerWidth) / 2;
+      const cy = ((viewport && viewport.clientHeight) || window.innerHeight) / 2;
       const targetScale = Math.min(2.5, scale * 1.3);
       const ratio = targetScale / scale;
       const targetPanX = cx - (cx - panX) * ratio;
@@ -172,8 +176,8 @@
       smoothFlyTo(targetPanX, targetPanY, targetScale, 300);
     });
     document.getElementById("btn-zoom-out").addEventListener("click", () => {
-      const cx = window.innerWidth / 2;
-      const cy = window.innerHeight / 2;
+      const cx = ((viewport && viewport.clientWidth) || window.innerWidth) / 2;
+      const cy = ((viewport && viewport.clientHeight) || window.innerHeight) / 2;
       const targetScale = Math.max(0.015, scale / 1.3);
       const ratio = targetScale / scale;
       const targetPanX = cx - (cx - panX) * ratio;
@@ -189,7 +193,8 @@
       }
       const startPos = targetNodeId ? (nodePositions.get(targetNodeId) || { x: 0, y: 0 }) : { x: 0, y: 0 };
       const targetScale = 0.8;
-      const targetPanX = window.innerWidth / 2 - (startPos.x + CARD_W / 2) * targetScale;
+      const viewW = (viewport && viewport.clientWidth) || window.innerWidth;
+      const targetPanX = viewW / 2 - (startPos.x + CARD_W / 2) * targetScale;
       const targetPanY = 60 - startPos.y * targetScale;
       smoothFlyTo(targetPanX, targetPanY, targetScale, duration);
       if (targetNodeId) {

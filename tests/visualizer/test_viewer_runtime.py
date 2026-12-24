@@ -494,24 +494,29 @@ def test_xss_payload_escaped_in_html_output(tmp_path: Path):
     assert '<img src=x onerror=alert("XSS")>' not in content
 
     node_bin = shutil.which("node")
-    if node_bin is not None:
-        cfg_file = tmp_path / "cfg.json"
-        cfg_file.write_text(
-            json.dumps({"probe": 'return { bodyHtml: nodeElements.get("cmd:/xss").innerHTML };'}),
-            encoding="utf-8",
-        )
-        proc = subprocess.run(
-            [node_bin, str(HARNESS_PATH), str(p), str(cfg_file)],
-            capture_output=True,
-            encoding="utf-8",
-            timeout=30,
-        )
-        assert proc.returncode == 0, proc.stderr
-        body_html = json.loads(proc.stdout)["bodyHtml"]
-        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body_html
-        assert "&lt;img src=x onerror=alert(&quot;XSS&quot;)&gt;" in body_html
-        assert 'href="javascript:' not in body_html
-        assert '<a href="https://example.com" target="_blank" rel="noopener">ok</a>' in body_html
+    if node_bin is None:
+        import os
+
+        if os.environ.get("REQUIRE_NODE") == "1":
+            raise AssertionError("Node.js is required when REQUIRE_NODE=1")
+        pytest.skip("Node.js is required for visualizer XSS probe")
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text(
+        json.dumps({"probe": 'return { bodyHtml: nodeElements.get("cmd:/xss").innerHTML };'}),
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node_bin, str(HARNESS_PATH), str(p), str(cfg_file)],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    body_html = json.loads(proc.stdout)["bodyHtml"]
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body_html
+    assert "&lt;img src=x onerror=alert(&quot;XSS&quot;)&gt;" in body_html
+    assert 'href="javascript:' not in body_html
+    assert '<a href="https://example.com" target="_blank" rel="noopener noreferrer">ok</a>' in body_html
 
 
 def test_buttons_only_use_explicit_style_and_real_custom_emojis(tmp_path: Path):
