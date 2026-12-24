@@ -21,7 +21,7 @@ def _resolve_version() -> str:
     try:
         return version("tg-flowmap")
     except PackageNotFoundError:
-        return "1.2.0"
+        return "1.2.1"
 
 
 __version__ = _resolve_version()

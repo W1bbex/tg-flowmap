@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tg-flowmap"
-version = "1.2.0"
+version = "1.2.1"
 description = "Static AST visualizer, live DAST crawler, benchmark comparator, and dead-end linter for Telegram bots"
 readme = "README.md"
 requires-python = ">=3.10"
