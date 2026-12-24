@@ -163,3 +163,93 @@ def test_directory_and_direct_analysis_accept_uppercase_python_suffix(tmp_path):
     assert "cmd:/start" in parser.nodes
     parser.parse_file(source, reset=True)
     assert "cmd:/start" in parser.nodes
+
+
+def test_parse_dir_does_not_leak_parent_icons_json(tmp_path: Path):
+    import json
+
+    (tmp_path / "icons.json").write_text(json.dumps({"LEAKED": "YES"}), encoding="utf-8")
+    sub = tmp_path / "target"
+    sub.mkdir()
+    (sub / "bot.py").write_text("X = 1\n", encoding="utf-8")
+
+    parser = AstParser()
+    parser.parse_dir(sub)
+    assert "ICONS" not in parser.state.global_constants
+
+
+def test_analyzer_treats_skipped_files_as_incomplete_coverage(tmp_path: Path):
+    good = tmp_path / "good.py"
+    good.write_text(
+        """
+from aiogram import F, Router
+from aiogram.types import BotCommand
+
+router = Router()
+
+@router.callback_query(F.data == "orphan")
+async def orphan(call):
+    await call.answer("Hi")
+
+async def setup(bot):
+    await bot.set_my_commands([BotCommand(command="missing", description="M")])
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    bmap = GraphAnalyzer(
+        parser.nodes,
+        parser.keyboards,
+        registered_commands=parser.registered_menu_commands,
+        has_set_my_commands=parser.has_set_my_commands,
+        definite_menu_commands=parser.definite_menu_commands,
+        skipped_files=[(tmp_path / "broken.py", "SyntaxError: bad")],
+    ).build_map()
+    assert not [i for i in bmap.issues if i.issue_type == "dangling_handler"]
+    assert all(i.severity != "error" for i in bmap.issues if i.issue_type == "ghost_command")
+
+
+def test_parse_file_retry_clears_stale_skipped_entry(tmp_path: Path):
+    bot = tmp_path / "retry_bot.py"
+    bot.write_text("def broken(:\n    pass\n", encoding="utf-8")
+    parser = AstParser()
+    parser.parse_file(bot)
+    assert len(parser.skipped_files) == 1
+    bot.write_text('@router.message(Command("ok"))\nasync def ok(m): await m.answer("OK")\n', encoding="utf-8")
+    parser.parse_file(bot, reset=False)
+    assert parser.skipped_files == []
+    assert bot in parser.parsed_files
+
+
+def test_merge_empty_keyboard_strict_emoji_and_markdown_escaping(tmp_path: Path):
+    from tg_flowmap.core.models import BotMap, Button, Issue, Keyboard, MessageNode
+    from tg_flowmap.sast.markdown_report import build_sast_markdown_report
+    from tg_flowmap.sast.parser import _merge_same_site_node
+
+    existing = MessageNode(id="cb:a", title="A", keyboard=Keyboard(name="empty", rows=[]))
+    incoming = MessageNode(id="cb:a", title="A", keyboard=Keyboard(name="full", rows=[[Button(text="Go")]]))
+    _merge_same_site_node(existing, incoming)
+    assert existing.keyboard is not None and existing.keyboard.rows
+
+    parser = AstParser()
+    node = MessageNode(id="cb:close_shop", title="Close")
+    parser._classify_node(
+        node,
+        "cb:close_shop",
+        "callback",
+        '<tg-emoji data-emoji-id="111">x</tg-emoji><tg-emoji emoji-id="222\'>y</tg-emoji><tg-emoji emoji-id="333">z</tg-emoji>',
+        None,
+        tmp_path / "b.py",
+        None,
+    )
+    assert parser.state.custom_emoji_ids == {"333"}
+
+    bmap = BotMap(
+        nodes={"n`1": MessageNode(id="n`1", title="Line1\nLine2", keyboard=Keyboard(name="k", rows=[[Button(text="a`b")]]))},
+        issues=[Issue(severity="error", issue_type="dead_end", message="bad\nmsg")],
+    )
+    report = build_sast_markdown_report(bmap, tmp_path / "bot.py")
+    assert "``n`1``" in report
+    assert "``a`b``" in report
+    assert "bad msg" in report

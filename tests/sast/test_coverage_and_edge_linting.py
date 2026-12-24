@@ -592,6 +592,37 @@ async def decoy_text(message):
     assert run_analysis(tmp_path, strict=True) == 0
 
 
+def test_request_button_does_not_disable_dangling_handler_lint(tmp_path: Path):
+    (tmp_path / "bot.py").write_text(
+        """
+from aiogram import F, Router
+from aiogram.filters import CommandStart
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
+
+router = Router()
+
+@router.message(CommandStart())
+async def start(message):
+    kb = ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="Контакт", request_contact=True)]],
+        resize_keyboard=True,
+    )
+    await message.answer("Share", reply_markup=kb)
+
+@router.callback_query(F.data == "orphan_cb")
+async def orphan(call):
+    await call.answer("Never reached")
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_dir(tmp_path)
+    bmap = GraphAnalyzer(parser.nodes, parser.keyboards).build_map()
+    dangling = [i for i in bmap.issues if i.issue_type == "dangling_handler" and i.node_id == "cb:orphan_cb"]
+    assert len(dangling) == 1
+    assert bmap.stats["unverified_buttons"] == 1
+
+
 def test_exact_text_route_and_duplicate_screen_text_awareness(tmp_path: Path):
     (tmp_path / "bot.py").write_text(
         """

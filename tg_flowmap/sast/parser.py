@@ -61,7 +61,7 @@ def _extend_unique(target: list[str], items: list[str]) -> None:
 
 
 def _merge_same_site_node(existing: MessageNode, node: MessageNode) -> None:
-    if existing.keyboard is None and node.keyboard is not None and node.keyboard.rows:
+    if (existing.keyboard is None or not existing.keyboard.rows) and node.keyboard is not None and node.keyboard.rows:
         existing.keyboard = node.keyboard
         if existing.node_type in ("callback", "popup"):
             existing.node_type = "message"
@@ -158,8 +158,8 @@ class AstParser:
     def _detect_file_framework(tree: ast.AST) -> str:
         return detect_file_framework(tree)
 
-    def _load_icons_json(self, base_dir: Path) -> None:
-        load_icons_json(self.state, base_dir, logger)
+    def _load_icons_json(self, base_dir: Path, *, search_parent: bool = True) -> None:
+        load_icons_json(self.state, base_dir, logger, search_parent=search_parent)
 
     def _parse_initial_trees(self, py_files: list[Path]) -> list[tuple[Path, ast.AST]]:
         parsed_trees: list[tuple[Path, ast.AST]] = []
@@ -175,6 +175,34 @@ class AstParser:
                 self.state.skipped_files.append((filepath, f"{type(exc).__name__}: {exc}"))
         return parsed_trees
 
+    def _purge_file_state(self, filepath: Path) -> None:
+        file_str = str(filepath)
+        for attr in (
+            "module_keyboards", "module_param_defaults", "module_keyboard_aliases",
+            "module_constants", "module_callback_prefixes", "module_callback_fields",
+            "module_button_helpers", "module_row_helpers", "module_command_helpers",
+            "module_functions", "module_class_methods", "file_imports",
+            "module_cli_receivers", "file_frameworks",
+        ):
+            mapping = getattr(self.state, attr, None)
+            if isinstance(mapping, dict):
+                mapping.pop(file_str, None)
+        for key in list(self.state.nodes):
+            if self.state.nodes[key].source_file == file_str:
+                del self.state.nodes[key]
+        self.state.parsed_files.discard(filepath)
+        self.state.unparsed_registrations[:] = [
+            item for item in self.state.unparsed_registrations if item[0] != filepath
+        ]
+        self.state.parsed_registration_sites = {
+            site for site in self.state.parsed_registration_sites if site[0] != filepath
+        }
+        stem_owners = self.state.stem_to_files.get(filepath.stem)
+        if stem_owners is not None:
+            stem_owners.discard(file_str)
+            if not stem_owners:
+                self.state.stem_to_files.pop(filepath.stem, None)
+
     def _run_tree_pass(
         self,
         parsed_trees: list[tuple[Path, ast.AST]],
@@ -189,6 +217,7 @@ class AstParser:
                     step(tree, filepath)
             except Exception as exc:
                 failed_files.add(filepath)
+                self._purge_file_state(filepath)
                 self.state.skipped_files.append((filepath, f"{type(exc).__name__}: {exc}"))
 
     def parse_dir(self, dirpath: Path, recursive: bool = True) -> None:
@@ -198,7 +227,7 @@ class AstParser:
             logger.warning("Target directory does not exist: %s", dirpath)
             self.state.skipped_directories.append((dirpath, "DirectoryNotFound: path does not exist"))
             return
-        self._load_icons_json(dirpath)
+        self._load_icons_json(dirpath, search_parent=False)
         py_files = collect_py_files(dirpath, recursive, self.state.skipped_directories)
         parsed_trees = self._parse_initial_trees(py_files)
         failed_pass1b: set[Path] = set()
@@ -210,7 +239,10 @@ class AstParser:
             parsed_trees, failed_pass1b,
             self.keyboard_parser.extract_keyboards, self.command_parser.extract_set_my_commands,
         )
-        self.keyboard_parser.resolve_keyboard_aliases()
+        try:
+            self.keyboard_parser.resolve_keyboard_aliases()
+        except Exception as exc:
+            logger.warning("Failed to resolve keyboard aliases: %s", exc)
         self._run_tree_pass(
             parsed_trees, failed_pass1b,
             self.route_extractor.extract_handlers,
@@ -219,7 +251,10 @@ class AstParser:
         )
         skipped_paths = {filepath for filepath, _ in self.state.skipped_files}
         self.state.parsed_files.update(filepath for filepath, _ in parsed_trees if filepath not in skipped_paths)
-        self.consolidator.consolidate_duplicate_screens()
+        try:
+            self.consolidator.consolidate_duplicate_screens()
+        except Exception as exc:
+            logger.warning("Failed to consolidate duplicate screens: %s", exc)
 
     def parse_file(self, filepath: Path, reset: bool = True) -> None:
         """Parses a single Python file (resetting accumulated state unless `reset=False`)."""
@@ -249,8 +284,10 @@ class AstParser:
             self._collect_unparsed_registrations(tree, filepath)
             self.consolidator.consolidate_duplicate_screens()
         except Exception as exc:
+            self._purge_file_state(filepath)
             self.state.skipped_files.append((filepath, f"{type(exc).__name__}: {exc}"))
             return
+        self.state.skipped_files[:] = [item for item in self.state.skipped_files if item[0] != filepath]
         self.state.parsed_files.add(filepath)
 
     def _extract_global_constants(self, tree: ast.AST, filepath: Path | None = None) -> None:
@@ -272,8 +309,8 @@ class AstParser:
         is_toast_only: bool = False,
     ) -> None:
         if text_template:
-            for match in re.finditer(r'<tg-emoji[^>]*emoji-id=[\'"](\d+)[\'"]', text_template):
-                self.state.custom_emoji_ids.add(match.group(1))
+            for match in re.finditer(r'<tg-emoji\b[^>]*?(?<![\w-])emoji-id=(["\'])(\d+)\1', text_template):
+                self.state.custom_emoji_ids.add(match.group(2))
         resolved_kb = self.get_keyboard(kb_ref, source_file) if kb_ref else None
         if resolved_kb:
             node.keyboard = resolved_kb
@@ -285,7 +322,7 @@ class AstParser:
         elif node.keyboard and node.keyboard.rows:
             node.node_type = "message"
         elif is_toast_only or (
-            not text_template and any(k in node_id.lower() for k in ("cancel", "retry", "noop", "close"))
+            not text_template and re.search(r"\b(?:cancel|retry|noop|close)\b", node_id.lower())
         ):
             node.node_type = "popup"
             node.is_alert = True

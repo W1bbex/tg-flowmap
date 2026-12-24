@@ -45,22 +45,38 @@ _LIFECYCLE_OBSERVERS = frozenset({"startup", "shutdown", "error", "errors", "upd
 _DISPATCHER_ARG_NAMES = frozenset({"dp", "dispatcher", "router", "application", "updater", "bot"})
 
 
+MAX_SOURCE_BYTES = 2 * 1024 * 1024
+MAX_ICONS_JSON_BYTES = 1024 * 1024
+
+
 def read_python_source(filepath: Path) -> str:
     """Reads Python source respecting UTF-8 BOM and PEP 263 encoding cookies."""
+    size = filepath.stat().st_size
+    if size > MAX_SOURCE_BYTES:
+        raise ValueError(f"Source file exceeds {MAX_SOURCE_BYTES} bytes limit ({size} bytes)")
     with tokenize.open(filepath) as fh:
         return fh.read()
 
 
-def load_icons_json(state: AstParseState, base_dir: Path, log: logging.Logger) -> None:
+def load_icons_json(
+    state: AstParseState,
+    base_dir: Path,
+    log: logging.Logger,
+    *,
+    search_parent: bool = True,
+) -> None:
     """Loads optional icons.json / resources/icons.json bootstrap constants once per parse."""
     resolved_dir = base_dir.resolve()
     candidates = [resolved_dir / "resources" / "icons.json", resolved_dir / "icons.json"]
-    if resolved_dir.parent != resolved_dir:
+    if search_parent and resolved_dir.parent != resolved_dir:
         candidates.extend([resolved_dir.parent / "resources" / "icons.json", resolved_dir.parent / "icons.json"])
     for candidate in candidates:
         if not (candidate.exists() and candidate.is_file()):
             continue
         try:
+            if candidate.stat().st_size > MAX_ICONS_JSON_BYTES:
+                log.warning("Skipping oversized %s (> %d bytes)", candidate, MAX_ICONS_JSON_BYTES)
+                continue
             data = json.loads(candidate.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 state.global_constants["ICONS"] = data
@@ -69,6 +85,14 @@ def load_icons_json(state: AstParseState, base_dir: Path, log: logging.Logger) -
                 break
         except Exception as exc:
             log.warning("Failed to load %s: %s", candidate, exc)
+
+
+def _is_virtualenv_dir(path: Path, on_error: Any) -> bool:
+    try:
+        return (path / "pyvenv.cfg").exists()
+    except OSError as exc:
+        on_error(exc)
+        return True
 
 
 def collect_py_files(
@@ -82,20 +106,30 @@ def collect_py_files(
         bad_path = Path(exc.filename) if exc.filename else dirpath
         skipped_directories.append((bad_path, f"{type(exc).__name__}: {exc}"))
 
+    base_root = dirpath.resolve()
     py_files: list[Path] = []
     for root, dirs, files in os.walk(dirpath, onerror=_on_walk_error):
         root_path = Path(root)
         dirs[:] = sorted(
             d
             for d in dirs
-            if d not in _IGNORED_DIRS and not d.startswith(".") and not (root_path / d / "pyvenv.cfg").exists()
+            if d not in _IGNORED_DIRS and not d.startswith(".") and not _is_virtualenv_dir(root_path / d, _on_walk_error)
         )
         if not recursive:
             dirs.clear()
         for file in sorted(files):
             low = file.lower()
-            if low.endswith(".py") and not file.startswith("test_") and not low.endswith("_test.py"):
-                py_files.append(root_path / file)
+            if not (low.endswith(".py") and not file.startswith("test_") and not low.endswith("_test.py")):
+                continue
+            candidate = root_path / file
+            try:
+                if candidate.is_symlink() and not candidate.resolve().is_relative_to(base_root):
+                    continue
+                if not candidate.is_file():
+                    continue
+            except OSError:
+                continue
+            py_files.append(candidate)
     py_files.sort()
     return py_files
 
@@ -153,17 +187,27 @@ def _record_import_from(node: ast.ImportFrom, filepath: Path, imports: dict[str,
     mod_name = node.module or ""
     level = getattr(node, "level", 0)
     if level > 0:
-        pkg_dir = filepath.parent
+        resolved = filepath.resolve()
+        pkg_dir = resolved.parent
         for _ in range(level - 1):
             if pkg_dir.parent != pkg_dir:
                 pkg_dir = pkg_dir.parent
-        rel_parts = [p for p in pkg_dir.parts[-2:] if p and p not in ("/", "\\") and p != filepath.anchor]
+        rel_parts = [p for p in pkg_dir.parts[-2:] if p and p not in ("/", "\\") and p != resolved.anchor]
         mod_name = ".".join([*rel_parts, mod_name]) if mod_name else ".".join(rel_parts)
     if not mod_name:
         return
     for alias in node.names:
         if alias.name != "*":
             imports[alias.asname or alias.name] = f"{mod_name}.{alias.name}"
+
+
+def _collect_imports(body: list[ast.stmt], filepath: Path, imports: dict[str, str]) -> None:
+    for node in body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports[alias.asname or alias.name.split(".", 1)[0]] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            _record_import_from(node, filepath, imports)
 
 
 def extract_module_functions_and_imports(state: AstParseState, tree: ast.AST, filepath: Path) -> None:
@@ -174,7 +218,10 @@ def extract_module_functions_and_imports(state: AstParseState, tree: ast.AST, fi
     imports = state.file_imports.setdefault(file_str, {})
     cli_receivers = state.module_cli_receivers.setdefault(file_str, set())
 
-    for node in getattr(tree, "body", ()):
+    body = list(getattr(tree, "body", ()))
+    _collect_imports(body, filepath, imports)
+
+    for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             _record_fn_and_cli(state, node, filepath, file_str, mod_fns, imports, cli_receivers)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and getattr(node, "value", None) is not None:
@@ -183,12 +230,6 @@ def extract_module_functions_and_imports(state: AstParseState, tree: ast.AST, fi
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     mod_cls_methods[(node.name, item.name)] = (item, filepath)
-                    mod_fns.setdefault(item.name, (item, filepath))
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                imports[alias.asname or alias.name.split(".", 1)[0]] = alias.name
-        elif isinstance(node, ast.ImportFrom):
-            _record_import_from(node, filepath, imports)
 
 
 def detect_file_framework(tree: ast.AST) -> str:

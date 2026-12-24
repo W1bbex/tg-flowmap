@@ -194,12 +194,10 @@ def find_module_files(state: AstParseState, module_dotted: str) -> list[str]:
         return []
     if len(parts) > 1:
         suffix_parts = parts[:-1]
-        filtered = [
+        return [
             f for f in candidates
             if Path(f).parts[-(len(parts)):-1] == tuple(suffix_parts)
         ]
-        if filtered:
-            return filtered
     return candidates
 
 
@@ -218,8 +216,7 @@ def _resolve_named_handler(
         for mod_file in find_module_files(state, mod_part):
             if (hit := state.module_functions.get(mod_file, {}).get(sym_name)) is not None:
                 return hit
-        if sym_name in state.global_functions:
-            return state.global_functions[sym_name]
+        return None
     return state.global_functions.get(fn_name)
 
 
@@ -279,12 +276,11 @@ def _resolve_attribute_handler(
             if handled:
                 return hit
         if imported_mod := imports.get(recv):
-            if (hit := _lookup_attr_in_module(state, imported_mod, attr)) is not None:
-                return hit
+            return _lookup_attr_in_module(state, imported_mod, attr)
+        return None
     elif (mod_dotted := _dotted_attr_chain(handler_expr.value)) is not None:
-        if (hit := _lookup_attr_in_module(state, mod_dotted, attr)) is not None:
-            return hit
-    return state.global_functions.get(attr)
+        return _lookup_attr_in_module(state, mod_dotted, attr)
+    return None
 
 
 def resolve_handler_function(

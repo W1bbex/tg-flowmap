@@ -302,3 +302,44 @@ def test_scoped_mapping_helpers_handle_stem_collision_and_bootstrap_none(tmp_pat
     assert get_constants_for_file(state, dup_missing) == {"ICON": "global-icon"}
     assert get_callback_prefixes_for_file(state, dup_missing) == {"SharedCB": "global"}
     assert get_callback_fields_for_file(state, dup_missing) == {"SharedCB": ("id",)}
+
+
+def test_find_module_files_and_handlers_do_not_leak_across_packages(tmp_path: Path):
+    from tg_flowmap.sast.parse_state import find_module_files, resolve_handler_function
+
+    state = AstParseState()
+    bot_utils = tmp_path / "bot" / "utils.py"
+    caller = tmp_path / "bot" / "main.py"
+    fn = ast.parse("def start(): pass").body[0]
+    state.stem_to_files["utils"] = {str(bot_utils)}
+    state.global_functions["start"] = (fn, bot_utils)
+    state.file_imports[str(caller)] = {"start": "external_lib.utils.start", "ext": "external_lib.utils"}
+
+    assert find_module_files(state, "external_lib.utils") == []
+    assert find_module_files(state, "bot.utils") == [str(bot_utils)]
+    assert resolve_handler_function(state, ast.parse("start", mode="eval").body, caller) is None
+    assert resolve_handler_function(state, ast.parse("ext.start", mode="eval").body, caller) is None
+
+
+def test_ast_bindings_invalidated_sentinel_and_depth_limit():
+    from tg_flowmap.sast.ast_bindings import (
+        MAX_BINDING_AST_DEPTH,
+        ast_within_limit,
+        merge_bindings,
+        record_assign,
+    )
+
+    bindings: dict[str, list[ast.AST]] = {}
+    for i in range(6):
+        record_assign(ast.parse(f"x = {i}").body[0], bindings, append=True)
+    assert len(bindings["x"]) == 0
+    merge_bindings(bindings, {"x": [ast.Constant(999)]})
+    assert len(bindings["x"]) == 0
+
+    record_assign(ast.parse("a = 1").body[0], bindings, append=False)
+    record_assign(ast.parse("a, b = 2, 3").body[0], bindings, append=False)
+    assert len(bindings["a"]) == 0
+    assert len(bindings["b"]) == 0
+
+    deep = ast.parse("a" + ".a" * (MAX_BINDING_AST_DEPTH + 5), mode="eval").body
+    assert ast_within_limit(deep) is False

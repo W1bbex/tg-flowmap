@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from tg_flowmap.core.models import BotMap
+
+
+def _md_inline_text(raw: str) -> str:
+    return re.sub(r"[\r\n]+", " ", str(raw)).strip()
+
+
+def _md_code_span(raw: str) -> str:
+    text = _md_inline_text(raw)
+    max_run = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+    fence = "`" * (max_run + 1)
+    if text.startswith("`") or text.endswith("`"):
+        return f"{fence} {text} {fence}"
+    return f"{fence}{text}{fence}"
 
 
 def build_sast_markdown_report(bot_map: BotMap, target_path: Path) -> str:
@@ -38,7 +52,7 @@ def build_sast_markdown_report(bot_map: BotMap, target_path: Path) -> str:
                 p = Path(issue.source_file).name
                 line = f":{issue.line_number}" if issue.line_number else ""
                 src_info = f" *({p}{line})*"
-            lines.append(f"{idx}. {icon} **[{issue.issue_type.upper()}]** {issue.message}{src_info}")
+            lines.append(f"{idx}. {icon} **[{issue.issue_type.upper()}]** {_md_inline_text(issue.message)}{src_info}")
     else:
         lines.append("✅ *Дефектов и тупиков в навигации не обнаружено.*")
 
@@ -57,7 +71,8 @@ def build_sast_markdown_report(bot_map: BotMap, target_path: Path) -> str:
         btns = []
         if node.keyboard:
             btns = [b.text for b in node.keyboard.all_buttons()]
-        btn_str = ", ".join(f"`{b}`" for b in btns) if btns else "*(без кнопок)*"
-        lines.append(f"- **`{node_id}`** ({node.title or 'screen'}): кнопки -> {btn_str}")
+        btn_str = ", ".join(_md_code_span(b) for b in btns) if btns else "*(без кнопок)*"
+        title = _md_inline_text(node.title or "screen")
+        lines.append(f"- **{_md_code_span(node_id)}** ({title}): кнопки -> {btn_str}")
 
     return "\n".join(lines)

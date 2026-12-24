@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import re
+
 from tg_flowmap.core.models import Keyboard, MessageNode
 from tg_flowmap.sast.parse_state import AstParseState
 
 
 def _is_placeholder_text(text: str) -> bool:
     s = (text or "").strip()
-    return not s or s.startswith(("Handler ", "Command /"))
+    return not s or s.startswith(("Handler ", "Command /", "Экран "))
 
 
 def _norm_screen_text(text: str) -> str:
@@ -92,11 +94,20 @@ class ScreenConsolidator:
     ) -> None:
         if not target_screen.keyboard and node.keyboard:
             target_screen.keyboard = node.keyboard
+        if _is_placeholder_text(target_screen.text_template) and not _is_placeholder_text(node.text_template):
+            target_screen.text_template = node.text_template
+        if node.has_partial_filter:
+            target_screen.has_partial_filter = True
+        if not target_screen.state_scope and node.state_scope:
+            target_screen.state_scope = node.state_scope
         cmd_alias = f"/{cmd_clean}"
         if cmd_alias not in target_screen.aliases:
             target_screen.aliases.append(cmd_alias)
-        if target_screen.routes is not None and node.routes is not None:
-            target_screen.routes = list(dict.fromkeys([*target_screen.routes, *node.routes]))
+        if node.routes is not None:
+            if target_screen.routes is None:
+                target_screen.routes = list(node.routes)
+            else:
+                target_screen.routes = list(dict.fromkeys([*target_screen.routes, *node.routes]))
         self._merge_command_aliases(node, target_screen)
         self.state.screen_aliases[node_id] = target_screen.id
 
@@ -127,7 +138,7 @@ class ScreenConsolidator:
             if not node.keyboard:
                 continue
             cmd_clean = (node_id.split("cmd:/", 1)[-1] if "cmd:/" in node_id else node_id.split("cmd:", 1)[-1])
-            cmd_clean = cmd_clean.strip().lstrip("/")
+            cmd_clean = re.sub(r"#\d+$", "", cmd_clean.strip().lstrip("/"))
             target_screen = self._find_command_target_screen(node_id, cmd_clean, node)
             if target_screen:
                 self._merge_command_into_screen(node_id, cmd_clean, node, target_screen)

@@ -9,6 +9,9 @@ ROOT_NODE_IDS = ("cb:menu", "cmd:/start", "cb:start", "cmd:/menu")
 _ROOT_KB_KEYWORDS = (
     "main_menu", "mainmenu", "root_menu", "start_menu", "hub_root", "root_kb", "start_stop",
 )
+_ROOT_KB_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:" + "|".join(re.escape(k) for k in _ROOT_KB_KEYWORDS) + r")(?:$|[^a-z0-9])"
+)
 KeyboardKey = tuple[str, str, int | None]
 
 
@@ -39,7 +42,7 @@ def _is_root_screen(node: MessageNode, root_keyboards: set[KeyboardKey]) -> bool
         return True
     kb_key = keyboard_def_key(node.keyboard)
     if kb_key is not None and node.keyboard is not None:
-        return kb_key in root_keyboards or any(k in node.keyboard.name.lower() for k in _ROOT_KB_KEYWORDS)
+        return kb_key in root_keyboards or _ROOT_KB_RE.search(node.keyboard.name.lower()) is not None
     return False
 
 
@@ -102,7 +105,12 @@ def _has_structural_back_edge(
         dst_depth = depths.get(dst_base)
         if src_depth is not None and dst_depth is not None and dst_depth < src_depth:
             return True
-        if dst_base in incoming_sources.get(base_node_id, ()):
+        if (
+            dst_base in incoming_sources.get(base_node_id, ())
+            and src_depth is not None
+            and dst_depth is not None
+            and dst_depth < src_depth
+        ):
             return True
         if (
             len(incoming_sources.get(dst_base, ())) >= 3

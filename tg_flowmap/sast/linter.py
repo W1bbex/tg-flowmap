@@ -211,9 +211,10 @@ def lint_dangling_handlers(
     has_incomplete_coverage: bool = False,
 ) -> list[Issue]:
     has_unverified = any(
-        btn.unverified for kb in keyboards.values() for btn in kb.all_buttons()
+        btn.unverified and btn.request_kind is None for kb in keyboards.values() for btn in kb.all_buttons()
     ) or any(
-        btn.unverified for node in nodes.values() if node.keyboard is not None for btn in node.keyboard.all_buttons()
+        btn.unverified and btn.request_kind is None
+        for node in nodes.values() if node.keyboard is not None for btn in node.keyboard.all_buttons()
     )
     if has_incomplete_coverage or has_unverified:
         return []

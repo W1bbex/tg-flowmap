@@ -298,11 +298,14 @@ class GraphAnalyzer:
 
         self._connect_hub_returns()
         self.issues.extend(lint_missing_back(self.nodes, self.edges, root_keyboards, explicit_back_nodes))
+        incomplete_coverage = bool(
+            self.unparsed_registrations or self.skipped_files or self.skipped_directories
+        )
         self.issues.extend(
             lint_dangling_handlers(
                 self.nodes, self.edges, self.keyboards,
                 discovered_callbacks=self.discovered_callbacks,
-                has_incomplete_coverage=bool(self.unparsed_registrations),
+                has_incomplete_coverage=incomplete_coverage,
             )
         )
         self.issues.extend(lint_duplicate_screens(self.nodes))
@@ -313,7 +316,7 @@ class GraphAnalyzer:
                 self.has_set_my_commands,
                 ambiguous_menu_commands=self.ambiguous_menu_commands,
                 definite_menu_commands=self.definite_menu_commands,
-                unparsed_registrations=bool(self.unparsed_registrations),
+                unparsed_registrations=incomplete_coverage,
                 has_partial_handlers=any(getattr(n, "has_partial_filter", False) for n in self.nodes.values()),
             )
         )
