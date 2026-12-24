@@ -115,6 +115,8 @@ class ManualInputService:
         )
         if row is None or not answer or base_path is None:
             return
+        if int(row["depth_min"] or 0) >= ctx.cfg.max_depth:
+            return
         once_key = f"answered:{screen_id}"
         if ctx.current_screen_id != screen_id or ctx.current_msg is None:
             ok = await self._return_to_screen(screen_id, base_path, route_id)
@@ -122,11 +124,17 @@ class ManualInputService:
                 return
         live_text = (
             getattr(ctx.current_msg, "raw_text", None)
+            or getattr(ctx.current_msg, "message", None)
             or getattr(ctx.current_msg, "text", None)
             or ""
         )
-        if live_text and ctx.safety.screen_is_sensitive(live_text):
-            return
+        if live_text:
+            if ctx.safety.screen_is_sensitive(live_text):
+                return
+            live_answer = ctx.safety.manual_answer(ctx.manual_answers, ctx.bot, live_text)
+            if not live_answer:
+                return
+            answer = live_answer
         from_rowid = ctx.current_msg_rowid
         await ctx.ensure_action_budget_async()
         outcome = await ctx.navigator.send_text(answer, why="manual_answer")

@@ -93,10 +93,13 @@ async def create_client(cfg: Config) -> Any:
     api_hash = cfg.api_hash or env_api_hash
 
     placeholder_markers = ("PUT_YOUR", "YOUR_TELEGRAM_API_HASH")
-    try:
-        api_id_num = int(api_id) if api_id is not None else 0
-    except (TypeError, ValueError):
+    if isinstance(api_id, bool):
         api_id_num = 0
+    else:
+        try:
+            api_id_num = int(api_id) if api_id is not None else 0
+        except (TypeError, ValueError):
+            api_id_num = 0
 
     if (
         api_id_num <= 0

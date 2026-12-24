@@ -305,3 +305,42 @@ def test_strict_allowlist_config_roundtrip_and_force_reply_executor_block(tmp_pa
     assert res.reason == "button_blocked_by_safety: input_required_screen"
     mock_nav.press_button.assert_not_called()
 
+
+def test_live_safety_blocks_reply_force_reply_variant(tmp_path):
+    from unittest.mock import MagicMock
+
+    from tg_flowmap.dast.live_safety import check_live_button_safety, message_has_force_reply
+
+    class ReplyForceReply:
+        pass
+
+    msg = MagicMock(id=11, raw_text="Нейтральный текст", reply_markup=ReplyForceReply())
+    assert message_has_force_reply(msg) is True
+    ok, reason = check_live_button_safety(
+        SafetyFilter(Config(root=tmp_path)),
+        label="Каталог",
+        button_type="callback",
+        current_msg=msg,
+    )
+    assert ok is False
+    assert reason == "input_required_screen"
+
+
+def test_config_sanitizes_non_finite_floats_and_blocks_session_traversal(tmp_path):
+    import pytest
+
+    cfg = Config(
+        root=tmp_path,
+        delay_min=float("inf"),
+        media_max_size_mb=float("inf"),
+        telethon_log_max_mb=float("nan"),
+        max_restarts_per_bot=-5,
+        session_name="../../outside/sess",
+    )
+    assert cfg.delay_min == 0.3
+    assert cfg.media_max_size_bytes == int(20.0 * 1024 * 1024)
+    assert cfg.telethon_log_max_mb == 10.0
+    assert cfg.max_restarts_per_bot == 0
+    with pytest.raises(ValueError, match="session_name"):
+        _ = cfg.session_path
+

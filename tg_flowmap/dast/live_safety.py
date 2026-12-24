@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .capture import is_force_reply
+
 if TYPE_CHECKING:
     from .safety import SafetyFilter
 
 
 def message_has_force_reply(msg: object | None) -> bool:
-    """True, если актуальное сообщение содержит ReplyKeyboardForceReply."""
+    """True, если актуальное сообщение содержит ReplyForceReply/ReplyKeyboardForceReply."""
     if msg is None:
         return False
-    return type(getattr(msg, "reply_markup", None)).__name__ == "ReplyKeyboardForceReply"
+    return is_force_reply(getattr(msg, "reply_markup", None))
 
 
 def resolve_live_screen_text(

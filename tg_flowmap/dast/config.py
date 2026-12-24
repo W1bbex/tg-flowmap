@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -134,23 +135,36 @@ class Config:
     root: Path = field(default_factory=Path.cwd, repr=False, compare=False)
     custom_output_dir: Path | None = field(default=None, repr=False, compare=False)
 
+    def _clamp_float(self, val: Any, default: float, *, low: float, high: float | None = None) -> float:
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            f = default
+        if not math.isfinite(f):
+            f = default
+        f = max(low, f)
+        return min(high, f) if high is not None else f
+
     def _clamp_runtime_bounds(self) -> None:
         # max_parallel_bots: default 1, максимум 2 (вручную)
         self.max_parallel_bots = min(2, max(1, int(self.max_parallel_bots)))
         self.max_depth = max(1, int(self.max_depth))
         self.max_actions_per_bot = max(1, int(self.max_actions_per_bot))
-        self.delay_min = max(0.1, float(self.delay_min))
-        self.delay_max = max(self.delay_min, float(self.delay_max))
-        self.wait_response_timeout = max(3.0, float(self.wait_response_timeout))
-        self.wait_stabilization = max(0.5, float(self.wait_stabilization))
-        self.start_cooldown = max(5.0, float(self.start_cooldown))
-        self.global_min_interval = max(0.0, float(self.global_min_interval))
-        self.media_max_size_mb = max(0.0, float(self.media_max_size_mb))
-        self.recovery_start_cost = max(1.0, float(self.recovery_start_cost))
+        self.max_restarts_per_bot = max(0, int(self.max_restarts_per_bot))
+        self.max_consecutive_errors = max(1, int(self.max_consecutive_errors))
+        self.max_same_screen_visits = max(1, int(self.max_same_screen_visits))
+        self.delay_min = self._clamp_float(self.delay_min, _BALANCED_TIMING["delay_min"], low=0.1)
+        self.delay_max = max(self.delay_min, self._clamp_float(self.delay_max, _BALANCED_TIMING["delay_max"], low=self.delay_min))
+        self.wait_response_timeout = self._clamp_float(self.wait_response_timeout, _BALANCED_TIMING["wait_response_timeout"], low=3.0)
+        self.wait_stabilization = self._clamp_float(self.wait_stabilization, _BALANCED_TIMING["wait_stabilization"], low=0.5)
+        self.start_cooldown = self._clamp_float(self.start_cooldown, _BALANCED_TIMING["start_cooldown"], low=5.0)
+        self.global_min_interval = self._clamp_float(self.global_min_interval, _BALANCED_TIMING["global_min_interval"], low=0.0)
+        self.media_max_size_mb = self._clamp_float(self.media_max_size_mb, 20.0, low=0.0)
+        self.recovery_start_cost = self._clamp_float(self.recovery_start_cost, 15.0, low=1.0)
         self.max_replans_per_target = max(1, int(self.max_replans_per_target))
-        self.edge_confidence_threshold = max(0.0, min(1.0, float(self.edge_confidence_threshold)))
-        self.progress_interval_seconds = max(0.5, float(self.progress_interval_seconds))
-        self.telethon_log_max_mb = max(0.5, float(self.telethon_log_max_mb))
+        self.edge_confidence_threshold = self._clamp_float(self.edge_confidence_threshold, 0.7, low=0.0, high=1.0)
+        self.progress_interval_seconds = self._clamp_float(self.progress_interval_seconds, 10.0, low=0.5)
+        self.telethon_log_max_mb = self._clamp_float(self.telethon_log_max_mb, 10.0, low=0.5)
         self.telethon_log_backups = max(1, int(self.telethon_log_backups))
 
     def apply_speed_profile(self, profile: str) -> None:
@@ -210,7 +224,12 @@ class Config:
 
     @property
     def session_path(self) -> Path:
-        return self.root / self.session_name
+        raw_name = str(self.session_name or "").strip() or "market_research"
+        root_resolved = self.root.resolve()
+        candidate = (self.root / raw_name).resolve()
+        if not candidate.is_relative_to(root_resolved):
+            raise ValueError(f"session_name escapes root directory: {self.session_name!r}")
+        return candidate
 
     @property
     def config_path(self) -> Path:

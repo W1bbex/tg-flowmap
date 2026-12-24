@@ -95,17 +95,8 @@ _EMOJI_CHARS = re.compile(
     "]+"
 )
 _DESTRUCTIVE_EMOJIS = frozenset({"🗑", "❌", "✖", "✕", "🚫", "⛔"})
-_NON_PRESSABLE_BUTTON_TYPES = frozenset({
-    "url", "switch_inline", "switch_inline_current", "game",
-    "login_url", "web_app", "user_profile", "request_poll",
-    "request_location", "request_contact", "other",
-})
-_SCREEN_BLOCK_FLAGS = (
-    ("is_checkout", "checkout_screen"),
-    ("has_wallet", "payment_screen"),
-    ("has_payment_instruction", "payment_screen"),
-    ("password_required", "password_required"),
-)
+_NON_PRESSABLE_BUTTON_TYPES = frozenset({"url", "switch_inline", "switch_inline_current", "game", "login_url", "web_app", "user_profile", "request_poll", "request_location", "request_contact", "other"})
+_SCREEN_BLOCK_FLAGS = (("is_checkout", "checkout_screen"), ("has_wallet", "payment_screen"), ("has_payment_instruction", "payment_screen"), ("password_required", "password_required"))
 
 
 def is_emoji_only(label: str) -> bool:
@@ -114,8 +105,14 @@ def is_emoji_only(label: str) -> bool:
     return not re.search(r"\w", rest, re.UNICODE)
 
 
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-zа-яё0-9])([A-ZА-ЯЁ])")
+_HOMOGLYPH_MAP = str.maketrans("аеорсухіАЕОРСУХІ", "aeopcyxiAEOPCYXI")
 def _norm(s: Any) -> str:
     return re.sub(r"\s+", " ", str(s if s is not None else "").strip()).lower()
+
+
+def _fold_danger_text(text: str) -> str:
+    return _norm(_CAMEL_BOUNDARY_RE.sub(r"\1 \2", text or "").translate(_HOMOGLYPH_MAP))
 
 
 def _compile_named_word_patterns(words: Iterable[str]) -> list[tuple[str, re.Pattern[str]]]:
@@ -160,9 +157,12 @@ class SafetyFilter:
     def find_danger_word(self, text: str) -> str | None:
         if not text:
             return None
-        for word, pat in self.danger_patterns:
-            if pat.search(text):
-                return word
+        norm = _norm(text)
+        folded = _fold_danger_text(text)
+        for cand in ((norm,) if folded == norm else (norm, folded)):
+            for word, pat in self.danger_patterns:
+                if pat.search(cand):
+                    return word
         return None
 
     def _is_destructive_confirmation(self, normalized_text: str) -> bool:
@@ -177,7 +177,7 @@ class SafetyFilter:
         lnorm = _norm(label)
         if not lnorm:
             return False
-        if self.find_danger_word(lnorm):
+        if self.find_danger_word(label):
             return False
         if any(pat.search(lnorm) for pat in self.destructive_patterns):
             return False
@@ -187,7 +187,7 @@ class SafetyFilter:
         if self._is_safe_abort(label):
             return True
         lnorm = _norm(label)
-        if not lnorm or self.find_danger_word(lnorm):
+        if not lnorm or self.find_danger_word(label):
             return False
         if any(pat.search(lnorm) for pat in self.destructive_patterns):
             return False
@@ -198,7 +198,7 @@ class SafetyFilter:
             return False
         if self._is_destructive_confirmation(normalized_text):
             return True
-        if _CODE_WORD_RE.search(normalized_text):
+        if _CODE_WORD_RE.search(normalized_text) and self._has_explicit_input_prompt(normalized_text):
             return False
         return any(pat.search(normalized_text) for pat in self.action_confirmation_patterns)
 
@@ -289,7 +289,7 @@ class SafetyFilter:
         known_purpose: bool,
         callback_data: bytes | bytearray | str | None,
     ) -> str | None:
-        if self.price_re.search(lnorm) and (self.find_danger_word(lnorm) or is_proceed):
+        if self.price_re.search(lnorm) and (self.find_danger_word(label) or is_proceed):
             return "price_with_action_word"
         if is_emoji_only(label) and not known_purpose and (ctx["has_price"] or self.screen_is_sensitive(screen_text)):
             return "emoji_only_on_sensitive_screen"
@@ -320,7 +320,7 @@ class SafetyFilter:
         if is_emoji_only(label) and stripped_emoji and all(ch in _DESTRUCTIVE_EMOJIS for ch in stripped_emoji):
             return "destructive_emoji_button"
 
-        danger_hit = self.find_danger_word(lnorm)
+        danger_hit = self.find_danger_word(label)
         if danger_hit:
             return f"danger_word:{danger_hit}"
 

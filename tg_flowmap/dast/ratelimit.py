@@ -8,8 +8,23 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import time
+
+
+def extract_flood_wait_seconds(exc: Exception) -> float | None:
+    """Safely extracts a finite non-negative FloodWait delay in seconds."""
+    raw = getattr(exc, "seconds", None)
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val < 0:
+        return None
+    return val
 
 
 class PerBotLimiter:
@@ -62,7 +77,14 @@ class FloodGate:
         await self._event.wait()
 
     async def pause(self, seconds: float) -> None:
-        seconds = max(0.0, seconds)
+        if isinstance(seconds, bool):
+            return
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(seconds) or seconds <= 0.0:
+            return
         async with self._lock:
             deadline = time.monotonic() + seconds
             if deadline <= self._deadline:

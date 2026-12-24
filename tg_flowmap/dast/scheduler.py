@@ -27,7 +27,7 @@ from .crawler import BotCrawler
 from .crawler_helpers import run_db_shielded
 from .logging_setup import setup_logging
 from .navigator import EventRouter, Navigator
-from .ratelimit import FloodGate, GlobalLimiter, PerBotLimiter
+from .ratelimit import FloodGate, GlobalLimiter, PerBotLimiter, extract_flood_wait_seconds
 from .safety import SafetyFilter
 from .state import State
 from .timeline_log import ActionLogger, TimelineWriter
@@ -68,7 +68,7 @@ async def _resolve_entity(
     try:
         return await client.get_entity(bot)
     except Exception as e:  # noqa: BLE001
-        fw = getattr(e, "seconds", None)
+        fw = extract_flood_wait_seconds(e)
         if fw is not None:
             await flood_gate.pause(fw + random.uniform(1, 5))
         raise

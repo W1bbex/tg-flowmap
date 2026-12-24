@@ -252,7 +252,7 @@ class ScreenObserver:
     ) -> tuple[ScreenRef, bool, int]:
         """Фиксирует экран: canonical screen + версионное сообщение + button instances + маршрут."""
         ctx = self.ctx
-        capture, buttons, base_fp = self.capture_and_fp(msg, event_type)
+        capture, buttons, base_fp = await asyncio.to_thread(self.capture_and_fp, msg, event_type)
         fp = self._resolve_effective_fingerprint(
             capture, buttons, base_fp, context_key, force_context_split
         )

@@ -461,6 +461,15 @@ def test_general_confirmation_screen_blocks_non_abort_even_with_allowlist():
     assert sf.screen_context(code_prompt)["is_confirmation_prompt"] is False
     assert sf.screen_is_sensitive(code_prompt) is False
 
+    for screen in (
+        "Are you sure you want to continue? Promo code: ABC",
+        "Вы уверены, что хотите подтвердить операцию? Код операции: 42",
+    ):
+        assert sf.screen_context(screen)["is_confirmation_prompt"] is True
+        ok, reason = sf.button_verdict("Да", "callback", screen)
+        assert ok is False
+        assert reason == "confirmation_screen"
+
 
 def test_price_only_and_stars_buttons_blocked_while_catalog_item_allowed():
     sf = make_safety()
@@ -514,4 +523,12 @@ def test_input_screen_blocks_non_exit_buttons_in_verdict_and_classify():
     assert buttons[0].blocked_reason == "input_required_screen"
     assert buttons[1].blocked_reason is None
     assert buttons[2].blocked_reason is None
+
+
+def test_safety_catches_camelcase_and_cyrillic_homoglyph_danger_words():
+    sf = make_safety()
+    for label in ("confirmOrder", "buyNow", "deleteItem", "pаy", "buу"):
+        ok, reason = sf.button_verdict(label, "callback", "Catalog")
+        assert ok is False, f"{label!r} should be blocked"
+        assert reason is not None and reason.startswith("danger_word:")
 

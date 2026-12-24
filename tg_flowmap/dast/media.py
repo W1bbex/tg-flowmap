@@ -12,11 +12,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+
+from .ratelimit import extract_flood_wait_seconds
 
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 
@@ -38,9 +41,9 @@ def _ext_for(msg: Any, doc: Any) -> str:
 
 
 def media_file_name(msg: Any, kind: str, tg_id: str | None = None, doc: object = None, index: int | None = None) -> str:
-    mid = getattr(msg, "id", 0)
+    mid = _safe(str(getattr(msg, "id", 0)))
     ext = _ext_for(msg, doc)
-    idx_part = f"_{index}" if index is not None else ""
+    idx_part = f"_{_safe(str(index))}" if index is not None else ""
     return f"msg{mid}{idx_part}_{_safe(kind)}_{_safe(tg_id or '')}{ext}"
 
 
@@ -97,18 +100,24 @@ def _resolve_media_target(msg: Any, media_dir: Path, index: int | None) -> Path 
     media_dir.mkdir(parents=True, exist_ok=True)
     kind = "photo" if photo is not None else ("document" if doc is not None else "media")
     tg_id = getattr(photo, "id", None) or getattr(doc, "id", None) or ""
-    return media_dir / media_file_name(msg, kind, str(tg_id) if tg_id else None, doc=doc, index=index)
+    base_root = media_dir.resolve()
+    target = media_dir / media_file_name(msg, kind, str(tg_id) if tg_id else None, doc=doc, index=index)
+    if not target.resolve().is_relative_to(base_root):
+        return None
+    return target
 
 
 async def _pause_for_flood_wait(exc: Exception, flood_gate: Any | None) -> None:
-    fw = getattr(exc, "seconds", None)
-    if fw is None or flood_gate is None:
+    if flood_gate is None:
         return
-    try:
-        wait_sec = float(fw)
-    except (TypeError, ValueError):
+    wait_sec = extract_flood_wait_seconds(exc)
+    if wait_sec is None:
         return
     await flood_gate.pause(wait_sec + random.uniform(1, 5))
+
+
+def _is_nonempty_file(path: Path) -> bool:
+    return path.exists() and path.stat().st_size > 0
 
 
 async def download_media(
@@ -128,20 +137,20 @@ async def download_media(
         size = _extract_media_size(msg)
         if max_size_bytes is not None and size is not None and size > max_size_bytes:
             return None
-        target = _resolve_media_target(msg, Path(media_dir), index)
+        target = await asyncio.to_thread(_resolve_media_target, msg, Path(media_dir), index)
         if target is None:
             return None
-        if target.exists() and target.stat().st_size > 0:
+        if await asyncio.to_thread(_is_nonempty_file, target):
             return str(target)
         if before_download is not None:
             await before_download()
         try:
             result = await client.download_media(msg, file=str(target))
         except BaseException:
-            _unlink_quietly(target)
+            await asyncio.to_thread(_unlink_quietly, target)
             raise
         if not result:
-            _unlink_quietly(target)
+            await asyncio.to_thread(_unlink_quietly, target)
             return None
         return str(result)
     except Exception as exc:  # noqa: BLE001 — медиа не критично для обхода

@@ -276,6 +276,33 @@ def test_media_file_name_scheme():
     assert name.startswith("msg9_photo_") and "12345" in name and name.endswith(".png")
 
 
+def test_extract_flood_wait_seconds_and_media_name_sanitization():
+    from types import SimpleNamespace
+
+    from tg_flowmap.dast.media import media_file_name
+    from tg_flowmap.dast.ratelimit import FloodGate, extract_flood_wait_seconds
+
+    assert extract_flood_wait_seconds(SimpleNamespace(seconds=float("inf"))) is None
+    assert extract_flood_wait_seconds(SimpleNamespace(seconds=float("nan"))) is None
+    assert extract_flood_wait_seconds(SimpleNamespace(seconds=True)) is None
+    assert extract_flood_wait_seconds(SimpleNamespace(seconds="bad")) is None
+    assert extract_flood_wait_seconds(SimpleNamespace(seconds=-1)) is None
+    assert extract_flood_wait_seconds(SimpleNamespace(seconds=12.5)) == 12.5
+
+    async def _check_gate():
+        gate = FloodGate()
+        await gate.pause(0.0)
+        assert gate.paused is False
+        await gate.pause(float("inf"))
+        assert gate.paused is False
+
+    asyncio.run(_check_gate())
+
+    evil_msg = SimpleNamespace(id="../../etc/passwd", photo=object(), document=None)
+    safe_name = media_file_name(evil_msg, "photo", "1", index="../../x")
+    assert "/" not in safe_name and "\\" not in safe_name
+
+
 def test_floodgate_race_task_b_does_not_send_during_pause():
     import time
 

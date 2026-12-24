@@ -16,7 +16,7 @@ from typing import Any
 
 from .config import Config
 from .models import ButtonRef, CallbackResult, PressOutcome
-from .ratelimit import FloodGate, GlobalLimiter, PerBotLimiter
+from .ratelimit import FloodGate, GlobalLimiter, PerBotLimiter, extract_flood_wait_seconds
 from .state import State
 from .timeline_log import ActionLogger
 from .tl_serial import clean
@@ -161,11 +161,8 @@ class Navigator:
                 break
 
     def _flood_wait_seconds(self, exc: Exception) -> int | None:
-        try:
-            seconds = getattr(exc, "seconds", None)
-            return int(seconds) if seconds is not None else None
-        except (TypeError, ValueError):
-            return None
+        fw = extract_flood_wait_seconds(exc)
+        return int(fw) if fw is not None else None
 
     # -------------------------------------------------------------- экшены
     async def _handle_action_exception(
