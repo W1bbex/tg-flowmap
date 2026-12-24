@@ -348,3 +348,60 @@ def test_download_sticker_asset_allowlists_extensions(tmp_path: Path):
             assert not (tmp_path / f"{emoji_id}{Path(file_path).suffix.lower()}").exists()
 
 
+def test_emoji_redacts_token_in_description_and_validates_payloads(tmp_path: Path, caplog):
+    import logging
+
+    from tg_flowmap.sast.emoji import (
+        MAX_EMOJI_BYTES,
+        _download_sticker_asset,
+        _mime_for_ext,
+    )
+
+    assert _mime_for_ext(".jpg") == "image/jpeg"
+
+    secret_token = "12345:SECRET_TOKEN_VALUE"
+
+    def _err_resp(req, context=None, timeout=None):
+        resp = MagicMock()
+        resp.read.return_value = json.dumps(
+            {"ok": False, "description": f"Bad request for {secret_token}"}
+        ).encode("utf-8")
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = None
+        return resp
+
+    with (
+        patch("urllib.request.urlopen", side_effect=_err_resp),
+        caplog.at_level(logging.WARNING, logger="tg_flowmap.sast.emoji"),
+    ):
+        assert fetch_custom_emojis(secret_token, ["123456"], cache_dir=tmp_path) == {}
+    assert secret_token not in caplog.text
+    assert "[REDACTED_TOKEN]" in caplog.text
+
+    def _null_result_resp(req, context=None, timeout=None):
+        resp = MagicMock()
+        resp.read.return_value = json.dumps({"ok": True, "result": None}).encode("utf-8")
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = None
+        return resp
+
+    with patch("urllib.request.urlopen", side_effect=_null_result_resp):
+        assert fetch_custom_emojis("tok:1", ["123456"], cache_dir=tmp_path) == {}
+
+    assert _download_sticker_asset("tok:1", {"custom_emoji_id": "../evil", "file_id": "f"}, tmp_path, MagicMock(), 5.0) is None
+
+    def _oversized_resp(req, context=None, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        resp = MagicMock()
+        if "getFile" in url:
+            resp.read.return_value = json.dumps({"ok": True, "result": {"file_path": "stickers/a.webp"}}).encode("utf-8")
+        else:
+            resp.read.return_value = b"x" * (MAX_EMOJI_BYTES + 10)
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = None
+        return resp
+
+    with patch("urllib.request.urlopen", side_effect=_oversized_resp):
+        assert fetch_custom_emojis("tok:1", ["999888"], cache_dir=tmp_path) == {}
+
+
