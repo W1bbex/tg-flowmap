@@ -195,10 +195,7 @@ def test_idempotent_migration_adds_style_columns(tmp_path):
         finally:
             state2.close()
     finally:
-        try:
-            state.close()
-        except Exception:  # noqa: BLE001
-            pass
+        state.close()
 
 
 def test_idempotent_migration_preserves_old_data(tmp_path):

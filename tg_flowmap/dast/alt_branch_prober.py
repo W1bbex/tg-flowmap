@@ -208,6 +208,7 @@ class AltBranchProber:
             alt["label"],
             alt["original_screen_id"],
             split_sid,
+            action_id=alt.get("action_id"),
         )
         if alt.get("route_id"):
             ctx.state.delete_route(ctx.bot, alt["route_id"])
@@ -317,12 +318,14 @@ class AltBranchProber:
         probe_out: Any,
     ) -> None:
         ctx = self.ctx
+        split_row = ctx.state.latest_message_with_details(ctx.bot, split_sid)
+        from_rowid = int(split_row["id"]) if split_row and split_row.get("id") is not None else entered_rowid
         b_db_id = ctx.state.button_db_id(ctx.bot, split_sid, cand.get("row"), cand.get("col"))
         press_aid = str(getattr(probe_out, "action_id", None) or "")
         ctx.state.add_transition(
             ctx.bot, split_sid, dest_ref.screen_id,
             str(cand.get("label") or ""), str(cand.get("button_type") or "callback"),
-            nav_kind, b_db_id, split_route_id, entered_rowid, dest_rowid,
+            nav_kind, b_db_id, split_route_id, from_rowid, dest_rowid,
             action_id=press_aid or None,
         )
         if probe_out.callback is not None and b_db_id is not None:
@@ -395,12 +398,11 @@ class AltBranchProber:
             alt["depth"], split_sid, split_route_id, split_path, cand, probe_msgs, nav_idx
         )
         await asyncio.to_thread(
-            lambda: self._persist_divergent_transition(
-                split_sid=split_sid, split_act_id=split_act_id, split_route_id=split_route_id,
-                entered_rowid=entered_rowid, dest_ref=dest_ref, dest_rowid=dest_rowid,
-                dest_route_id=dest_route_id, nav_msg=nav_msg, nav_kind=nav_kind,
-                cand=cand, cand_btn=cand_btn, probe_out=probe_out,
-            )
+            self._persist_divergent_transition,
+            split_sid=split_sid, split_act_id=split_act_id, split_route_id=split_route_id,
+            entered_rowid=entered_rowid, dest_ref=dest_ref, dest_rowid=dest_rowid,
+            dest_route_id=dest_route_id, nav_msg=nav_msg, nav_kind=nav_kind,
+            cand=cand, cand_btn=cand_btn, probe_out=probe_out,
         )
 
     async def _probe_candidate(

@@ -95,7 +95,7 @@ class NavigationGraph:
                 observations_count=1 if obs_raw is None else int(obs_raw),
                 success_count=1 if succ_raw is None else int(succ_raw),
                 failure_count=0 if fail_raw is None else int(fail_raw),
-                confidence=1.0 if conf_raw is None else float(conf_raw),
+                confidence=max(0.0, min(1.0, 1.0 if conf_raw is None else float(conf_raw))),
                 is_stable=bool(e.get("is_stable", 1)),
                 first_observed_at=e.get("first_observed_at", _utcnow()),
                 last_observed_at=e.get("last_observed_at", _utcnow()),
@@ -295,7 +295,7 @@ class NavigationGraph:
         min_confidence: float = 0.2,
     ) -> tuple[str, list[EdgeInfo], float] | None:
         """Находит ближайший экран из target_screen_ids и путь к нему."""
-        if not target_screen_ids:
+        if not target_screen_ids or start_screen_id not in self.nodes:
             return None
         return self._dijkstra(
             start_screen_id,

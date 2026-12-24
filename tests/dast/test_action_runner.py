@@ -66,11 +66,13 @@ def test_direct_action_missing_msg_and_blocked_failure(tmp_path) -> None:
         )
         btn = ButtonRef(0, 0, "Open", "callback", callback_data=b"open")
         btn2 = ButtonRef(0, 1, "Pay", "callback", callback_data=b"pay")
-        state.insert_buttons("@ar_bot", "s1", rowid, [btn, btn2], ["fp_open", "fp_pay"])
-        state.insert_button_instances("@ar_bot", "s1", rowid, [btn, btn2])
+        btn3 = ButtonRef(0, 2, "Retry", "callback", callback_data=b"retry")
+        state.insert_buttons("@ar_bot", "s1", rowid, [btn, btn2, btn3], ["fp_open", "fp_pay", "fp_retry"])
+        state.insert_button_instances("@ar_bot", "s1", rowid, [btn, btn2, btn3])
         acts = {a["label"]: a["action_id"] for a in state.actions_for_screen("@ar_bot", "s1")}
         act_open_id = acts["Open"]
         act_pay_id = acts["Pay"]
+        act_retry_id = acts["Retry"]
 
         asyncio.run(runner.execute_direct_action("s1", ""))
         assert state.errors_list("@ar_bot") == []
@@ -83,6 +85,13 @@ def test_direct_action_missing_msg_and_blocked_failure(tmp_path) -> None:
         runner._handle_failed_direct_action("s1", act_pay_id, "button_blocked_by_safety: danger")
         assert ctx.action_retries.get(act_pay_id) is None
         assert state.actions_all("@ar_bot")[act_pay_id]["explored"] == 1
+
+        runner._handle_failed_direct_action("s1", act_retry_id, "PEER_ID_BLOCKED")
+        assert any(
+            e["kind"] == "action_exhausted" and "PEER_ID_BLOCKED" in e["message"]
+            for e in state.errors_list("@ar_bot")
+        )
+        assert state.actions_all("@ar_bot")[act_retry_id]["exhausted_reason"] == "action_exhausted:PEER_ID_BLOCKED"
     finally:
         state.close()
 

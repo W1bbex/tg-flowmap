@@ -27,7 +27,7 @@ def _row_to_button_ref(r: sqlite3.Row) -> ButtonRef:
         col=r["col"],
         label=r["label"] or "",
         button_type=r["button_type"] or "other",
-        callback_data=bytes(r["callback_data"]) if r["callback_data"] else None,
+        callback_data=bytes(r["callback_data"]) if r["callback_data"] is not None else None,
         url=r["url"],
         custom_emoji_id=r["custom_emoji_id"],
         message_id=r["message_id"],
@@ -480,7 +480,16 @@ class ActionsRepository:
         action_label: str,
         old_to_screen: str,
         new_to_screen: str,
+        action_id: str | None = None,
     ) -> int:
+        if action_id:
+            cur = self._db.exec(
+                "UPDATE transitions SET to_screen=? "
+                "WHERE bot=? AND from_screen=? AND to_screen=? AND action_id=?",
+                (new_to_screen, bot, from_screen, old_to_screen, action_id),
+            )
+            if cur.rowcount > 0:
+                return cur.rowcount
         cur = self._db.exec(
             "UPDATE transitions SET to_screen=? "
             "WHERE bot=? AND from_screen=? AND action=? AND to_screen=?",

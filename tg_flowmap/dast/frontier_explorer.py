@@ -152,19 +152,21 @@ class FrontierExplorer:
         ctx = self.ctx
         route_id = item.get("route_id")
         press_action_id = str(getattr(outcome, "action_id", None) or "")
-        ctx.state.add_transition(
-            ctx.bot,
-            item["screen_id"],
-            to_screen_id,
-            b.label,
-            b.button_type,
-            outcome.kind,
-            b.db_id,
-            route_id,
-            from_rowid,
-            to_rowid,
-            action_id=press_action_id or None,
-        )
+        is_success = outcome.kind in ("edit", "new", "answer_only")
+        if is_success:
+            ctx.state.add_transition(
+                ctx.bot,
+                item["screen_id"],
+                to_screen_id,
+                b.label,
+                b.button_type,
+                outcome.kind,
+                b.db_id,
+                route_id,
+                from_rowid,
+                to_rowid,
+                action_id=press_action_id or None,
+            )
         if outcome.callback is not None and b.db_id is not None:
             ctx.state.add_callback(ctx.bot, b.db_id, press_action_id, outcome.callback)
 
@@ -175,13 +177,19 @@ class FrontierExplorer:
                 action_id=act_id,
                 destination_screen_id=dst_screen,
                 result_type=outcome.kind,
-                success=(outcome.kind in ("edit", "new", "answer_only")),
+                success=is_success,
             )
-        if outcome.kind in ("edit", "new", "answer_only"):
+        if is_success:
             ctx.action_attempts.pop(act_id, None)
             ctx.state.mark_action_explored(ctx.bot, act_id)
         else:
-            ctx.action_attempts[act_id] = ctx.action_attempts.get(act_id, 0) + 1
+            attempts = ctx.action_attempts.get(act_id, 0) + 1
+            ctx.action_attempts[act_id] = attempts
+            if attempts >= ctx.cfg.max_replans_per_target:
+                ctx.state.mark_action_exhausted(
+                    ctx.bot, act_id, f"action_exhausted:{outcome.kind}", attempts=attempts
+                )
+                ctx.action_attempts.pop(act_id, None)
         ctx.record_button_press(b.button_type, outcome, purpose="explore")
 
     async def _observe_press_messages(

@@ -207,7 +207,7 @@ class ScreensRepository:
             ):
                 conn.execute(f"DELETE FROM {table} WHERE bot=?", (username,))
             conn.execute(
-                "UPDATE bots SET status='new', actions_count=0, restarts=0, "
+                "UPDATE bots SET chat_id=NULL, status='new', actions_count=0, restarts=0, "
                 "started_at=NULL, finished_at=NULL, error=NULL WHERE username=?",
                 (username,),
             )

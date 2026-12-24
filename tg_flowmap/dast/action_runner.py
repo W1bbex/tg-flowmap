@@ -123,7 +123,7 @@ class ActionRunner:
         ctx.state.mark_action_explored(ctx.bot, action_id)
         next_msg = exec_res.nav_msg if exec_res.nav_msg is not None else ctx.current_msg
         next_rowid = exec_res.nav_rowid if exec_res.nav_rowid is not None else ctx.current_msg_rowid
-        next_route_id = route_item["route_id"] if route_item is not None else None
+        next_route_id = route_item["route_id"] if route_item is not None else ctx.current_route_id
         ctx.set_position(dest_sid, next_msg, next_rowid, route_id=next_route_id)
         ctx.record_button_press(act.get("button_type"), exec_res.outcome, purpose="explore")
 
@@ -198,7 +198,7 @@ class ActionRunner:
 
     def _handle_failed_direct_action(self, screen_id: str, action_id: str, reason: str) -> None:
         ctx = self.ctx
-        if "blocked" in reason:
+        if reason.startswith("button_blocked_by_safety:"):
             ctx.state.mark_action_explored(ctx.bot, action_id)
             ctx.action_retries.pop(action_id, None)
             ctx.action_attempts.pop(action_id, None)

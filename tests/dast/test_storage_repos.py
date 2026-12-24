@@ -113,6 +113,15 @@ def test_reset_bot_leaves_no_orphans(cfg, state):
     assert state._query_one("SELECT COUNT(*) AS c FROM emoji_occurrences")["c"] == 0
 
 
+def test_reset_bot_allows_reassignment_to_new_chat_id(cfg, state):
+    state.register_bot(BOT, chat_id=111)
+    assert state.bot_info(BOT)["chat_id"] == 111
+    state.reset_bot(BOT)
+    assert state.bot_info(BOT)["chat_id"] is None
+    state.register_bot(BOT, chat_id=222)
+    assert state.bot_info(BOT)["chat_id"] == 222
+
+
 def test_reinit_existing_db_preserves_data(cfg, state):
     state.register_bot(BOT)
     state.upsert_screen(BOT, "s_z", "fp_z", 0, "z")
@@ -414,3 +423,38 @@ def test_button_db_id_matches_nullable_row_and_col(tmp_path):
         assert state.button_db_id("@btn_bot", "s1", 0, 1) == grid_row["id"]
     finally:
         state.close()
+
+
+def test_retarget_transitions_prefers_action_id_over_shared_label(state):
+    state.register_bot("@ret_bot")
+    state.add_transition("@ret_bot", "s1", "s_old", "Open", "callback", "edit", None, None, None, None, action_id="act_a")
+    state.add_transition("@ret_bot", "s1", "s_old", "Open", "callback", "edit", None, None, None, None, action_id="act_b")
+
+    changed = state.retarget_transitions("@ret_bot", "s1", "Open", "s_old", "s_split", action_id="act_a")
+    assert changed == 1
+    by_act = {t["action_id"]: t["to_screen"] for t in state.transitions_all("@ret_bot")}
+    assert by_act == {"act_a": "s_split", "act_b": "s_old"}
+
+
+def test_row_to_button_ref_preserves_empty_bytes_callback_data():
+    from tg_flowmap.dast.storage.actions_repo import _row_to_button_ref
+
+    row = {
+        "row": 0,
+        "col": 0,
+        "label": "Empty",
+        "button_type": "callback",
+        "callback_data": b"",
+        "url": None,
+        "custom_emoji_id": None,
+        "message_id": 1,
+        "blocked_reason": None,
+        "id": 1,
+        "button_fp": "fp",
+        "style_bg_primary": 0,
+        "style_bg_success": 0,
+        "style_bg_danger": 0,
+        "style_icon_id": None,
+        "style_requires_password": 0,
+    }
+    assert _row_to_button_ref(row).callback_data == b""

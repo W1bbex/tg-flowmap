@@ -224,9 +224,10 @@ class State:
         action_label: str,
         old_to_screen: str,
         new_to_screen: str,
+        action_id: str | None = None,
     ) -> int:
         return self.actions.retarget_transitions(
-            bot, from_screen, action_label, old_to_screen, new_to_screen
+            bot, from_screen, action_label, old_to_screen, new_to_screen, action_id=action_id
         )
 
     # ------------------------------------------------------------------ navigation & telemetry

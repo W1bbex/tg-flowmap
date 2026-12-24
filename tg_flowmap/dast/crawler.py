@@ -469,7 +469,7 @@ class BotCrawler:
                 if sid not in failed_targets
             }
             if not unexplored:
-                if ctx.alt_entry_routes and not eligible_unexplored:
+                if ctx.alt_entry_routes:
                     await self.alt_prober.probe_next()
                     continue
                 if eligible_unexplored:

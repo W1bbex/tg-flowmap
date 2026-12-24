@@ -239,6 +239,31 @@ def test_failed_edge_preserves_zero_values_after_reload():
         state.close()
 
 
+def test_navigation_graph_clamps_out_of_range_confidence_on_load():
+    from tg_flowmap.dast.navigation_graph import NavigationGraph
+    from tg_flowmap.dast.state import State
+
+    state = State(":memory:")
+    try:
+        state.register_bot("@clamp_bot")
+        state.upsert_screen("@clamp_bot", "s1", "fp1", 0, "A")
+        state.upsert_screen("@clamp_bot", "s2", "fp2", 1, "B")
+        state.upsert_graph_edge(
+            "@clamp_bot",
+            {
+                "source_screen_id": "s1",
+                "action_id": "a1",
+                "destination_screen_id": "s2",
+                "confidence": 99.0,
+                "is_stable": 1,
+            },
+        )
+        reloaded = NavigationGraph("@clamp_bot", state).edges[("s1", "a1", "s2")]
+        assert reloaded.confidence == 1.0
+    finally:
+        state.close()
+
+
 def test_dijkstra_tie_breaker_equal_costs():
     """Ensures Dijkstra doesn't crash with TypeError when alternative paths have equal cost."""
     from tg_flowmap.dast.navigation_graph import EdgeInfo, NavigationGraph
@@ -293,3 +318,4 @@ def test_dijkstra_reconstructs_optimal_route_via_predecessors():
     assert [e.action_id for e in path] == ["a1", "a2", "a3"]
     assert graph.find_shortest_path("start", "isolated") is None
     assert graph.find_shortest_path("start", "start") == []
+    assert graph.find_nearest_screen_with_targets("unknown", {"goal"}) is None
