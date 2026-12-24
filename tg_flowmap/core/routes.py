@@ -18,6 +18,14 @@ def _apply_normalization(value: str, normalization: Normalization) -> str:
     return value
 
 
+_NESTED_QUANTIFIER_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*[+*{]")
+
+
+def has_unsafe_nested_quantifier(pattern: str) -> bool:
+    """Rejects obvious catastrophic-backtracking patterns such as `(a+)+`."""
+    return _NESTED_QUANTIFIER_RE.search(pattern) is not None
+
+
 @dataclass(frozen=True)
 class RoutePattern:
     kind: RouteKind
@@ -38,7 +46,7 @@ class RoutePattern:
         return f"{left}{self.value}{right}"
 
     def _matches_regex(self, value: str) -> bool:
-        if not self.value or len(self.value) > 256:
+        if not self.value or len(self.value) > 256 or has_unsafe_nested_quantifier(self.value):
             return False
         try:
             compiled = re.compile(self.value, self.regex_flags)

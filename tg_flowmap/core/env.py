@@ -9,7 +9,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-_TOKEN_VARS = ("TELEGRAM_BOT_TOKEN", "BOT_TOKEN")
+_TOKEN_VARS = ("TG_FLOWMAP_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "BOT_TOKEN")
 
 
 def _candidate_env_paths(target_path: Path) -> list[Path]:
@@ -17,8 +17,6 @@ def _candidate_env_paths(target_path: Path) -> list[Path]:
     raw_candidates = [
         target_env,
         target_path.parent / ".env",
-        Path.cwd() / ".env",
-        Path(__file__).resolve().parent.parent.parent / ".env",
     ]
     candidates: list[Path] = []
     seen_resolved: set[Path] = set()

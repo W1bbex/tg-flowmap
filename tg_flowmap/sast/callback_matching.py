@@ -6,7 +6,13 @@ import ast
 import re
 from typing import Any
 
-from tg_flowmap.core.routes import MatchKind, Normalization, RouteKind, RoutePattern
+from tg_flowmap.core.routes import (
+    MatchKind,
+    Normalization,
+    RouteKind,
+    RoutePattern,
+    has_unsafe_nested_quantifier,
+)
 from tg_flowmap.sast.evaluator import ast_to_value
 
 _CALLBACK_VAR_NAMES = ("data", "call_data", "callback_data", "cb_data", "query_data")
@@ -126,14 +132,14 @@ def regexp_specs_from_node(expr: ast.AST, active_constants: dict[str, Any]) -> l
 def eval_re_flags(expr: ast.AST | None) -> tuple[int, bool]:
     if expr is None:
         return 0, True
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
+    if isinstance(expr, ast.Constant) and type(expr.value) is int:
         return int(expr.value), True
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
         lf, lok = eval_re_flags(expr.left)
         rf, rok = eval_re_flags(expr.right)
         return lf | rf, lok and rok
     name = ""
-    if isinstance(expr, ast.Attribute) and getattr(expr.func if hasattr(expr, "func") else expr.value, "id", None) == "re":
+    if isinstance(expr, ast.Attribute) and getattr(expr.value, "id", None) == "re":
         name = expr.attr
     elif isinstance(expr, ast.Name):
         name = expr.id
@@ -196,7 +202,7 @@ def match_callback_regex(
     match_full: bool = False,
 ) -> bool:
     """Проверяет точный или шаблонный (`$var`/`*`) callback на соответствие regex маршрута."""
-    if not cb or not raw_regex or len(raw_regex) > 256:
+    if not cb or not raw_regex or len(raw_regex) > 256 or has_unsafe_nested_quantifier(raw_regex):
         return False
     try:
         compiled = re.compile(raw_regex, regex_flags)
