@@ -221,10 +221,17 @@ class RouteExtractor:
             self._walk_stmt_seq(list(node.body), fn_scope, dict(scope_bindings))
             return True
         if isinstance(node, ast.Try):
-            cur = self._walk_stmt_seq(node.body, scope, scope_bindings)
-            for block in (*(h.body for h in node.handlers), node.orelse, node.finalbody):
-                self._walk_stmt_seq(block, scope, cur)
-            scope_bindings.update(cur)
+            pre_try = dict(scope_bindings)
+            try_end = self._walk_stmt_seq(node.body, scope, dict(pre_try))
+            merged = dict(try_end)
+            for handler in node.handlers:
+                handler_end = self._walk_stmt_seq(handler.body, scope, dict(pre_try))
+                merged.update(_merge_branch_bindings(pre_try, merged, handler_end))
+            if node.orelse:
+                merged = self._walk_stmt_seq(node.orelse, scope, dict(try_end))
+            if node.finalbody:
+                merged = self._walk_stmt_seq(node.finalbody, scope, merged)
+            scope_bindings.update(merged)
             return True
         if isinstance(node, (ast.With, ast.AsyncWith)):
             scope_bindings.update(self._walk_stmt_seq(list(node.body), scope, scope_bindings))
@@ -246,6 +253,13 @@ class RouteExtractor:
                 self.state, self.dispatch_parser, self._add_node, node, scope.filepath,
                 scope.guards, state_scope=scope.state_scope, handler_id=scope.handler_id,
             )
+            base_bindings = dict(scope_bindings)
+            merged_cases = dict(base_bindings)
+            for case in node.cases:
+                case_end = self._walk_stmt_seq(list(case.body), scope, dict(base_bindings))
+                merged_cases.update(_merge_branch_bindings(base_bindings, merged_cases, case_end))
+            scope_bindings.update(merged_cases)
+            return
         elif isinstance(node, ast.Call):
             self._inspect_programmatic_call(
                 node, scope.filepath, scope_bindings, scope.in_debug_guard, owner_class=scope.owner_class

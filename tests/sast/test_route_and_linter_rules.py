@@ -521,3 +521,46 @@ async def open_menu_b(call):
     assert parser.nodes["cb:open_menu"].text_template == "Menu A"
     assert parser.nodes["cb:open_menu#2"].text_template == "Menu B"
 
+
+def test_missing_back_flags_isolated_2_cycle_and_restart_menu():
+    from tg_flowmap.core.models import Button, Edge, Keyboard, MessageNode
+    from tg_flowmap.sast.missing_back_linter import lint_missing_back
+
+    kb_a = Keyboard(name="tab_a_kb", rows=[[Button(text="B", callback_data="tab_b")]])
+    kb_b = Keyboard(name="tab_b_kb", rows=[[Button(text="A", callback_data="tab_a")]])
+    kb_r = Keyboard(name="restart_menu", rows=[[Button(text="X", callback_data="other")]])
+    nodes = {
+        "cb:tab_a": MessageNode(id="cb:tab_a", title="Tab A", keyboard=kb_a),
+        "cb:tab_b": MessageNode(id="cb:tab_b", title="Tab B", keyboard=kb_b),
+        "cb:restart": MessageNode(id="cb:restart", title="Restart", keyboard=kb_r),
+    }
+    edges = [
+        Edge(from_node_id="cb:tab_a", to_node_id="cb:tab_b", button_text="B", callback_data="tab_b", status="ok"),
+        Edge(from_node_id="cb:tab_b", to_node_id="cb:tab_a", button_text="A", callback_data="tab_a", status="ok"),
+    ]
+    flagged = {i.node_id for i in lint_missing_back(nodes, edges, set(), set())}
+    assert {"cb:tab_a", "cb:tab_b", "cb:restart"}.issubset(flagged)
+
+
+def test_screen_consolidator_strips_suffix_and_preserves_metadata():
+    from tg_flowmap.core.models import Button, Keyboard, MessageNode
+    from tg_flowmap.sast.parse_state import AstParseState
+    from tg_flowmap.sast.screen_consolidator import ScreenConsolidator
+
+    kb = Keyboard(name="settings_kb", rows=[[Button(text="Back", callback_data="menu")]], source_file="bot.py", line_number=1)
+    state = AstParseState()
+    state.nodes["cmd:/settings#2"] = MessageNode(
+        id="cmd:/settings#2", title="/settings", text_template="Реальные настройки",
+        keyboard=kb, has_partial_filter=True, state_scope="auth",
+    )
+    state.nodes["cb:settings_menu"] = MessageNode(
+        id="cb:settings_menu", title="settings_menu", text_template="Экран settings_menu", keyboard=kb,
+    )
+    ScreenConsolidator(state).consolidate_duplicate_screens()
+    target = state.nodes["cb:settings_menu"]
+    assert "/settings" in target.aliases
+    assert "/settings#2" not in target.aliases
+    assert target.text_template == "Реальные настройки"
+    assert target.has_partial_filter is True
+    assert target.state_scope == "auth"
+

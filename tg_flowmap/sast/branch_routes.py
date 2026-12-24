@@ -63,6 +63,9 @@ def merge_branch_bindings(
         if not has_sequence and (left is previous or right is previous):
             changed = right if left is previous else left
             if changed is not None:
+                if previous is None:
+                    changed = copy(changed)
+                    changed.__dict__["_tg_conditional"] = True
                 merged[name] = changed
             continue
         first, second = (_binding_elements(value) for value in values)

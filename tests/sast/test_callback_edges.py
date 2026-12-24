@@ -631,3 +631,38 @@ async def on_cancel_state_b(c):
     bmap2 = GraphAnalyzer(parser2.nodes, parser2.keyboards).build_map()
     assert any(i.issue_type == "dead_end" and "skip_reason" in i.message for i in bmap2.issues)
     assert run_analysis(missing_handler_bot, strict=True) == 1
+
+
+def test_callback_filter_and_intersection_regexp_and_factory_guards():
+    import ast
+    import re
+
+    from tg_flowmap.sast.callback_filters import extract_callback_decorator_specs_ast
+
+    dec_contradict = ast.parse('callback_query_handler(F.data == "a", F.data == "b", text="x")', mode="eval").body
+    assert extract_callback_decorator_specs_ast(dec_contradict, {}, allow_fallback=False) == []
+
+    dec_both = ast.parse('callback_query_handler(F.data.startswith("order:"), text_endswith=":ok")', mode="eval").body
+    specs_both = extract_callback_decorator_specs_ast(dec_both, {}, allow_fallback=False)
+    assert len(specs_both) == 1
+    assert specs_both[0].route.matches("order:42:ok") is True
+    assert specs_both[0].route.matches("order:42:no") is False
+
+    dec_re = ast.parse('callback_query_handler(regexp=re.compile(r"^item:", re.I))', mode="eval").body
+    specs_re = extract_callback_decorator_specs_ast(dec_re, {}, allow_fallback=False)
+    assert len(specs_re) == 1
+    assert specs_re[0].route.regex_flags & re.IGNORECASE
+
+    dec_unknown_filter = ast.parse("callback_query(UserFilter.filter())", mode="eval").body
+    assert extract_callback_decorator_specs_ast(dec_unknown_filter, {}, allow_fallback=False) == []
+
+    dec_multi_field = ast.parse('callback_query(MyCb.filter(F.action == "buy", F.type == "vip"))', mode="eval").body
+    specs_mf = extract_callback_decorator_specs_ast(
+        dec_multi_field,
+        {},
+        callback_prefixes={"MyCb": "my"},
+        callback_fields={"MyCb": ("action", "type")},
+        allow_fallback=False,
+    )
+    assert len(specs_mf) == 1
+    assert specs_mf[0].route.value == "my:buy:"

@@ -115,34 +115,44 @@ def _eval_action_filter_expr(expr: ast.AST, active_constants: dict[str, Any]) ->
     return None
 
 
+def _merge_field_actions(
+    by_field: dict[str, list[str]], field_name: str, values: list[str]
+) -> bool:
+    cur = by_field.get(field_name)
+    merged = list(dict.fromkeys(values)) if cur is None else [a for a in cur if a in values]
+    by_field[field_name] = merged
+    return bool(merged)
+
+
 def _extract_factory_actions(
     node: ast.Call, active_constants: dict[str, Any]
 ) -> tuple[list[str] | None, str | None]:
-    actions: list[str] | None = None
-    action_field_name: str | None = None
+    by_field: dict[str, list[str]] = {}
+    first_field: str | None = None
     for kw in node.keywords:
         if kw.arg not in _ACTION_ATTRS:
             continue
         vals = iter_eval_strings(kw.value, active_constants)
         if not vals:
             continue
-        action_field_name = kw.arg
-        actions = list(dict.fromkeys(vals)) if actions is None else [a for a in actions if a in vals]
-        if not actions:
-            return [], action_field_name
+        first_field = first_field or kw.arg
+        if not _merge_field_actions(by_field, kw.arg, vals):
+            return [], kw.arg
     for arg in node.args:
         sub = _eval_action_filter_expr(arg, active_constants)
         if sub is None:
             continue
-        if action_field_name is None:
-            action_field_name = next(
-                (n.attr for n in ast.walk(arg) if isinstance(n, ast.Attribute) and n.attr in _ACTION_ATTRS),
-                None,
-            )
-        actions = list(dict.fromkeys(sub)) if actions is None else [a for a in actions if a in sub]
-        if not actions:
-            return [], action_field_name
-    return actions, action_field_name
+        field_name = next(
+            (n.attr for n in ast.walk(arg) if isinstance(n, ast.Attribute) and n.attr in _ACTION_ATTRS),
+            None,
+        ) or first_field or "action"
+        first_field = first_field or field_name
+        if not _merge_field_actions(by_field, field_name, sub):
+            return [], field_name
+    if not by_field:
+        return None, None
+    assert first_field is not None
+    return by_field[first_field], first_field
 
 
 def _build_factory_specs(
@@ -186,6 +196,13 @@ def _eval_callback_factory_filter(
         return None
     factory_name = getattr(node.func.value, "id", "") or getattr(node.func.value, "attr", "")
     if not factory_name:
+        return None
+    is_known_factory = (
+        factory_name in (callback_prefixes or {})
+        or factory_name in (callback_fields or {})
+        or factory_name.endswith(("Callback", "CallbackData", "Cb", "CB"))
+    )
+    if not is_known_factory:
         return None
     actions, action_field_name = _extract_factory_actions(node, active_constants)
     if actions == []:
@@ -347,16 +364,26 @@ def _extract_callback_call_decorator(
             filter_nodes.append(kw.value)
         elif kw.arg in _KW_TEXT_MATCH_KINDS:
             kind = _KW_TEXT_MATCH_KINDS[kw.arg]
-            for pat in iter_eval_strings(kw.value, active_constants):
-                kw_specs.append(CallbackRouteSpec(RoutePattern("callback", pat, kind)))
+            if kind == "regex":
+                for pat, rflags, flags_ok in regexp_specs_from_node(kw.value, active_constants):
+                    kw_specs.append(
+                        CallbackRouteSpec(
+                            RoutePattern("callback", pat, "regex", regex_flags=rflags),
+                            has_unknown_alternative=not flags_ok,
+                        )
+                    )
+            else:
+                for pat in iter_eval_strings(kw.value, active_constants):
+                    kw_specs.append(CallbackRouteSpec(RoutePattern("callback", pat, kind)))
+    evaluated: list[CallbackRouteSpec] | None = _dedupe_callback_specs(kw_specs) if kw_specs else None
     if filter_nodes:
-        evaluated = _combine_callback_exprs(
+        arg_eval = _combine_callback_exprs(
             filter_nodes, is_and=True, active_constants=active_constants,
             callback_prefixes=callback_prefixes, callback_fields=callback_fields,
         )
-        if evaluated is not None:
-            return _dedupe_callback_specs([*evaluated, *kw_specs]) if kw_specs else evaluated
-    return _dedupe_callback_specs(kw_specs) if kw_specs else None
+        if arg_eval is not None:
+            evaluated = arg_eval if evaluated is None else _intersect_callback_specs(evaluated, arg_eval)
+    return evaluated
 
 
 def _extract_fallback_callback_specs(

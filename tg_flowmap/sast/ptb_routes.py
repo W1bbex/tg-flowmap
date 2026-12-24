@@ -77,6 +77,18 @@ def is_non_nav_ptb_filter(expr: ast.AST | None) -> bool:
     return False
 
 
+def _find_nav_ptb_filter_call(expr: ast.AST | None) -> ast.Call | None:
+    """Извлекает `filters.Regex(...)` / `filters.Text(...)` из `BitAnd`-выражения."""
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute):
+        chain = [p.lower() for p in attr_chain(expr.func)]
+        if chain and chain[0] == "filters" and chain[-1] in ("regex", "text"):
+            return expr
+        return None
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitAnd):
+        return _find_nav_ptb_filter_call(expr.left) or _find_nav_ptb_filter_call(expr.right)
+    return None
+
+
 class PtbRouteParser:
     """Разбирает `add_handler`/`add_handlers`, `ConversationHandler` и прочие PTB-обработчики."""
 
@@ -204,6 +216,7 @@ class PtbRouteParser:
         self,
         call: ast.Call,
         filepath: Path,
+        scope_bindings: dict[str, ast.AST],
         active_constants: dict[str, Any],
         owner_class: str | None,
         is_conditional: bool,
@@ -212,6 +225,7 @@ class PtbRouteParser:
         pat_expr = kw_arg(call, "pattern") or (call.args[1] if len(call.args) >= 2 else None)
         if cb_expr is None:
             return 0
+        cb_expr = resolve_scope_expr(cb_expr, scope_bindings) or cb_expr
         fn_name, src_path, src_line, dispatch, _ = self._resolve_dispatch(
             cb_expr, filepath, "callback", owner_class=owner_class
         )
@@ -224,6 +238,7 @@ class PtbRouteParser:
                 has_partial_filter=True, is_toast_only=dispatch.is_toast_only,
             )
             return 1
+        pat_expr = resolve_scope_expr(pat_expr, scope_bindings) or pat_expr
         pat, rflags, flags_ok = unwrap_regex_pattern_and_flags(pat_expr, active_constants)
         if not pat:
             return 0
@@ -306,7 +321,10 @@ class PtbRouteParser:
         if filters_expr is None:
             return 0
         if not isinstance(filters_expr, ast.Call):
-            return 1 if is_non_nav_ptb_filter(filters_expr) else 0
+            nav_call = _find_nav_ptb_filter_call(filters_expr)
+            if nav_call is None:
+                return 1 if is_non_nav_ptb_filter(filters_expr) else 0
+            filters_expr = nav_call
         extracted = self._extract_message_filter_patterns(filters_expr, scope_bindings, active_constants)
         if isinstance(extracted, int):
             return extracted
@@ -346,7 +364,9 @@ class PtbRouteParser:
                 call, ctor, filepath, scope_bindings, active_constants, in_debug_guard, owner_class, is_conditional
             )
         if ctor == "CallbackQueryHandler":
-            return self._parse_callback_handler(call, filepath, active_constants, owner_class, is_conditional)
+            return self._parse_callback_handler(
+                call, filepath, scope_bindings, active_constants, owner_class, is_conditional
+            )
         if ctor == "ConversationHandler":
             return self._parse_conversation_handler(
                 call, filepath, scope_bindings, in_debug_guard, owner_class, is_conditional

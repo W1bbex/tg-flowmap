@@ -48,7 +48,7 @@ def _detect_request_kind(fields: dict[str, Any], raw_fields: dict[str, ast.AST])
         val = fields.get(kw_name)
         if isinstance(raw_node, ast.Constant) and raw_node.value in (None, False, 0, ""):
             continue
-        if val in (False, 0, "") and not isinstance(raw_node, (ast.Call, ast.Dict)):
+        if val in (None, False, 0, "") and not isinstance(raw_node, (ast.Call, ast.Dict)):
             continue
         return kind
     return None
@@ -142,9 +142,9 @@ def parse_helper_call(call_node: ast.Call, active_constants: dict[str, Any]) -> 
     func_name = getattr(call_node.func, "attr", None) or getattr(call_node.func, "id", "") or ""
     f_lower = func_name.lower()
     is_back = (
-        f_lower.startswith("back")
+        f_lower.startswith(("back_", "btn_back"))
         or f_lower.endswith(("_back", "_back_btn", "_back_button"))
-        or f_lower in ("back", "back_button", "back_btn", "btn_back", "get_back_button")
+        or f_lower in ("back", "backbutton", "backbtn", "back_button", "back_btn", "btn_back", "get_back_button")
     )
     if not is_back:
         return None
@@ -223,7 +223,10 @@ def _is_known_empty_expr(
         return raw_node.value is None or raw_node.value == ""
     if isinstance(raw_node, ast.Name):
         if raw_node.id in local_vars:
-            return local_vars[raw_node.id] in (None, "")
+            bound = local_vars[raw_node.id]
+            if isinstance(bound, list):
+                return len(bound) == 1 and isinstance(bound[0], ast.Constant) and bound[0].value in (None, "")
+            return bound in (None, "")
         if raw_node.id in active_constants:
             return active_constants[raw_node.id] in (None, "")
     return False
@@ -313,6 +316,8 @@ def parse_button_dict(
         key_name = str(k.value)
         raw_nodes[key_name] = v
         val = ast_to_value(v, local_vars, active_constants)
+        if isinstance(val, StaticRecord):
+            val = None
         if val is None and key_name == "callback_data":
             cb_call = resolve_var_call(v, local_vars)
             if cb_call is not None:

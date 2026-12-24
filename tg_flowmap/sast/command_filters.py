@@ -85,7 +85,8 @@ def _extract_command_ctor_specs(node: ast.Call, active_constants: dict[str, Any]
             flags_expr = eval_arg.args[1] if len(eval_arg.args) >= 2 else next((kw.value for kw in eval_arg.keywords if kw.arg == "flags"), None)
             rflags, flags_ok = eval_re_flags(flags_expr)
             for pat in iter_eval_strings(eval_arg.args[0], active_constants):
-                clean_pat = pat if pat.startswith("/") else f"/{pat.lstrip('^')}"
+                stripped = pat.lstrip("^")
+                clean_pat = stripped if stripped.startswith("/") else f"/{stripped}"
                 specs.append(CommandRouteSpec(f"re:{pat}", "command", RoutePattern("command", clean_pat, "regex", regex_flags=rflags), has_unknown_alternative=not flags_ok))
             continue
         for cmd in iter_eval_strings(eval_arg, active_constants):
@@ -234,9 +235,19 @@ def _extract_command_call_decorator(dec: ast.Call, active_constants: dict[str, A
         elif kw.arg == "commands":
             kw_specs.extend(_extract_commands_kw_specs([kw], active_constants))
         elif kw.arg == "regexp":
-            pat_node = kw.value.args[0] if isinstance(kw.value, ast.Call) and getattr(kw.value.func, "attr", None) == "compile" and kw.value.args else kw.value
-            for pat in iter_eval_strings(pat_node, active_constants):
-                kw_specs.append(CommandRouteSpec(f"re:{pat}", "text_pattern", RoutePattern("text", pat, "regex")))
+            if isinstance(kw.value, ast.Call) and getattr(kw.value.func, "attr", None) == "compile" and kw.value.args:
+                for pat, rflags, flags_ok in regexp_specs_from_node(kw.value, active_constants):
+                    kw_specs.append(
+                        CommandRouteSpec(
+                            f"re:{pat}",
+                            "text_pattern",
+                            RoutePattern("text", pat, "regex", regex_flags=rflags),
+                            has_unknown_alternative=not flags_ok,
+                        )
+                    )
+            else:
+                for pat in iter_eval_strings(kw.value, active_constants):
+                    kw_specs.append(CommandRouteSpec(f"re:{pat}", "text_pattern", RoutePattern("text", pat, "regex")))
     evaluated: list[CommandRouteSpec] | None = _dedupe_command_specs(kw_specs) if kw_specs else None
     if filter_nodes:
         arg_eval = _combine_command_specs(filter_nodes, is_and=True, active_constants=active_constants)

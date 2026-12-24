@@ -476,6 +476,18 @@ def proc_dispatch(text):
     assert "cmd:re:^/admin_\\w+$" in parser.nodes
 
 
+def test_command_regex_with_leading_slash_has_no_double_slash():
+    import ast
+
+    from tg_flowmap.sast.command_filters import extract_command_decorator_patterns_ast
+
+    dec = ast.parse('router.message(Command(re.compile(r"^/admin_\\w+$")))', mode="eval").body
+    specs = extract_command_decorator_patterns_ast(dec, "admin_cmd", {})
+    assert len(specs) == 1
+    assert specs[0].route.value == r"/admin_\w+$"
+    assert not specs[0].route.value.startswith("//")
+
+
 def test_critique_sast_edge_cases_closed(tmp_path: Path):
     from tg_flowmap.core.models import Button, Keyboard, MessageNode
     from tg_flowmap.sast.analyzer import GraphAnalyzer
@@ -900,3 +912,51 @@ def test_merge_branch_bindings_preserves_inputs_and_marks_conditional_items() ->
     assert (base, b1, b2) == snapshot
     assert not hasattr(only_left, "_tg_conditional")
     assert not hasattr(only_right, "_tg_conditional")
+
+
+def test_ptb_combined_regex_filter_and_callback_pattern_scope(tmp_path: Path):
+    import ast
+    import re
+
+    from tg_flowmap.sast.command_filters import extract_command_decorator_patterns_ast
+
+    bot = tmp_path / "ptb_combined.py"
+    bot.write_text(
+        """
+from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filters
+
+async def on_settings(update, context):
+    await update.message.reply_text("Settings")
+
+async def on_item(update, context):
+    await update.callback_query.answer("Item")
+
+def main():
+    app = Application.builder().token("X").build()
+    pat = r"^item:"
+    app.add_handler(MessageHandler(filters.Regex(r"^Settings$") & filters.ChatType.PRIVATE, on_settings))
+    app.add_handler(CallbackQueryHandler(on_item, pattern=pat))
+""",
+        encoding="utf-8",
+    )
+    parser = AstParser()
+    parser.parse_file(bot)
+    assert "txt:re:^Settings$" in parser.nodes
+    assert "cb:re:^item:" in parser.nodes
+    assert parser.unparsed_registrations == []
+
+    dec_re = ast.parse('message_handler(regexp=re.compile(r"^help", re.IGNORECASE))', mode="eval").body
+    specs = extract_command_decorator_patterns_ast(dec_re, "on_help", {})
+    assert len(specs) == 1
+    assert specs[0].route.regex_flags & re.IGNORECASE
+
+
+def test_branch_routes_single_if_scalar_marked_conditional():
+    import ast
+
+    from tg_flowmap.sast.branch_routes import merge_branch_bindings
+
+    handler = ast.parse('CommandHandler("debug", fn)', mode="eval").body
+    merged = merge_branch_bindings({}, {"h": handler}, {})
+    assert getattr(merged["h"], "_tg_conditional", False) is True
+    assert not hasattr(handler, "_tg_conditional")

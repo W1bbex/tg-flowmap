@@ -190,11 +190,7 @@ def merge_keyboard_branches(
         return t or default_text, kbn, ikb
 
     primary_type = getattr(non_empty[0][3], "keyboard_type", "inline") or "inline"
-    compatible = [p for p in non_empty if (getattr(p[3], "keyboard_type", "inline") or "inline") == primary_type]
-    if len(compatible) == 1:
-        t, kbn, ikb, _, _ = compatible[0]
-        return t or default_text, kbn, ikb
-    return _build_merged_branch_kb(compatible, resolved_pairs, filepath, primary_type, default_text)
+    return _build_merged_branch_kb(non_empty, resolved_pairs, filepath, primary_type, default_text)
 
 
 class MarkupResolver:
@@ -208,8 +204,7 @@ class MarkupResolver:
     def _is_known_keyboard(self, name: str, filepath: Path) -> bool:
         return (
             self.keyboard_parser.get_keyboard(name, filepath) is not None
-            or any(k.endswith(f".{name}") for k in self.keyboards)
-            or name.lstrip("_") in self.keyboards
+            or any(k.endswith(f".{name}") for k in self.state.module_keyboards.get(str(filepath), {}))
         )
 
     def _extract_return_target(
@@ -341,7 +336,7 @@ class MarkupResolver:
         is_known = (
             self._is_known_keyboard(lookup_name, filepath)
             if allow_fallback_alias
-            else (self.keyboard_parser.get_keyboard(lookup_name, filepath) is not None or c_func.lstrip("_") in self.keyboards)
+            else (self.keyboard_parser.get_keyboard(lookup_name, filepath) is not None)
         )
         if is_known:
             kb_name = self.keyboard_parser.specialize_keyboard_call(call_val, lookup_name, state.local_body_vars, filepath)

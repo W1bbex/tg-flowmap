@@ -657,3 +657,67 @@ def test_registered_keyboard_helper_qualification(tmp_path: Path):
         assert lookup(parse_call("cell_alias()"), caller) == first_helper
         # A qualified ambiguous reference must not fall back to the local "cell".
         assert lookup(parse_call("helpers.cell()"), caller) is None
+
+
+def test_button_parser_back_prefix_and_none_request_flag():
+    import ast
+
+    from tg_flowmap.sast.button_parser import parse_button_call, parse_helper_call
+
+    assert parse_helper_call(ast.parse("backup_status()", mode="eval").body, {}) is None
+    assert parse_helper_call(ast.parse("backend_url()", mode="eval").body, {}) is None
+    btn_back = parse_helper_call(ast.parse("back_button('menu')", mode="eval").body, {})
+    assert btn_back is not None and btn_back.callback_data == "menu"
+
+    btn_req = parse_button_call(
+        ast.parse("KeyboardButton(text='Phone', request_contact=flag)", mode="eval").body,
+        {"flag": None},
+        {},
+        set(),
+    )
+    assert btn_req.request_kind is None
+
+
+def test_keyboard_specializer_simultaneous_substitution():
+    from tg_flowmap.core.models import Button, Keyboard
+    from tg_flowmap.sast.keyboard_specializer import _rewrite_kb_callbacks
+
+    kb = Keyboard(
+        name="confirm_kb",
+        rows=[[Button(text="Yes", callback_data="yes_confirm"), Button(text="No", callback_data="no_confirm")]],
+    )
+    rewritten = _rewrite_kb_callbacks(kb, "confirm_kb:spec", {"yes": "no_step", "no": "back"})
+    assert rewritten is not None
+    cbs = [b.callback_data for b in rewritten.all_buttons()]
+    assert cbs == ["no_step_confirm", "back_confirm"]
+
+
+def test_redos_guard_and_bool_flag_rejection():
+    import ast
+
+    from tg_flowmap.core.routes import RoutePattern
+    from tg_flowmap.sast.callback_matching import eval_re_flags, match_callback_regex
+
+    assert match_callback_regex("a" * 40 + "!", r"^(a+)+$") is False
+    assert RoutePattern("callback", r"^(a+)+$", "regex").matches("a" * 40 + "!") is False
+    assert eval_re_flags(ast.parse("True", mode="eval").body) == (0, False)
+
+
+def test_command_list_parser_empty_comp_and_invalid_const():
+    import ast
+
+    from tg_flowmap.sast.command_list_parser import CommandListParser
+    from tg_flowmap.sast.parse_state import AstParseState
+
+    state = AstParseState()
+    parser = CommandListParser(state, {}, {}, lambda *a, **k: set())
+    comp = ast.parse("[BotCommand(c, d) for c, d in []]", mode="eval").body
+    assert parser._parse_comprehension(comp, {}, None, None, True) is True
+    assert state.ambiguous_menu_commands is False
+
+    found, has_unresolved = parser._parse_const_command_list(
+        [{"command": None}, {"command": ""}, {"command": "$dyn"}, {"command": "help"}], True
+    )
+    assert found is True
+    assert has_unresolved is True
+    assert state.registered_menu_commands == {"help"}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -282,6 +283,7 @@ def _store_specialized_kb(
 
 
 def _rewrite_kb_callbacks(base_kb: Keyboard, spec_name: str, substitutions: dict[str, str]) -> Keyboard | None:
+    pattern = re.compile("|".join(re.escape(k) for k in sorted(substitutions, key=len, reverse=True)))
     new_rows: list[list[Button]] = []
     changed = False
     for row in base_kb.rows:
@@ -289,10 +291,10 @@ def _rewrite_kb_callbacks(base_kb: Keyboard, spec_name: str, substitutions: dict
         for btn in row:
             new_cb = btn.callback_data
             if new_cb:
-                for old_s, new_s in substitutions.items():
-                    if old_s in new_cb:
-                        new_cb = new_cb.replace(old_s, new_s)
-                        changed = True
+                replaced = pattern.sub(lambda m: substitutions[m.group(0)], new_cb)
+                if replaced != new_cb:
+                    new_cb = replaced
+                    changed = True
             new_row.append(replace(btn, callback_data=new_cb))
         new_rows.append(new_row)
     if not changed:
@@ -380,7 +382,10 @@ def specialize_keyboard_call(
     base_kb = get_keyboard_fn(kb_name, target_file)
     if not base_kb:
         return kb_name
-    param_info = _find_param_info(state, kb_name, base_kb.name, target_file)
+    owner_file = Path(base_kb.source_file) if base_kb.source_file else target_file
+    param_info = _find_param_info(state, kb_name, base_kb.name, owner_file) or _find_param_info(
+        state, kb_name, base_kb.name, target_file
+    )
     if not param_info:
         return kb_name
 

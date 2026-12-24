@@ -200,8 +200,10 @@ class CommandListParser:
         items = resolve_static_iterable(
             comp.iter, scope_bindings, module_bindings, consts, global_bindings=self._global_module_bindings
         )
-        if items is None or not (0 < len(items) <= MAX_STATIC_LOOP_ITERS):
+        if items is None or len(items) > MAX_STATIC_LOOP_ITERS:
             return False
+        if not items:
+            return True
         has_ifs = bool(comp.ifs)
         for item in items:
             comp_scope = clone_bindings(scope_bindings or {})
@@ -345,11 +347,19 @@ class CommandListParser:
             return False, False
         for item in var_val:
             if isinstance(item, str):
-                self.record_command(item, definite)
-                found_any = True
+                cleaned = clean_command_value(item)
+                if cleaned is not None:
+                    self.record_command(cleaned, definite)
+                    found_any = True
+                else:
+                    has_unresolved = True
             elif isinstance(item, dict) and "command" in item:
-                self.record_command(str(item["command"]), definite)
-                found_any = True
+                cleaned = clean_command_value(item["command"])
+                if cleaned is not None:
+                    self.record_command(cleaned, definite)
+                    found_any = True
+                else:
+                    has_unresolved = True
             else:
                 has_unresolved = True
         return found_any, has_unresolved
