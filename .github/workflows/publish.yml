@@ -9,12 +9,15 @@ on:
 jobs:
   build-and-publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       id-token: write
       contents: read
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -33,7 +36,7 @@ jobs:
           import tomllib, os, sys
           with open("pyproject.toml", "rb") as f:
               pkg_version = tomllib.load(f)["project"]["version"]
-          tag_version = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          tag_version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
           if pkg_version != tag_version:
               print(f"Mismatch: tag={tag_version} != pyproject.toml={pkg_version}", file=sys.stderr)
               sys.exit(1)

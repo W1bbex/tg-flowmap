@@ -48,12 +48,12 @@
    ```bash
    tg-flowmap sast path/to/my_bot
    ```
-   Отчёт сохраняется в `output/my_bot_report.md`; флаг `--html` дополнительно строит интерактивную карту.
+   Отчёт сохраняется в `output/my_bot_report.md`; флаги: `--html` (интерактивная карта), `--strict` (ненулевой код при ошибках), `-t`/`--token` (токен для загрузки эмодзи), `-o`/`--output` (каталог отчётов).
 3. Обход живого бота (DAST):
    ```bash
    tg-flowmap dast @competitor_bot
    ```
-   Результаты сохраняются в `output/competitor_bot/`. Коды завершения: `1` при ошибке обхода или отсутствии результата, `130` при прерывании пользователем, `0` для `done`, `paused`, `limit_reached` и `skipped`. Автоподстановка из `manual_answers.json` выключена по умолчанию и включается флагом `allow_manual_answers: true`.
+   Результаты сохраняются в `output/competitor_bot/`. Дополнительные флаги: `--config`, `--speed`, `-o`/`--output`, `--allow-manual-answers`. Коды завершения: `1` при ошибке обхода или отсутствии результата, `130` при прерывании пользователем, `0` для `done`, `paused`, `limit_reached` и `skipped`. Автоподстановка из `manual_answers.json` выключена по умолчанию и включается флагом `allow_manual_answers: true`.
 4. Сравнение двух ботов:
    ```bash
    tg-flowmap compare path/to/my_bot @competitor_bot
@@ -107,7 +107,7 @@ JSON-структура сохранена: output/my_shop_bot_data.json
 
 ```bash
 ruff check tg_flowmap run.py tests
-mypy tg_flowmap
+mypy tg_flowmap run.py
 pytest --cov=tg_flowmap --cov-fail-under=85
 ```
 

@@ -74,7 +74,9 @@ jobs:
                 "import tg_flowmap; "
                 "pkg = Path(tg_flowmap.__file__).resolve().parent; "
                 "assert (pkg / 'py.typed').is_file(), 'missing py.typed'; "
-                "assert (pkg / 'visualizer' / 'templates').is_dir(), 'missing visualizer templates'"
+                "assert (pkg / 'visualizer' / 'templates').is_dir(), 'missing visualizer templates'; "
+                "assert (pkg / 'dast' / 'templates').is_dir(), 'missing dast templates'; "
+                "assert (pkg / 'launcher' / 'templates').is_dir(), 'missing launcher templates'"
             )
             subprocess.run([str(py), "-c", check_code], cwd=str(work), check=True)
             subprocess.run([str(py), "-m", "tg_flowmap.cli", "--help"], cwd=str(work), check=True, stdout=subprocess.DEVNULL)
@@ -126,3 +128,33 @@ jobs:
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
             print(f"Updated tg-flowmap.json (HTTP {resp.status})")
+
+  js-viewer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+        cache: 'pip'
+
+    - name: Set up Node.js 20
+      uses: actions/setup-node@v4
+      with:
+        node-version: "20"
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[full,dev]"
+
+    - name: Run JS viewer and DAST map probes
+      env:
+        REQUIRE_NODE: "1"
+      run: |
+        pytest -v tests/visualizer/test_viewer_runtime.py tests/dast/test_reports_and_renders.py tests/sast/test_web_app_edges.py
